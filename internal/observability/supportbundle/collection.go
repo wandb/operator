@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/observability/telemetry"
+	sb "github.com/wandb/operator/pkg/observability/supportbundle"
 )
 
 // operatorResources are the operator's custom resources; collection and the collector's RBAC both use this list.
@@ -52,8 +54,11 @@ func collectionArgs(wandb *apiv2.WeightsAndBiases) []string {
 	return append(selectorArgs(wandb), victoriaArgs(wandb)...)
 }
 
-// BlockedReason explains why a collection would gather nothing, or is empty when it has something to collect.
+// BlockedReason explains why a collection would gather nothing or can't run, or is empty when it has something to collect.
 func BlockedReason(wandb *apiv2.WeightsAndBiases) string {
+	if v, err := semver.NewVersion(sb.Version(wandb)); err == nil && v.LessThan(semver.MustParse(sb.MinSupportBundleVersion)) {
+		return fmt.Sprintf("version %s is older than %s, the first Lumen that accepts the operator's collector flags", v.Original(), sb.MinSupportBundleVersion)
+	}
 	if len(collectionArgs(wandb)) > 0 {
 		return ""
 	}

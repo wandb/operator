@@ -7,7 +7,9 @@ import (
 
 const (
 	supportBundleImageRepository = "us-docker.pkg.dev/wandb-production/public/wandb/lumen"
-	DefaultSupportBundleVersion  = "0.4.11"
+	DefaultSupportBundleVersion  = "0.4.12-alpha.1"
+	// MinSupportBundleVersion is the first Lumen that accepts the selector and Victoria flags the operator sends
+	MinSupportBundleVersion = "0.4.12-alpha.1"
 )
 
 func Version(wandb *apiv2.WeightsAndBiases) string {

@@ -41,19 +41,19 @@ var _ = Describe("WeightsAndBiases supportBundle schema", func() {
 			SelectedResources: appsv2.SupportBundleSelectedResources{Enabled: ptr.To(true)},
 		}))
 
-		stored.Spec.SupportBundle = appsv2.SupportBundleSpec{Enabled: ptr.To(true), Version: "0.4.8-rc1"}
+		stored.Spec.SupportBundle = appsv2.SupportBundleSpec{Enabled: ptr.To(true), Version: "0.4.12-rc1"}
 		Expect(k8sClient.Update(ctx, stored)).To(Succeed())
 
 		stored.Status.SupportBundle = &appsv2.SupportBundleStatusSummary{
 			Ready:   true,
 			CronJob: "support-bundle-defaults-support-bundle",
-			Version: "0.4.8-rc1",
-			Image:   "us-docker.pkg.dev/wandb-production/public/wandb/lumen:0.4.8-rc1",
+			Version: "0.4.12-rc1",
+			Image:   "us-docker.pkg.dev/wandb-production/public/wandb/lumen:0.4.12-rc1",
 		}
 		Expect(k8sClient.Status().Update(ctx, stored)).To(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(wandb), stored)).To(Succeed())
-		Expect(stored.Spec.SupportBundle.Version).To(Equal("0.4.8-rc1"))
-		Expect(stored.Status.SupportBundle.Version).To(Equal("0.4.8-rc1"))
+		Expect(stored.Spec.SupportBundle.Version).To(Equal("0.4.12-rc1"))
+		Expect(stored.Status.SupportBundle.Version).To(Equal("0.4.12-rc1"))
 	})
 
 	It("keeps an explicit enabled: false distinct from unset", func() {
@@ -152,12 +152,12 @@ var _ = Describe("WeightsAndBiases supportBundle schema", func() {
 		Expect(k8sClient.Create(context.Background(), wandb)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, context.Background(), wandb)
 
-		errs, warnings := validateSupportBundleSpec(wandb)
+		errs, warnings := validateSupportBundleSpec(wandb, nil)
 		Expect(errs).To(BeEmpty())
 		Expect(warnings).To(ConsistOf(`spec.supportBundle.selectedResources.selectors[1].namespace: the in-cluster collector can only read the install namespace "default" and the telemetry namespace`))
 
 		wandb.Status.TelemetryStatus.Connection.ManagedNamespace = "mysql"
-		_, warnings = validateSupportBundleSpec(wandb)
+		_, warnings = validateSupportBundleSpec(wandb, nil)
 		Expect(warnings).To(BeEmpty())
 	})
 
@@ -167,5 +167,45 @@ var _ = Describe("WeightsAndBiases supportBundle schema", func() {
 		err := k8sClient.Create(context.Background(), wandb)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("spec.supportBundle.version"))
+	})
+
+	It("rejects a version older than the collector flags need", func() {
+		wandb := newWandb("support-bundle-old-version")
+		wandb.Spec.SupportBundle.Version = "0.4.11"
+		err := k8sClient.Create(context.Background(), wandb)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("must be at least 0.4.12-alpha.1"))
+	})
+
+	It("lets a stored old version through unrelated updates but not a new old pin", func() {
+		old := newWandb("support-bundle-stored-old-version")
+		old.Finalizers = []string{"apps.wandb.com/cleanup"}
+		old.Spec.SupportBundle.Enabled = ptr.To(true)
+		old.Spec.SupportBundle.Version = "0.4.11"
+		updated := old.DeepCopy()
+		updated.Finalizers = nil
+		errs, _ := validateSupportBundleSpec(updated, old)
+		Expect(errs).To(BeEmpty())
+
+		updated.Spec.SupportBundle.Version = "0.4.10"
+		errs, _ = validateSupportBundleSpec(updated, old)
+		Expect(errs).To(HaveLen(1))
+
+		updated.Spec.SupportBundle.Version = old.Spec.SupportBundle.Version
+		updated.Spec.SupportBundle.Enabled = ptr.To(false)
+		errs, _ = validateSupportBundleSpec(updated, old)
+		Expect(errs).To(BeEmpty())
+
+		errs, _ = validateSupportBundleSpec(old, updated)
+		Expect(errs).To(HaveLen(1))
+	})
+
+	It("warns on a version it can't compare", func() {
+		wandb := newWandb("support-bundle-dev-version")
+		wandb.Spec.SupportBundle.Enabled = ptr.To(true)
+		wandb.Spec.SupportBundle.Version = "local-20261123-091234-2cd54d3"
+		errs, warnings := validateSupportBundleSpec(wandb, nil)
+		Expect(errs).To(BeEmpty())
+		Expect(warnings).To(ConsistOf(`spec.supportBundle.version: can't check "local-20261123-091234-2cd54d3" is at least 0.4.12-alpha.1, which the collector needs`))
 	})
 })
