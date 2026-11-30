@@ -556,7 +556,7 @@ func reconcileApplications(
 		return ctrl.Result{}, err
 	}
 
-	if wandb.Spec.Wandb.InternalServiceAuth.Enabled != nil && *wandb.Spec.Wandb.InternalServiceAuth.Enabled {
+	if internalServiceAuthNeedsAnonymousDiscovery(wandb) {
 		if err := createOrUpdateOIDCDiscoveryClusterRoleBinding(ctx, client, wandb); err != nil {
 			logger.Error("Failed to create ClusterRoleBinding for OIDC discovery. "+
 				"This is required for JWT token validation between W&B services. "+
@@ -564,6 +564,8 @@ func reconcileApplications(
 				"W&B will continue starting, but JWT authentication will fail until this is resolved.", "err", err)
 			// Non-fatal: continue reconciliation even if ClusterRoleBinding creation fails
 		}
+	} else if err := deleteOIDCDiscoveryClusterRoleBinding(ctx, client, wandb); err != nil {
+		logger.Error("Failed to delete unneeded ClusterRoleBinding for OIDC discovery", "err", err)
 	}
 
 	desiredAppNames := buildDesiredAppNames(manifest)
