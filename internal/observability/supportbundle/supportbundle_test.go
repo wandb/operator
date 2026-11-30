@@ -173,6 +173,12 @@ func TestBlockedWhenSelectorsDisabledWithoutTelemetry(t *testing.T) {
 	require.Empty(t, BlockedReason(withTelemetryStatus(wandb, telemetryOn("telemetry-ns"))), "Victoria exports give it something to collect")
 }
 
+func TestBlockedByAnOldVersion(t *testing.T) {
+	wandb := testWandb()
+	wandb.Spec.SupportBundle.Version = "0.4.11"
+	require.Contains(t, BlockedReason(wandb), "version 0.4.11 is older than "+sb.MinSupportBundleVersion)
+}
+
 func TestSelectorNamespaceDefaultsToInstall(t *testing.T) {
 	wandb := testWandb()
 	wandb.Spec.SupportBundle.SelectedResources.Selectors = []apiv2.SupportBundleResourceSelector{
