@@ -34,9 +34,17 @@ func mysqlWriteState(
 	for key, spec := range wandb.Spec.MySQL {
 		switch {
 		case spec.ManagedMysql != nil:
+			if conds := gatePreflight(ctx, client, wandb, preflight.ManagedMysqlAPIsCheck,
+				fmt.Sprintf("spec.mysql.%s.managedMysql", key), spec.ManagedMysql); conds != nil {
+				out[key] = conds
+				continue
+			}
 			out[key] = managedMysqlWriteState(ctx, client, wandb, spec.ManagedMysql, mfst)
 		case spec.ExternalMysql != nil:
-			if conds := externalMysqlPreflight(ctx, client, wandb, key, spec.ExternalMysql); conds != nil {
+			m := spec.ExternalMysql
+			if conds := gatePreflight(ctx, client, wandb, preflight.ExternalMysqlCheck,
+				fmt.Sprintf("spec.mysql.%s.externalMysql", key), m,
+				m.Host, m.Port, m.Database, m.Username, m.Password, m.Tls, m.SslCa, m.SslCert, m.SslKey); conds != nil {
 				out[key] = conds
 				continue
 			}
@@ -279,6 +287,11 @@ func managedMysqlInferStatus(
 
 	for _, e := range events {
 		recorder.Event(wandb, e.Type, e.Reason, e.Message)
+	}
+	// ComputeStatus only reads component conditions, so a blocked gate would otherwise leave a stale ready status.
+	if preflightBlocked(newConditions) {
+		updatedStatus.Ready = false
+		updatedStatus.State = common.ErrorState
 	}
 	wandb.Status.MySQLStatus[key] = updatedStatus
 	err := updateWandbStatusIfChanged(ctx, client, wandb, statusBefore)
