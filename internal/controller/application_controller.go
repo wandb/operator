@@ -226,10 +226,7 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			app.Status.Ready = true
 		}
 	} else if app.Status.StatefulSetStatus != nil {
-		if app.Status.StatefulSetStatus.ReadyReplicas == app.Status.StatefulSetStatus.Replicas &&
-			app.Status.StatefulSetStatus.Replicas > 0 {
-			app.Status.Ready = true
-		}
+		app.Status.Ready = statefulSetStatusReady(app.Status.StatefulSetStatus)
 	} else if app.Status.RolloutStatus != nil {
 		if app.Status.RolloutStatus.ReadyReplicas == app.Status.RolloutStatus.Replicas &&
 			app.Status.RolloutStatus.Replicas > 0 {
@@ -597,6 +594,16 @@ func (r *ApplicationReconciler) reconcileStatefulSet(ctx context.Context, app *w
 
 	logger.Info("Successfully reconciled StatefulSet", "StatefulSet", statefulSet.Name)
 	return ctrl.Result{}, nil
+}
+
+// statefulSetStatusReady requires the update revision to have reached every
+// replica. Ready/Replicas alone stays satisfied mid-roll, since each replaced
+// pod comes back ready before the next is taken down.
+func statefulSetStatusReady(status *appsv1.StatefulSetStatus) bool {
+	return status.Replicas > 0 &&
+		status.ReadyReplicas == status.Replicas &&
+		status.UpdatedReplicas == status.Replicas &&
+		status.CurrentRevision == status.UpdateRevision
 }
 
 // deleteStatefulSet deletes the StatefulSet associated with the Application

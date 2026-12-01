@@ -98,6 +98,7 @@ func inferInfraState(
 	}
 
 	impliedStates = inferStateFromCondition(ctx, ClickHouseCustomResourceType, impliedStates, conditions)
+	impliedStates = inferStateFromCondition(ctx, keeper.KeeperCustomResourceType, impliedStates, conditions)
 	impliedStates = inferStateFromCondition(ctx, ClickHouseConnectionInfoType, impliedStates, conditions)
 	impliedStates = inferStateFromCondition(ctx, ClickHouseReportedReadyType, impliedStates, conditions)
 	impliedStates = inferStateFromCondition(ctx, keeper.KeeperReportedReadyType, impliedStates, conditions)
@@ -152,7 +153,7 @@ func inferStateFromCondition(ctx context.Context, conditionType string, impliedS
 		impliedStates[conditionType] = common.UnknownState
 	} else {
 		switch conditionType {
-		case ClickHouseCustomResourceType:
+		case ClickHouseCustomResourceType, keeper.KeeperCustomResourceType:
 			impliedStates[conditionType] = inferState_ClickHouseCustomResourceType(ctx, cond)
 		case ClickHouseConnectionInfoType:
 			impliedStates[conditionType] = inferState_ClickHouseConnectionInfoType(ctx, cond)
@@ -174,7 +175,7 @@ func inferState_ClickHouseCustomResourceType(ctx context.Context, condition meta
 		result = common.HealthyState
 	}
 	if condition.Status == metav1.ConditionFalse {
-		if condition.Reason == common.PendingCreateReason {
+		if condition.Reason == common.PendingCreateReason || condition.Reason == common.PendingUpdateReason {
 			result = common.PendingState
 		}
 		if condition.Reason == common.PendingDeleteReason {
@@ -231,9 +232,14 @@ func inferState_ClickHouseReportedReadyType(ctx context.Context, condition metav
 		result = common.HealthyState
 	}
 	if condition.Status == metav1.ConditionFalse {
-		if condition.Reason == common.ResourceErrorReason {
+		switch condition.Reason {
+		case common.ResourceErrorReason:
 			result = common.ErrorState
-		} else {
+		case common.RolloutInProgressReason:
+			// Mid-roll pods answer queries, but the applications must not be
+			// re-rendered against a store that is still replacing pods.
+			result = common.PendingState
+		default:
 			result = common.DegradedState
 		}
 	}

@@ -74,7 +74,14 @@ func ReadState(
 	}
 
 	if actualResource != nil {
+		blocker, err := rolloutBlocker(ctx, k8sClient, actualResource)
+		if err != nil {
+			return append(conditions, ctrlcommon.ApiErrorCondition(SeaweedReportedReadyType))
+		}
 		readyConditions := computeSeaweedReportedReadyCondition(ctx, actualResource)
+		if blocker != "" {
+			readyConditions = []metav1.Condition{ctrlcommon.RolloutInProgressCondition(SeaweedReportedReadyType, blocker)}
+		}
 		conditions = append(conditions, readyConditions...)
 		if readyConditions[0].Status == metav1.ConditionTrue {
 			conditions = append(conditions, computeSeaweedWritableCondition(ctx, actualResource))
@@ -83,6 +90,19 @@ func ReadState(
 	}
 	log.Debug("read", "resourceExists", actualResource != nil, "rule", onDeleteRule.Policy)
 	return conditions
+}
+
+// rolloutBlocker reports why the Seaweed cluster is still converging on its
+// spec, or "" once settled: the seaweedfs operator has yet to reconcile the
+// current generation, or one of its StatefulSets is still rolling. The CR's
+// replica counts alone report the old fleet as ready throughout.
+func rolloutBlocker(ctx context.Context, cl client.Client, cr *seaweedv1.Seaweed) (string, error) {
+	// Zero means the operator has not reported yet, or predates the field;
+	// neither may hold the store back.
+	if observed := cr.Status.ObservedGeneration; observed != 0 && observed < cr.Generation {
+		return fmt.Sprintf("seaweedfs-operator has not reconciled generation %d (observed %d)", cr.Generation, observed), nil
+	}
+	return ctrlcommon.StatefulSetRolloutBlocker(ctx, cl, cr.Namespace, StatefulSetNames(cr.Name)...)
 }
 
 type seaweedAssignResponse struct {

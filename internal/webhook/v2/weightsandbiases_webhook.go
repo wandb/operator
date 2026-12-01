@@ -440,6 +440,7 @@ func validateChanges(_ context.Context, newWandb *appsv2.WeightsAndBiases, oldWa
 
 	allErrors = append(allErrors, validateRedisChanges(newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateMySQLChanges(newWandb, oldWandb)...)
+	allErrors = append(allErrors, validateSizeChanges(newWandb, oldWandb)...)
 
 	if len(allErrors) == 0 {
 		return warnings, nil
@@ -498,6 +499,51 @@ func validateMySQLChanges(newWandb, oldWandb *appsv2.WeightsAndBiases) field.Err
 	}
 
 	return errors
+}
+
+// validateSizeChanges rejects lowering spec.size while any store is managed.
+// Manifest sizing grows PVCs and replica counts with the size; Kubernetes
+// cannot shrink a PVC and Moco cannot reduce replicas in place, so the vendor
+// operators would fail long after admission with an opaque error. A CR that
+// only uses external infra carries no such state and may shrink freely.
+func validateSizeChanges(newWandb, oldWandb *appsv2.WeightsAndBiases) field.ErrorList {
+	oldRank, newRank := oldWandb.Spec.Size.Rank(), newWandb.Spec.Size.Rank()
+	if oldRank < 0 || newRank < 0 || newRank >= oldRank {
+		return nil
+	}
+	if !hasManagedInfra(newWandb) {
+		return nil
+	}
+	return field.ErrorList{field.Invalid(
+		field.NewPath("spec").Child("size"),
+		newWandb.Spec.Size,
+		fmt.Sprintf("size cannot be decreased from %q while managed infrastructure is in use: "+
+			"persistent volumes cannot shrink and Moco does not support in-place replica reduction", oldWandb.Spec.Size),
+	)}
+}
+
+func hasManagedInfra(wandb *appsv2.WeightsAndBiases) bool {
+	for _, instance := range wandb.Spec.MySQL {
+		if instance.ManagedMysql != nil {
+			return true
+		}
+	}
+	for _, instance := range wandb.Spec.Redis {
+		if instance.ManagedRedis != nil {
+			return true
+		}
+	}
+	for _, instance := range wandb.Spec.ClickHouse {
+		if instance.ManagedClickHouse != nil {
+			return true
+		}
+	}
+	for _, instance := range wandb.Spec.ObjectStore {
+		if instance.ManagedObjectStore != nil {
+			return true
+		}
+	}
+	return wandb.Spec.Kafka.ManagedKafka != nil
 }
 
 func validateWandbSpec(wandb *appsv2.WeightsAndBiases) field.ErrorList {
