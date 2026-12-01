@@ -1178,6 +1178,7 @@ type SupportBundleStatusSummary struct {
 	LastSuccessfulTime *metav1.Time `json:"lastSuccessfulTime,omitempty"`
 }
 
+
 type WatchtowerStatusSummary struct {
 	Ready       bool   `json:"ready"`
 	URL         string `json:"url,omitempty"`
