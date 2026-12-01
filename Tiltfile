@@ -293,7 +293,7 @@ def binary():
     return "CGO_ENABLED=0 GOOS=linux GO111MODULE=on go build -o tilt_bin/manager ./cmd/manager && CGO_ENABLED=0 GOOS=linux GO111MODULE=on go build -o tilt_bin/crd-installer ./cmd/crd-installer"
 
 
-def managed_endpoint_resource(name, anchor_object, deps, local_port, remote_port, link_name, pod_selector, labels, local_host="localhost"):
+def managed_endpoint_resource(name, anchor_object, deps, local_port, remote_port, link_name, pod_selector, labels, local_host="localhost", link_path="", links=[]):
     k8s_resource(
         new_name=name,
         objects=[anchor_object],
@@ -301,8 +301,9 @@ def managed_endpoint_resource(name, anchor_object, deps, local_port, remote_port
         extra_pod_selectors=[pod_selector],
         resource_deps=deps,
         port_forwards=[
-            port_forward(local_port, remote_port, name=link_name, host=local_host),
+            port_forward(local_port, remote_port, name=link_name, link_path=link_path, host=local_host),
         ],
+        links=links,
         labels=labels,
     )
 
@@ -1025,6 +1026,21 @@ if as_bool(settings.get("includeCR")):
             labels=[GROUP_WANDB_APP],
         )
 
+    wandb_endpoint_links = []
+    if ADMIN_CONSOLE_ENABLED:
+        wandb_endpoint_links.append(link(url_origin(WANDB_HOSTNAME) + "/console/", "Console"))
+        local_resource(
+            "Console-Password",
+            ("pw=$(kubectl get secret -n %s -l %s -o jsonpath='{.items[*].data.password}') || exit 1; " +
+             "[ -n \"$pw\" ] || { echo 'Console password Secret not found yet; retry once the operator has reconciled.' >&2; exit 1; }; " +
+             "printf '%%s' \"$pw\" | base64 -d && echo") % (
+                shell_quote(WANDB_NAMESPACE),
+                shell_quote("weightsandbiases.apps.wandb.com/name=%s,weightsandbiases.apps.wandb.com/component=watchtower" % WANDB_NAME),
+            ),
+            auto_init=False,
+            labels=[GROUP_WANDB_APP],
+        )
+
     if LOCAL_NETWORKING_MODE == "gateway":
         managed_endpoint_resource(
             name="Wandb-Endpoint",
@@ -1034,6 +1050,7 @@ if as_bool(settings.get("includeCR")):
             remote_port=WANDB_ENDPOINT_PORT,
             link_name="W&B gateway",
             local_host=WANDB_ENDPOINT_HOST,
+            links=wandb_endpoint_links,
             pod_selector={
                 "app.kubernetes.io/instance": "nginx-gateway-fabric",
                 "app.kubernetes.io/managed-by": "nginx-gateway-fabric-nginx",
@@ -1050,6 +1067,7 @@ if as_bool(settings.get("includeCR")):
             remote_port=80,
             link_name="W&B ingress",
             local_host=WANDB_ENDPOINT_HOST,
+            links=wandb_endpoint_links,
             pod_selector={
                 "app.kubernetes.io/component": "controller",
                 "app.kubernetes.io/instance": "ingress-nginx",
@@ -1066,6 +1084,7 @@ if settings.get("observabilityMode") == "full":
         local_port=3000,
         remote_port=3000,
         link_name="Grafana",
+        link_path="/console/grafana/",
         pod_selector={"app": "grafana"},
         labels=[GROUP_TELEMETRY],
     )
@@ -1076,6 +1095,7 @@ if settings.get("observabilityMode") == "full":
         local_port=8428,
         remote_port=8429,
         link_name="VictoriaMetrics UI",
+        link_path="/vmui/",
         pod_selector={
             "app.kubernetes.io/name": "vmsingle",
             "app.kubernetes.io/instance": "victoria-instance",
@@ -1088,7 +1108,8 @@ if settings.get("observabilityMode") == "full":
         deps=["wandb-operator"],
         local_port=9428,
         remote_port=9428,
-        link_name="VictoriaLogs",
+        link_name="VictoriaLogs UI",
+        link_path="/select/vmui/",
         pod_selector={
             "app.kubernetes.io/name": "vlsingle",
             "app.kubernetes.io/instance": "victoria-logs",
@@ -1101,7 +1122,8 @@ if settings.get("observabilityMode") == "full":
         deps=["wandb-operator"],
         local_port=10428,
         remote_port=10428,
-        link_name="VictoriaTraces",
+        link_name="VictoriaTraces UI",
+        link_path="/select/vmui/",
         pod_selector={
             "app.kubernetes.io/name": "vtsingle",
             "app.kubernetes.io/instance": "victoria-traces",
