@@ -8,17 +8,24 @@ import (
 )
 
 const (
-	PendingDeleteReason   = "PendingDelete"
-	PendingCreateReason   = "PendingCreate"
-	ResourceExistsReason  = "ResourceExists"
-	NoResourceReason      = "NoResource"
-	ReportedStatusReason  = "ReportedStatus"
-	ApiErrorReason        = "ApiError"
-	ControllerErrorReason = "ControllerError"
-	ResourceErrorReason   = "ResourceError"
-	UnknownReason         = "Unknown"
-	DetachedSpecMismatch  = "DetachedSpecMismatch"
-	InvalidNameReason     = "InvalidName"
+	PendingDeleteReason = "PendingDelete"
+	PendingCreateReason = "PendingCreate"
+	// PendingUpdateReason marks a vendor CR whose spec was just rewritten; the
+	// vendor operator has not yet had a chance to act on it, so its workloads
+	// still reflect the previous spec even if they look healthy.
+	PendingUpdateReason = "PendingUpdate"
+	// RolloutInProgressReason marks a store whose StatefulSet is still replacing
+	// pods for a new revision.
+	RolloutInProgressReason = "RolloutInProgress"
+	ResourceExistsReason    = "ResourceExists"
+	NoResourceReason        = "NoResource"
+	ReportedStatusReason    = "ReportedStatus"
+	ApiErrorReason          = "ApiError"
+	ControllerErrorReason   = "ControllerError"
+	ResourceErrorReason     = "ResourceError"
+	UnknownReason           = "Unknown"
+	DetachedSpecMismatch    = "DetachedSpecMismatch"
+	InvalidNameReason       = "InvalidName"
 )
 
 const (
@@ -26,6 +33,23 @@ const (
 )
 
 const DefaultConditionExpiry = 2 * time.Hour
+
+// ApiErrorCondition reports that the state behind conditionType could not be read.
+func ApiErrorCondition(conditionType string) metav1.Condition {
+	return metav1.Condition{Type: conditionType, Status: metav1.ConditionUnknown, Reason: ApiErrorReason}
+}
+
+// RolloutInProgressCondition holds a store at not-ready while its workloads
+// converge on a new spec: the old pods still answer, but the apps must not be
+// re-rendered against a fleet that is about to be replaced.
+func RolloutInProgressCondition(conditionType, message string) metav1.Condition {
+	return metav1.Condition{
+		Type:    conditionType,
+		Status:  metav1.ConditionFalse,
+		Reason:  RolloutInProgressReason,
+		Message: message,
+	}
+}
 
 func ContainsType(conditions []metav1.Condition, typeName string) bool {
 	return lo.ContainsBy(conditions, func(c metav1.Condition) bool {

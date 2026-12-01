@@ -84,6 +84,12 @@ func SeaweedName(specName string) string {
 	return specName
 }
 
+// StatefulSetNames lists the StatefulSets the seaweedfs operator creates for a
+// Seaweed CR.
+func StatefulSetNames(seaweedName string) []string {
+	return []string{seaweedName + "-master", seaweedName + "-volume", seaweedName + "-filer"}
+}
+
 func ConfigName(specName string) string {
 	return fmt.Sprintf("%s-s3-config", specName)
 }

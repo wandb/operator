@@ -139,7 +139,7 @@ func inferStateFromCondition(ctx context.Context, conditionType string, conditio
 	}
 	if cond.Status == metav1.ConditionFalse {
 		switch cond.Reason {
-		case common.PendingCreateReason:
+		case common.PendingCreateReason, common.PendingUpdateReason:
 			result = common.PendingState
 		case common.PendingDeleteReason:
 			result = common.UnavailableState

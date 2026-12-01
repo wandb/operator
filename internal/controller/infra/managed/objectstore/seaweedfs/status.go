@@ -191,7 +191,7 @@ func inferState_SeaweedCustomResourceType(ctx context.Context, condition metav1.
 		result = common.HealthyState
 	}
 	if condition.Status == metav1.ConditionFalse {
-		if condition.Reason == common.PendingCreateReason {
+		if condition.Reason == common.PendingCreateReason || condition.Reason == common.PendingUpdateReason {
 			result = common.PendingState
 		}
 		if condition.Reason == common.PendingDeleteReason {
@@ -233,6 +233,8 @@ func inferState_SeaweedReportedReadyType(ctx context.Context, condition metav1.C
 			result = common.DegradedState
 		case "red":
 			result = common.ErrorState
+		case common.RolloutInProgressReason:
+			result = common.PendingState
 		default:
 			result = common.DegradedState
 		}

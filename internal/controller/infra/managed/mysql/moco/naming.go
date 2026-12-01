@@ -62,6 +62,11 @@ func createNsNameBuilder(baseNsName types.NamespacedName) *NsNameBuilder {
 	return CreateNsNameBuilder(baseNsName)
 }
 
+// StatefulSetName is the name MOCO gives the StatefulSet of a MySQLCluster.
+func StatefulSetName(clusterName string) string {
+	return "moco-" + clusterName
+}
+
 func MyCnfConfigMapName(specName string) string {
 	return specName + "-mycnf"
 }

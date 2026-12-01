@@ -41,9 +41,14 @@ func WriteState(
 		}
 	}
 
-	if op == controllerutil.OperationResultCreated {
+	switch op {
+	case controllerutil.OperationResultCreated:
 		return []metav1.Condition{
 			{Type: KeeperCustomResourceType, Status: metav1.ConditionFalse, Reason: common.PendingCreateReason},
+		}
+	case controllerutil.OperationResultUpdated:
+		return []metav1.Condition{
+			{Type: KeeperCustomResourceType, Status: metav1.ConditionFalse, Reason: common.PendingUpdateReason},
 		}
 	}
 	return []metav1.Condition{
