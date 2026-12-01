@@ -181,6 +181,24 @@ func TestTelemetryChartRejectsStringPullSecrets(t *testing.T) {
 	mustContain(t, output, "global.imagePullSecrets entry to be a {name: <secret>} object")
 }
 
+func TestVictoriaMetricsWebhookIgnoresFailures(t *testing.T) {
+	output := runHelmTemplate(t, "--values", filepath.Join(operatorChartPath, "profiles", "telemetry-full.yaml"))
+
+	var webhook string
+	for _, doc := range strings.Split(output, "\n---\n") {
+		if strings.Contains(doc, "kind: ValidatingWebhookConfiguration") && strings.Contains(doc, "victoria-metrics-operator-admission") {
+			webhook = doc
+		}
+	}
+	if webhook == "" {
+		t.Fatalf("VictoriaMetrics ValidatingWebhookConfiguration not rendered")
+	}
+	policies := strings.Count(webhook, "failurePolicy:")
+	if policies == 0 || strings.Count(webhook, "failurePolicy: Ignore") != policies {
+		t.Fatalf("want every VictoriaMetrics webhook failurePolicy to be Ignore:\n%s", webhook)
+	}
+}
+
 func TestStandaloneTelemetryChartFullModeRendersCoreStack(t *testing.T) {
 	output := runHelmTemplateForChart(t, filepath.Join("..", "..", "..", "deploy", "telemetry"),
 		"--set", "mode=full",
@@ -203,7 +221,7 @@ func TestTelemetryReadEndpointsMatchChartServices(t *testing.T) {
 	)
 
 	cfg := DefaultTelemetryRuntimeConfig()
-	cfg.Enabled = true
+	cfg.Mode = telemetryModeFull
 	cfg.Normalize()
 	resolved := cfg.ResolveEndpoints()
 
@@ -315,4 +333,48 @@ func mustNotContain(t *testing.T, output, value string) {
 	if strings.Contains(output, value) {
 		t.Fatalf("expected output not to contain %q", value)
 	}
+}
+
+func TestTelemetryChartScrapesKubeletVolumeStats(t *testing.T) {
+	output := runHelmTemplate(t,
+		"--set", "wandb-operator.enabled=false",
+		"--set", "telemetry.mode=full",
+		"--set", "telemetry.grafana.pluginImage=wandb/operator:test",
+		"--set", "victoria-metrics-operator.enabled=true",
+		"--set", "grafana-operator.enabled=true",
+	)
+
+	mustContain(t, output, "name: kubelet-volume-stats")
+	mustContain(t, output, "replacement: /api/v1/nodes/$1/proxy/metrics\n")
+	mustContain(t, output, "regex: kubelet_volume_stats_(available|capacity|used)_bytes")
+	mustContain(t, output, "action: keep")
+	mustContain(t, output, `"title": "Node CPU and Memory Utilization"`)
+	mustContain(t, output, `"title": "Persistent Volume Free"`)
+}
+
+func TestTelemetryChartKeepsNodesProxyRBACWithOnlyVolumeStats(t *testing.T) {
+	output := runHelmTemplate(t,
+		"--set", "wandb-operator.enabled=false",
+		"--set", "telemetry.mode=full",
+		"--set", "telemetry.grafana.pluginImage=wandb/operator:test",
+		"--set", "telemetry.scrape.kubeletCadvisor=false",
+	)
+
+	mustNotContain(t, output, "name: kubelet-cadvisor")
+	mustContain(t, output, "name: kubelet-volume-stats")
+	mustContain(t, output, "vmagent-nodes-proxy")
+	mustContain(t, output, "- nodes/proxy")
+}
+
+func TestTelemetryChartSkipsNodesProxyRBACWhenKubeletScrapesOff(t *testing.T) {
+	output := runHelmTemplate(t,
+		"--set", "wandb-operator.enabled=false",
+		"--set", "telemetry.mode=full",
+		"--set", "telemetry.grafana.pluginImage=wandb/operator:test",
+		"--set", "telemetry.scrape.kubeletCadvisor=false",
+		"--set", "telemetry.scrape.kubeletVolumeStats=false",
+	)
+
+	mustNotContain(t, output, "name: kubelet-volume-stats")
+	mustNotContain(t, output, "vmagent-nodes-proxy")
 }

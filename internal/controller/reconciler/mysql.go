@@ -494,3 +494,24 @@ func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *a
 	logger.Info("MySQL init job still running")
 	return ctrl.Result{RequeueAfter: defaultRequeueDuration}, nil
 }
+
+func externalMysqlPreflight(ctx context.Context, c client.Client, wandb *apiv2.WeightsAndBiases, key string, spec *apiv2.MysqlConnection) []metav1.Condition {
+	if preflightSkipped(wandb, preflight.ExternalMysqlCheck) {
+		return nil
+	}
+	inputVersion, err := secretInputVersion(ctx, c, wandb.Namespace,
+		spec.Host, spec.Port, spec.Database, spec.Username, spec.Password, spec.Tls, spec.SslCa, spec.SslCert, spec.SslKey)
+	if err != nil {
+		return []metav1.Condition{{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.ApiErrorReason}}
+	}
+
+	fieldPath := fmt.Sprintf("spec.mysql.%s.externalMysql", key)
+	passed, msg, err := runPreflightOnce(ctx, c, wandb, preflight.Checks[preflight.ExternalMysqlCheck], fieldPath, spec, inputVersion)
+	if err != nil {
+		return []metav1.Condition{{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.ApiErrorReason}}
+	}
+	if !passed {
+		return []metav1.Condition{{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.PreflightFailedReason, Message: msg}}
+	}
+	return nil
+}
