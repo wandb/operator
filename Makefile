@@ -10,8 +10,8 @@ WATCHTOWER_ARCH ?= amd64
 WATCHTOWER_BINARY ?= watchtower
 
 # Grafana plugins baked into the operator image so Grafana never downloads them at runtime.
-GRAFANA_PLUGIN_VERSION ?= 0.34.0
-GRAFANA_PLUGIN_SHA256 ?= 72c7dbe4bc046f278670f6ab4c4b1518201037f35f534eff462f76fa6ef771be
+GRAFANA_PLUGIN_VERSION ?= 0.35.0
+GRAFANA_PLUGIN_SHA256 ?= 9b172d73c1df0e5c6b2859244f072315f22a0144f9c41fc2cd3bea4e18b6b44d
 GRAFANA_PLUGINS_DIR ?= grafana-plugins
 
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
