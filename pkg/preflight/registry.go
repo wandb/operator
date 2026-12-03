@@ -3,10 +3,14 @@ package preflight
 import "slices"
 
 const (
-	ExternalMysqlCheck       = "externalMysqlCheck"
-	ExternalRedisCheck       = "externalRedisCheck"
-	ExternalClickHouseCheck  = "externalClickHouseCheck"
-	ExternalObjectStoreCheck = "externalObjectStoreCheck"
+	ExternalMysqlCheck               = "externalMysqlCheck"
+	ExternalRedisCheck               = "externalRedisCheck"
+	ExternalClickHouseCheck          = "externalClickHouseCheck"
+	ExternalObjectStoreCheck         = "externalObjectStoreCheck"
+	MysqlBackendSelectionCheck       = "mysqlBackendSelectionCheck"
+	RedisBackendSelectionCheck       = "redisBackendSelectionCheck"
+	ObjectStoreBackendSelectionCheck = "objectStoreBackendSelectionCheck"
+	ClickHouseBackendSelectionCheck  = "clickHouseBackendSelectionCheck"
 
 	ManagedMysqlAPIsCheck       = "managedMysqlApisCheck"
 	ManagedRedisAPIsCheck       = "managedRedisApisCheck"
@@ -22,6 +26,15 @@ const (
 )
 
 var Checks = map[string]Check{
+	MysqlBackendSelectionCheck: typedCheck(MysqlBackendSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunMysqlBackendSelectionCheck),
+	RedisBackendSelectionCheck: typedCheck(RedisBackendSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunRedisBackendSelectionCheck),
+	ObjectStoreBackendSelectionCheck: typedCheck(ObjectStoreBackendSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunObjectStoreBackendSelectionCheck),
+	ClickHouseBackendSelectionCheck: typedCheck(ClickHouseBackendSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunClickHouseBackendSelectionCheck),
+
 	ExternalMysqlCheck: typedCheck(ExternalMysqlCheck, "spec.mysql.*.externalMysql",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunExternalMysqlCheck),
 	ExternalRedisCheck: typedCheck(ExternalRedisCheck, "spec.redis.*.externalRedis",
