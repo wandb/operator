@@ -18,7 +18,14 @@ import (
 )
 
 func preflightSkipped(wandb *apiv2.WeightsAndBiases, name string) bool {
-	return preflight.ParseSkipList(wandb.GetAnnotations()[preflight.SkipPreflightsAnnotation])[name]
+	skip := preflight.ParseSkipList(wandb.GetAnnotations()[preflight.SkipPreflightsAnnotation])
+	if skip[name] {
+		return true
+	}
+	// Preserve the original combined ClickHouse check name as an alias while users move skip annotations to the two
+	// explicit replication variants.
+	return skip[preflight.ExternalClickHouseCheck] &&
+		(name == preflight.ExternalClickHouseNonReplicatedCheck || name == preflight.ExternalClickHouseReplicatedCheck)
 }
 
 // preflightRetryInterval is the fallback re-run interval for a non-passing check whose inputs haven't changed,
@@ -58,7 +65,11 @@ func runPreflightOnce(
 	resolve := func(ctx context.Context, v apiv2.ValueOrSecret) (string, error) {
 		return external.ResolveValue(ctx, c, wandb.Namespace, v)
 	}
-	result := check.Run(ctx, spec, preflight.Env{Resolve: resolve, Mapper: c.RESTMapper()})
+	result := check.Run(ctx, spec, preflight.Env{
+		Resolve: resolve,
+		Mapper:  c.RESTMapper(),
+		Wandb:   &wandb.Spec.Wandb,
+	})
 	logger.Info("Preflight check finished", "outcome", result.Outcome, "message", result.Message)
 	if wandb.Status.Preflights == nil {
 		wandb.Status.Preflights = map[string]apiv2.PreflightStatus{}

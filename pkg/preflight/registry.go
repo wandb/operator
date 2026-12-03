@@ -3,10 +3,14 @@ package preflight
 import "slices"
 
 const (
-	ExternalMysqlCheck       = "externalMysqlCheck"
-	ExternalRedisCheck       = "externalRedisCheck"
-	ExternalClickHouseCheck  = "externalClickHouseCheck"
-	ExternalObjectStoreCheck = "externalObjectStoreCheck"
+	ExternalMysqlCheck                   = "externalMysqlCheck"
+	ExternalRedisCheck                   = "externalRedisCheck"
+	ExternalClickHouseNonReplicatedCheck = "externalClickHouseNonReplicatedCheck"
+	ExternalClickHouseReplicatedCheck    = "externalClickHouseReplicatedCheck"
+	ExternalObjectStoreCheck             = "externalObjectStoreCheck"
+	// ExternalClickHouseCheck is the retired combined check name, retained for API compatibility and as an operator
+	// skip-annotation alias.
+	ExternalClickHouseCheck = "externalClickHouseCheck"
 
 	ManagedMysqlAPIsCheck       = "managedMysqlApisCheck"
 	ManagedRedisAPIsCheck       = "managedRedisApisCheck"
@@ -26,8 +30,16 @@ var Checks = map[string]Check{
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunExternalMysqlCheck),
 	ExternalRedisCheck: typedCheck(ExternalRedisCheck, "spec.redis.*.externalRedis",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunExternalRedisCheck),
-	ExternalClickHouseCheck: typedCheck(ExternalClickHouseCheck, "spec.clickhouse.*.externalClickhouse",
-		TypeConnection, []ResourceReq{ReqReadOnly}, RunExternalClickHouseCheck),
+	ExternalClickHouseNonReplicatedCheck: externalClickHouseVariantCheck(
+		ExternalClickHouseNonReplicatedCheck,
+		VariantClickHouseExternalNonReplicated,
+		RunExternalClickHouseNonReplicatedCheck,
+	),
+	ExternalClickHouseReplicatedCheck: externalClickHouseVariantCheck(
+		ExternalClickHouseReplicatedCheck,
+		VariantClickHouseExternalReplicated,
+		RunExternalClickHouseReplicatedCheck,
+	),
 	ExternalObjectStoreCheck: typedCheck(ExternalObjectStoreCheck, "spec.objectStore.*.externalObjectStore",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunExternalObjectStoreCheck),
 
