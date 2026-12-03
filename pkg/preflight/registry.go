@@ -22,9 +22,11 @@ const (
 	ManagedObjectStoreAPIsCheck = "managedObjectStoreApisCheck"
 	ManagedClickHouseAPIsCheck  = "managedClickHouseApisCheck"
 
-	ProxyCheck          = "proxyCheck"
-	CustomCACertsCheck  = "customCACertsCheck"
-	ServerManifestCheck = "serverManifestCheck"
+	ProxyCheck                 = "proxyCheck"
+	CustomCACertsCheck         = "customCACertsCheck"
+	ServerManifestCheck        = "serverManifestCheck"
+	ReleaseCompatibilityCheck  = "releaseCompatibilityCheck"
+	ObjectStoreClientPathCheck = "objectStoreClientPathCheck"
 
 	ClusterCapacityCheck        = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
@@ -77,6 +79,10 @@ var Checks = map[string]Check{
 	// Matches "spec" rather than "spec.wandb" so a CR that omits spec.wandb still fails instead of matching nothing.
 	ServerManifestCheck: typedCheck(ServerManifestCheck, "spec",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunServerManifestCheck),
+	ReleaseCompatibilityCheck: typedCheck(ReleaseCompatibilityCheck, "spec",
+		TypeConnection, []ResourceReq{ReqReadOnly}, RunReleaseCompatibilityCheck),
+	ObjectStoreClientPathCheck: typedCheck(ObjectStoreClientPathCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunObjectStoreClientPathCheck),
 
 	// In Cluster Checks
 	ClusterCapacityCheck:        withDependsOn(typedCheck(ClusterCapacityCheck, "spec", TypeCluster, []ResourceReq{ReqReadOnly}, RunClusterCapacityCheck), ServerManifestCheck),

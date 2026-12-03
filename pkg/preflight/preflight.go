@@ -80,6 +80,15 @@ type Env struct {
 	// OperatorVersion is the operator release the CR will run under; empty skips the manifest's
 	// requiredOperatorVersion comparison.
 	OperatorVersion string
+	// OperatorChartVersion is the Helm chart release selected for the install. When empty,
+	// releaseCompatibilityCheck uses OperatorVersion because released charts and images share a tag.
+	OperatorChartVersion string
+	// OperatorChartRepository is the OCI repository containing the operator chart. Empty uses the
+	// public W&B repository.
+	OperatorChartRepository string
+	// WSMVersion is the wsm release executing the install. Empty leaves the wsm/chart portion of
+	// releaseCompatibilityCheck unevaluated (useful to non-wsm callers of this package).
+	WSMVersion string
 	// RegistryAuth pulls the server manifest from a private registry; nil pulls anonymously.
 	RegistryAuth *manifest.RegistryAuth
 	// Reader reads cluster objects; nil (e.g. wsm offline) makes checks that need it report skipped.
