@@ -31,9 +31,9 @@ connection to a registry or service endpoint.
 | Check | CR field | Type | A pass confirms | Implemented |
 |---|---|---|---|---|
 | `externalMysqlCheck` | `spec.mysql.*.externalMysql` | connection | `host` and `port` are set. A connection succeeds using the same TLS settings the operator puts in the app's DSN. The credentials authenticate, and the database exists (the operator never creates it). | ✅ |
-| — (extends `externalMysqlCheck`) | `spec.mysql.*.externalMysql` | connection | The server version meets W&B's minimum. | |
-| — (extends `externalMysqlCheck`) | `spec.mysql.*.externalMysql` | connection | The user has the grants that W&B migrations need. | |
-| — (extends `externalMysqlCheck`) | `spec.mysql.*.externalMysql` | connection | The charset and collation are the ones W&B expects (advisory). | |
+| — (extends `externalMysqlCheck`) | `spec.mysql.*.externalMysql` | connection | The server is MySQL 8.0.0 or newer. | ✅ |
+| — (extends `externalMysqlCheck`) | `spec.mysql.*.externalMysql` | connection | The user has the schema-level DDL and DML privileges that W&B migrations need. | ✅ |
+| — (extends `externalMysqlCheck`) | `spec.mysql.*.externalMysql` | connection | The database uses `utf8mb4`/`utf8mb4_general_ci`; other values produce a passing advisory. Server defaults are also reported. | ✅ |
 | `externalMysqlInClusterCheck` | `spec.mysql.*.externalMysql` | cluster (creates a probe pod) | A probe pod in the CR's namespace opens a TCP connection to `host:port`. This means the app's network path works: cluster DNS, VPC-only hosts, and egress policies. No credentials are sent. | 🚧 `feat/Read-only-K8s-access-preflight` |
 | `managedMysqlApisCheck` | `spec.mysql.*.managedMysql` | cluster | The MOCO `MySQLCluster` API (`moco.cybozu.com/v1beta2`) is served, so the MOCO operator is installed. | ✅ |
 

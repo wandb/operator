@@ -222,6 +222,7 @@ func TestRunExternalMysqlCheck_FailureKind(t *testing.T) {
 			conn := &apiv2.MysqlConnection{
 				Host:     apiv2.ValueOrSecret{Value: "127.0.0.1"},
 				Port:     apiv2.ValueOrSecret{Value: tt.port},
+				Database: apiv2.ValueOrSecret{Value: "wandb"},
 				Username: apiv2.ValueOrSecret{Value: "wandb"},
 				Password: apiv2.ValueOrSecret{Value: "secret"},
 			}
