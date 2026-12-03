@@ -27,6 +27,12 @@ const (
 	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
 )
 
+const (
+	WandbServiceAccountSelectionCheck             = "wandbServiceAccountSelectionCheck"
+	ManagedClickHouseServiceAccountSelectionCheck = "managedClickHouseServiceAccountSelectionCheck"
+	ManagedKafkaServiceAccountSelectionCheck      = "managedKafkaServiceAccountSelectionCheck"
+)
+
 var Checks = map[string]Check{
 	MysqlBackendSelectionCheck: typedCheck(MysqlBackendSelectionCheck, "spec",
 		TypeStatic, []ResourceReq{ReqReadOnly}, RunMysqlBackendSelectionCheck),
@@ -40,6 +46,12 @@ var Checks = map[string]Check{
 		TypeStatic, []ResourceReq{ReqReadOnly}, RunNetworkingSelectionCheck),
 	NetworkingTLSSelectionCheck: typedCheck(NetworkingTLSSelectionCheck, "spec",
 		TypeStatic, []ResourceReq{ReqReadOnly}, RunNetworkingTLSSelectionCheck),
+	WandbServiceAccountSelectionCheck: typedCheck(WandbServiceAccountSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunWandbServiceAccountSelectionCheck),
+	ManagedClickHouseServiceAccountSelectionCheck: typedCheck(ManagedClickHouseServiceAccountSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunManagedClickHouseServiceAccountSelectionCheck),
+	ManagedKafkaServiceAccountSelectionCheck: typedCheck(ManagedKafkaServiceAccountSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunManagedKafkaServiceAccountSelectionCheck),
 
 	ExternalMysqlCheck: typedCheck(ExternalMysqlCheck, "spec.mysql.*.externalMysql",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunExternalMysqlCheck),
