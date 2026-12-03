@@ -3,17 +3,20 @@ package preflight
 import "slices"
 
 const (
-	ExternalMysqlCheck               = "externalMysqlCheck"
-	ExternalRedisCheck               = "externalRedisCheck"
-	ExternalClickHouseCheck          = "externalClickHouseCheck"
-	ExternalObjectStoreCheck         = "externalObjectStoreCheck"
-	MysqlBackendSelectionCheck       = "mysqlBackendSelectionCheck"
-	RedisBackendSelectionCheck       = "redisBackendSelectionCheck"
-	ObjectStoreBackendSelectionCheck = "objectStoreBackendSelectionCheck"
-	ClickHouseBackendSelectionCheck  = "clickHouseBackendSelectionCheck"
-	NetworkingSelectionCheck         = "networkingSelectionCheck"
-	NetworkingTLSSelectionCheck      = "networkingTLSSelectionCheck"
-	EmailSelectionCheck              = "emailSelectionCheck"
+	ExternalMysqlCheck                = "externalMysqlCheck"
+	ExternalRedisCheck                = "externalRedisCheck"
+	ExternalClickHouseCheck           = "externalClickHouseCheck"
+	ExternalObjectStoreCheck          = "externalObjectStoreCheck"
+	MysqlBackendSelectionCheck        = "mysqlBackendSelectionCheck"
+	RedisBackendSelectionCheck        = "redisBackendSelectionCheck"
+	ObjectStoreBackendSelectionCheck  = "objectStoreBackendSelectionCheck"
+	ClickHouseBackendSelectionCheck   = "clickHouseBackendSelectionCheck"
+	NetworkingSelectionCheck          = "networkingSelectionCheck"
+	NetworkingTLSSelectionCheck       = "networkingTLSSelectionCheck"
+	EmailSelectionCheck               = "emailSelectionCheck"
+	HostnameConfigurationCheck        = "hostnameConfigurationCheck"
+	OptionalComponentConsistencyCheck = "optionalComponentConsistencyCheck"
+	FeatureAvailabilityNoticeCheck    = "featureAvailabilityNoticeCheck"
 
 	ManagedMysqlAPIsCheck       = "managedMysqlApisCheck"
 	ManagedRedisAPIsCheck       = "managedRedisApisCheck"
@@ -55,6 +58,12 @@ var Checks = map[string]Check{
 		TypeStatic, []ResourceReq{ReqReadOnly}, RunManagedKafkaServiceAccountSelectionCheck),
 	EmailSelectionCheck: typedCheck(EmailSelectionCheck, "spec",
 		TypeStatic, []ResourceReq{ReqReadOnly}, RunEmailSelectionCheck),
+	HostnameConfigurationCheck: typedCheck(HostnameConfigurationCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunHostnameConfigurationCheck),
+	OptionalComponentConsistencyCheck: typedCheck(OptionalComponentConsistencyCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunOptionalComponentConsistencyCheck),
+	FeatureAvailabilityNoticeCheck: typedCheck(FeatureAvailabilityNoticeCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunFeatureAvailabilityNoticeCheck),
 
 	ExternalMysqlCheck: typedCheck(ExternalMysqlCheck, "spec.mysql.*.externalMysql",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunExternalMysqlCheck),
