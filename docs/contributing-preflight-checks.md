@@ -73,6 +73,40 @@ The arguments to `typedCheck` are:
 | resource reqs | `ReqReadOnly`, `ReqReadWrite`, or `ReqResourceCreate`. `wsm` asks the user before running any `ReqResourceCreate` check. A check that creates a preflight pod in the cluster must declare it. |
 | run func | Your `Run...` function. `typedCheck` adapts it to the registry's untyped signature. |
 
+### Mutually exclusive setup options: `typedVariantCheck`
+
+Most checks should continue to use `typedCheck`. Use `typedVariantCheck` when one component can be configured in one of several mutually exclusive ways and each way needs its own check. Examples include managed versus external backends, standalone versus sentinel Redis, replicated versus non-replicated ClickHouse, and managed versus existing networking resources.
+
+Register every option as a sibling in the same variant group. The selector says whether that sibling applies to the effective CR configuration:
+
+```go
+ManagedIngressCheck: typedVariantCheck(ManagedIngressCheck, "spec.networking",
+	TypeCluster, []ResourceReq{ReqReadOnly},
+	CheckVariant{Group: VariantGroupNetworking, Name: VariantNetworkingManagedIngress},
+	func(spec *apiv2.NetworkingSpec) bool {
+		managed := spec.Ingress == nil || spec.Ingress.Managed == nil || *spec.Ingress.Managed
+		return spec.Mode == apiv2.NetworkingModeIngress && managed
+	},
+	RunManagedIngressCheck),
+```
+
+When the selector returns `true`, the check's run function executes normally. When it returns `false`, `typedVariantCheck` does not call the run function and reports `SKIPPED` with the unselected variant in the message. A missing selector reports `UNKNOWN` because applicability cannot be determined.
+
+Follow these rules when adding variant checks:
+
+- Reuse the `VariantGroup` and `VariantName` constants in `variants.go`. Add shared constants there if the configuration family or option does not exist yet; do not use one-off string values in `registry.go`.
+- Give every sibling in a group the same `CR field`. Choose the nearest common parent that can select every option, even if an individual check only needs one child field. For example, networking siblings use `spec.networking`, not separate `spec.networking.ingress` and `spec.networking.gatewayAPI` paths.
+- Decode that common field into the same spec type in every sibling. A local check and an in-cluster check for the same option should also make the same applicability decision.
+- Make selectors reflect effective configuration, including API defaults. A valid configuration should select exactly one option in the group. Invalid or ambiguous selection belongs in a separate static validation check; do not silently represent it by making every selector return `false`.
+- Multiple checks may use the same group and variant when they validate different aspects or vantage points of that one option.
+- Do not use `Covers` or `DependsOn` to model which option was selected. Those relationships have different meanings, described below.
+
+Variant relationship rules are enforced by `TestRegistryRelations`:
+
+- Checks in the same group must have the same `CRField`.
+- A check cannot depend on another check in its own variant group. It may still depend on a prerequisite outside the group.
+- A check cannot cover a different option in its group. `Covers` is allowed only between checks for the same group and variant, such as local and in-cluster connection checks for the same selected backend.
+
 ### Relationships between checks: `withDependsOn` and `withCovers`
 
 Two checks are sometimes related: one only makes sense once another has passed, or one proves what another tried to prove from a better place. To record that, wrap the `typedCheck(...)` call in `registry.go`. Each helper takes the check, then one or more names of other checks:
@@ -199,6 +233,14 @@ If your check declares relationships, or is the target of one:
 - Add its expected `DependsOn` or `Covers` to `TestRegistryRelationEntries` in `relations_test.go`, so that dropping the wrapper by accident fails the test.
 - If it can be covered, test that it sets `Failure` correctly. There should be one case for `FailureUnreachable` (a closed port from `closedPort(t)`) and one for `FailureRejected` (a fake server that answers with an error). See `TestRunExternalMysqlCheck_FailureKind` and `TestRunExternalRedisCheck_FailureKind`.
 - How the runner orders, skips and collapses checks is tested in wsm (`pkg/preflight/relations_test.go`), not here.
+
+If your check belongs to a variant group, also test that:
+
+- the selected option calls the run function and returns its result
+- every unselected sibling reports `SKIPPED` without calling its run function
+- the selectors choose exactly one sibling for each valid configuration, including configurations that rely on defaults
+- invalid or ambiguous configurations are reported by the separate selection check
+- any permitted `Covers` relationship is recorded in `TestRegistryRelationEntries`
 
 For connection checks, use a local fake (`httptest.NewServer`, or a `net.Listen` on `127.0.0.1:0`) rather than real services. `TestRegistryConsistency` in `preflight_test.go` automatically validates the new registry entry's name, type and resource reqs.
 
