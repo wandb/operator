@@ -22,10 +22,13 @@ func preflightSkipped(wandb *apiv2.WeightsAndBiases, name string) bool {
 	if skip[name] {
 		return true
 	}
-	// Preserve the original combined ClickHouse check name as an alias while users move skip annotations to the two
-	// explicit replication variants.
-	return skip[preflight.ExternalClickHouseCheck] &&
+	// Preserve retired combined check names as aliases while users move skip annotations to explicit variants.
+	clickHouseAlias := skip[preflight.ExternalClickHouseCheck] &&
 		(name == preflight.ExternalClickHouseNonReplicatedCheck || name == preflight.ExternalClickHouseReplicatedCheck)
+	objectStoreAlias := skip[preflight.ExternalObjectStoreCheck] &&
+		(name == preflight.ExternalObjectStoreS3Check || name == preflight.ExternalObjectStoreGCSCheck ||
+			name == preflight.ExternalObjectStoreAzureCheck)
+	return clickHouseAlias || objectStoreAlias
 }
 
 // preflightRetryInterval is the fallback re-run interval for a non-passing check whose inputs haven't changed,

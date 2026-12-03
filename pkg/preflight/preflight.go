@@ -74,6 +74,9 @@ type Env struct {
 	// Wandb is the application configuration shared by field-level checks that need to compare a service with the
 	// target server release or feature flags. Nil means the caller only supplied the matched CR field.
 	Wandb *apiv2.WandbAppSpec
+	// ObjectStoreWriteProbe enables the optional write/read/delete object probe. It is false by default so operator
+	// reconciliation and callers that have not explicitly opted in remain read-only.
+	ObjectStoreWriteProbe bool
 	// OperatorVersion is the operator release the CR will run under; empty skips the manifest's
 	// requiredOperatorVersion comparison.
 	OperatorVersion string

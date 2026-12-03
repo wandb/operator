@@ -1,6 +1,7 @@
 package preflight
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -184,6 +185,26 @@ func TestAzureStringToSign(t *testing.T) {
 		"/acct/wandb\nrestype:container"
 	if got := azureStringToSign(req, "acct"); got != want {
 		t.Errorf("string to sign:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestAzureStringToSignPutBlob(t *testing.T) {
+	req, err := http.NewRequest(http.MethodPut, "https://acct.blob.core.windows.net/wandb/probe", bytes.NewReader([]byte("abc")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("x-ms-blob-type", "BlockBlob")
+	req.Header.Set("x-ms-version", "2021-08-06")
+	req.Header.Set("x-ms-date", "Tue, 21 Oct 2026 10:00:00 GMT")
+
+	want := "PUT\n\n\n3\n\napplication/octet-stream\n" + strings.Repeat("\n", 6) +
+		"x-ms-blob-type:BlockBlob\n" +
+		"x-ms-date:Tue, 21 Oct 2026 10:00:00 GMT\n" +
+		"x-ms-version:2021-08-06\n" +
+		"/acct/wandb/probe"
+	if got := azureStringToSign(req, "acct"); got != want {
+		t.Errorf("PUT string to sign:\n%q\nwant:\n%q", got, want)
 	}
 }
 

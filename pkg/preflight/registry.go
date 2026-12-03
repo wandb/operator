@@ -7,7 +7,12 @@ const (
 	ExternalRedisCheck                   = "externalRedisCheck"
 	ExternalClickHouseNonReplicatedCheck = "externalClickHouseNonReplicatedCheck"
 	ExternalClickHouseReplicatedCheck    = "externalClickHouseReplicatedCheck"
-	ExternalObjectStoreCheck             = "externalObjectStoreCheck"
+	ExternalObjectStoreS3Check           = "externalObjectStoreS3Check"
+	ExternalObjectStoreGCSCheck          = "externalObjectStoreGCSCheck"
+	ExternalObjectStoreAzureCheck        = "externalObjectStoreAzureCheck"
+	// ExternalObjectStoreCheck is the retired combined check name, retained for API compatibility and as an operator
+	// skip-annotation alias.
+	ExternalObjectStoreCheck = "externalObjectStoreCheck"
 	// ExternalClickHouseCheck is the retired combined check name, retained for API compatibility and as an operator
 	// skip-annotation alias.
 	ExternalClickHouseCheck = "externalClickHouseCheck"
@@ -40,8 +45,21 @@ var Checks = map[string]Check{
 		VariantClickHouseExternalReplicated,
 		RunExternalClickHouseReplicatedCheck,
 	),
-	ExternalObjectStoreCheck: typedCheck(ExternalObjectStoreCheck, "spec.objectStore.*.externalObjectStore",
-		TypeConnection, []ResourceReq{ReqReadOnly}, RunExternalObjectStoreCheck),
+	ExternalObjectStoreS3Check: objectStoreVariantCheck(
+		ExternalObjectStoreS3Check,
+		VariantObjectStoreExternalS3,
+		RunExternalObjectStoreS3Check,
+	),
+	ExternalObjectStoreGCSCheck: objectStoreVariantCheck(
+		ExternalObjectStoreGCSCheck,
+		VariantObjectStoreExternalGCS,
+		RunExternalObjectStoreGCSCheck,
+	),
+	ExternalObjectStoreAzureCheck: objectStoreVariantCheck(
+		ExternalObjectStoreAzureCheck,
+		VariantObjectStoreExternalAzure,
+		RunExternalObjectStoreAzureCheck,
+	),
 
 	ManagedMysqlAPIsCheck: managedAPIsCheck(ManagedMysqlAPIsCheck, "spec.mysql.*.managedMysql", managedMysqlAPIs),
 	ManagedRedisAPIsCheck: managedAPIsCheck(ManagedRedisAPIsCheck, "spec.redis.*.managedRedis", managedRedisAPIs),
