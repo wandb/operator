@@ -108,6 +108,10 @@ type Check struct {
 	CRField      string
 	Type         CheckType
 	ResourceReqs []ResourceReq
+	// Variant identifies one mutually exclusive configuration path. Checks in the same group inspect the same
+	// CRField. Every check is still registered, but typedVariantCheck reports SKIPPED when its variant is not
+	// selected. Covers and DependsOn keep their existing meanings; they do not select variants.
+	Variant *CheckVariant
 	// NewSpec returns an empty value of the CRField's type, so callers can decode the matched field into it.
 	NewSpec   func() any
 	Run       CheckFunc
