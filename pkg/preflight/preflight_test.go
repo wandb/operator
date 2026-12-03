@@ -44,6 +44,14 @@ func TestRegistryConsistency(t *testing.T) {
 		if check.NewSpec == nil || check.Run == nil {
 			t.Errorf("Checks[%q] is missing NewSpec or Run", name)
 		}
+		if check.Variant != nil {
+			if check.Variant.Group == "" {
+				t.Errorf("Checks[%q].Variant.Group is empty", name)
+			}
+			if check.Variant.Name == "" {
+				t.Errorf("Checks[%q].Variant.Name is empty", name)
+			}
+		}
 		switch check.Type {
 		case TypeStatic, TypeCluster, TypeConnection:
 		default:

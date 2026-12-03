@@ -15,15 +15,27 @@ import (
 	apiv2 "github.com/wandb/operator/api/v2"
 )
 
-// TestRegistryRelations guards DependsOn and Covers, which fail silently on a typo: an unknown name never matches,
-// a cycle never runs, and a covered check on a different CRField never shares a FieldPath with its coverer.
+// TestRegistryRelations guards DependsOn, Covers, and variants, which fail silently on a typo: an unknown name never
+// matches, a cycle never runs, a covered check on a different CRField never shares a FieldPath with its coverer, and
+// variant checks on different CRFields cannot all report explicit not-applicable results for the same input.
 func TestRegistryRelations(t *testing.T) {
+	variantFields := map[VariantGroup]string{}
 	for name, c := range Checks {
+		if c.Variant != nil {
+			if field, ok := variantFields[c.Variant.Group]; ok && field != c.CRField {
+				t.Errorf("variant group %q uses different CRFields (%q and %q)", c.Variant.Group, field, c.CRField)
+			} else {
+				variantFields[c.Variant.Group] = c.CRField
+			}
+		}
 		for _, d := range c.DependsOn {
 			if d == name {
 				t.Errorf("%s depends on itself", name)
-			} else if _, ok := Checks[d]; !ok {
+			} else if dependency, ok := Checks[d]; !ok {
 				t.Errorf("%s depends on unknown check %q", name, d)
+			} else if sameVariantGroup(c, dependency) {
+				t.Errorf("%s depends on %s in variant group %q; variant siblings must select independently",
+					name, d, c.Variant.Group)
 			}
 		}
 		for _, cv := range c.Covers {
@@ -35,6 +47,9 @@ func TestRegistryRelations(t *testing.T) {
 				t.Errorf("%s covers unknown check %q", name, cv)
 			case covered.CRField != c.CRField:
 				t.Errorf("%s covers %s but their CRFields differ (%q vs %q)", name, cv, c.CRField, covered.CRField)
+			case sameVariantGroup(c, covered) && c.Variant.Name != covered.Variant.Name:
+				t.Errorf("%s covers %s across variants %q and %q in group %q",
+					name, cv, c.Variant.Name, covered.Variant.Name, c.Variant.Group)
 			case slices.Contains(covered.Covers, name):
 				t.Errorf("%s and %s cover each other", name, cv)
 			}
@@ -43,6 +58,10 @@ func TestRegistryRelations(t *testing.T) {
 	if cycle := dependsOnCycle(Checks); cycle != nil {
 		t.Errorf("DependsOn cycle: %s", strings.Join(cycle, " -> "))
 	}
+}
+
+func sameVariantGroup(a, b Check) bool {
+	return a.Variant != nil && b.Variant != nil && a.Variant.Group == b.Variant.Group
 }
 
 // dependsOnCycle returns one DependsOn cycle in checks, or nil. Unknown names are TestRegistryRelations' job.

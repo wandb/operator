@@ -10,13 +10,21 @@ A check runs when its CR field is present in the CR. `*` matches every instance 
 - 🚧 Written on a feature branch, not yet merged.
 - (blank) Planned.
 
-Planned checks don't have a registry name yet; their **Check** cell is `—`.
+Rows inherited from the original extension plan without a registry name keep `—` in the **Check** cell.
+Feedback-driven additions use a proposed check name so implementation work can refer to them consistently;
+the name is not final until it is registered in `pkg/preflight/registry.go`.
 
 **Type** column:
 
 - **static**: reads the CR only, and runs with `--offline`.
 - **cluster**: makes read-only Kubernetes API calls, unless noted.
 - **connection**: dials an external service from the machine running the check.
+
+The feedback-driven tables at the end also call out the exact access a check needs. **Cluster read** means
+Kubernetes `get`, `list`, or discovery only. **Authorization review** means creating a
+`SelfSubjectAccessReview`, which evaluates permissions without creating the target resource. **Resource create**
+means an active probe creates a temporary object and must clean it up. **Network egress** means the runner opens a
+connection to a registry or service endpoint.
 
 ## MySQL
 
@@ -86,3 +94,56 @@ Planned checks don't have a registry name yet; their **Check** cell is `—`.
 | Check | CR field | Type | A pass confirms | Implemented |
 |---|---|---|---|---|
 | `serverManifestCheck` | `spec` | connection | The manifest for `spec.wandb.version` is published in the effective manifest repository: `spec.wandb.manifestRepository`, or the one derived from `spec.global.imageRegistry`. When an operator version is given, it also satisfies the manifest's `requiredOperatorVersion`. | ✅ |
+
+## Additional feedback-driven checks
+
+These proposals come from install and upgrade failures reported in `#operator-v2-feedback`. They are
+deduplicated against the original extension plan and the checks above:
+
+- External service completeness (`S1`) is already covered by the four external-service checks.
+- Object-store endpoint parsing and provider-specific access (`S2`) are already covered by
+  `externalObjectStoreCheck`.
+- Registry reachability, credentials, and OCI manifest pulls (`C9`) are already covered by
+  `serverManifestCheck`; image-pull Secret validation is already planned under Global settings.
+- Where an item extends a planned check, the row below describes only the uncovered behavior. For example,
+  `defaultStorageClassCheck` remains the read-only prerequisite check, while
+  `storageProvisioningProbeCheck` actively proves that the CSI path can bind a volume.
+
+### Cluster and installer prerequisites
+
+| Proposed check | Pri | Stage | What it tests | Required access | On failure | Source |
+|---|---|---|---|---|---|---|
+| `certManagerControllerCheck` | P1 | in-cluster | Extends the planned TLS check by confirming the cert-manager controller is deployed and Available, not merely that its CRDs and an Issuer exist. | API discovery; `get`/`list` Deployments and Pods in the cert-manager namespace. | Block | C1 |
+| `storageProvisioningProbeCheck` | P1 | probe | Extends `defaultStorageClassCheck` by creating a throwaway PVC, and a consumer Pod when `WaitForFirstConsumer` applies, then confirming the volume binds through the selected CSI driver. | Cluster read for StorageClasses; `create`, `get`, `watch`, and `delete` PVCs and probe Pods in the probe namespace. | Block | C2 |
+| `kubernetesCompatibilityCheck` | P1 | in-cluster | The API server meets the supported Kubernetes minimum and serves required APIs such as `admissionregistration.k8s.io/v1` `ValidatingAdmissionPolicy`. | Kubernetes version endpoint and API discovery; no workload writes. | Block | C3 |
+| `nodeArchitectureCheck` | P2 | in-cluster | Every schedulable node uses a supported architecture, currently `amd64`, unless the caller explicitly accepts an override. | Cluster-scoped `list` on Nodes. | Block, or warn with an explicit override | C4 |
+| `networkingControllerReadinessCheck` | P2 | in-cluster | Extends the planned Ingress/Gateway checks by confirming the selected controller is running. For ALB, it also validates `target-type: ip` and per-Service health-check paths. | API discovery; read IngressClasses, GatewayClasses, Deployments, Pods, Ingresses, Gateways, and Services in the relevant namespaces. | Block for a missing controller; warn for unsafe ALB annotations | C5 |
+| `crdOwnershipConflictCheck` | P1 | in-cluster | Pre-existing MOCO, Altinity, and other bundled CRDs do not have field managers or ownership metadata that will conflict with the chart's server-side apply, unless the bundled operator is disabled. | Cluster-scoped `get`/`list` on CRDs, including metadata and `managedFields`; read-only access to the selected chart values. | Block | C6 |
+| `helmApplyModeCheck` | P1 | local + in-cluster | The installed release's Helm apply mode and the local Helm/wsm versions agree on client-side versus server-side apply and conflict handling. | Read local tool versions/config; `get` Helm release Secrets or ConfigMaps in the release namespace. | Block on upgrade | C7 |
+| `telemetryCRDLifecycleCheck` | P2 | in-cluster | When full telemetry is enabled, VictoriaMetrics and Grafana CRDs are already served and the CRD-installer hook has not been disabled or suppressed by the GitOps path. | API discovery; cluster-scoped `get`/`list` on the required CRDs; read-only access to release/GitOps configuration. | Block when full telemetry is selected | C8 |
+| `releaseCompatibilityCheck` | P1 | local + connection | wsm, Watchtower, the operator chart, and the requested server release form a supported combination; the normalized chart version exists in the OCI registry. | Read local version metadata and chart inputs; network egress to the OCI registry. | Block | C10 |
+| `installerPermissionsCheck` | P2 | in-cluster | The kube context resolves, the API server and OpenAPI discovery respond, the target namespace exists or may be created, and the installer is authorized for required cluster-scoped resources. | API discovery and namespace read; `create` `SelfSubjectAccessReview`; no CRD or ClusterRole is actually created. | Block | C11 |
+| `migrationCapacityCheck` | P1 | in-cluster | Extends `clusterCapacityCheck` by including the running v1 footprint during overlap and ensuring configured autoscaler maxima can reach the required capacity. | Cluster-scoped read on Nodes; read Pods and workload controllers in the v1/v2 namespaces; read autoscaler configuration when present. | Block | C12 |
+
+### Service and CR consistency
+
+| Proposed check | Pri | Stage | What it tests | Required access | On failure | Source |
+|---|---|---|---|---|---|---|
+| `referencedSecretsCheck` | P1 | local + in-cluster | Every Secret reference in the CR resolves to an existing Secret with the expected keys; values used as environment variables are valid UTF-8; configurations split across multiple Secrets are all represented. | `get` on referenced Secrets in the CR and managed-infrastructure namespaces; no Secret writes. | Block | S3 |
+| `clickHouseIntentCheck` | P1 | local + in-cluster | Exactly one of managed or external ClickHouse is selected, and that intent agrees with any existing `ClickHouseInstallation` owned by or associated with the deployment. | Read the CR locally; API discovery and `get`/`list` ClickHouseInstallation resources. | Block | S4 |
+| `clickHouseCompatibilityCheck` | P2 | local + connection | Extends `externalClickHouseCheck` by comparing the server version with the target manifest's minimum and ensuring HTTP/native protocol, TLS, ports, and replication settings agree with the connector. | Read referenced Secrets when used; network egress to ClickHouse HTTP and native endpoints; registry access for the target server manifest. | Warn, or block when enabled OLAP features require a newer version | S5 |
+| `hostnameAndReapplySafetyCheck` | P1 | local + in-cluster | The hostname is non-empty and not localhost, networking mode is explicit, and applying the candidate CR over the live CR will not clear hostname or networking fields. | Read the candidate CR locally; `get` the live WeightsAndBiases CR for a read-only diff. | Block | S6 |
+| `optionalComponentConsistencyCheck` | P3 | local | Bundled MOCO, Redis, SeaweedFS, and Weave toggles are consistent with the managed or external services declared in the CR and chart values. | Read-only access to the CR and chart values; no cluster access. | Warn | S8 |
+| `objectStoreClientPathCheck` | P2 | probe | Browser-style CORS and Range requests accept the W&B origin, schemes are consistent, and the endpoint is resolvable from the intended SDK client path or is routed through `bucketProxy`. | Network egress to the object-store endpoint. An optional in-cluster vantage point additionally requires temporary probe-Pod create/get/delete. | Warn | N1 |
+| `featureAvailabilityNoticeCheck` | P3 | local | The user is notified when Console is disabled or when external MySQL, Redis, or S3 means related managed-infrastructure dashboards will have no scrape data. | Read-only access to the CR; no cluster access. | Informational | A1 |
+
+### Migration-specific checks
+
+These checks only apply when a v1 CR, converted resources, or an existing migration is present.
+
+| Proposed check | Pri | Stage | What it tests | Required access | On failure | Source |
+|---|---|---|---|---|---|---|
+| `legacyCRTakeoverCheck` | P1 | migration | An existing `apps.wandb.com/v1` WeightsAndBiases CR is detected before installation and the user explicitly acknowledges immediate conversion and takeover. | API discovery and `get`/`list` on v1 WeightsAndBiases CRs; local acknowledgement state; no CR writes. | Block until acknowledged | M1 |
+| `legacySettingsParityCheck` | P2 | migration | v1 environment variables, `extraEnv`, OIDC group mapping, and settings without direct v2 fields are reported with their required `legacyOverrides` mapping. | Read the v1 and candidate v2 CRs or conversion input locally; cluster `get` only when reading the live v1 CR. | Warn | S7 |
+| `migrationJobHealthCheck` | P2 | migration | No failed or stale `wandb-gorilla` migration Job exists, and the CR is not stuck with migration reason `Failed`, especially after a server-version change. | `get`/`list` Jobs and the WeightsAndBiases CR in the deployment namespace. | Warn; block a version bump | M2 |
+| `convertedSecretDriftCheck` | P3 | migration | Operator-owned `wandb-*-converted` Secrets contain no hand-added keys or values that a conversion rerun would replace. | `get` on converted Secrets in the deployment namespace; no Secret writes. | Warn | M3 |
