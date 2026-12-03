@@ -12,6 +12,7 @@ const (
 	ObjectStoreBackendSelectionCheck = "objectStoreBackendSelectionCheck"
 	ClickHouseBackendSelectionCheck  = "clickHouseBackendSelectionCheck"
 	NetworkingSelectionCheck         = "networkingSelectionCheck"
+	NetworkingTLSSelectionCheck      = "networkingTLSSelectionCheck"
 
 	ManagedMysqlAPIsCheck       = "managedMysqlApisCheck"
 	ManagedRedisAPIsCheck       = "managedRedisApisCheck"
@@ -37,6 +38,8 @@ var Checks = map[string]Check{
 		TypeStatic, []ResourceReq{ReqReadOnly}, RunClickHouseBackendSelectionCheck),
 	NetworkingSelectionCheck: typedCheck(NetworkingSelectionCheck, "spec",
 		TypeStatic, []ResourceReq{ReqReadOnly}, RunNetworkingSelectionCheck),
+	NetworkingTLSSelectionCheck: typedCheck(NetworkingTLSSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunNetworkingTLSSelectionCheck),
 
 	ExternalMysqlCheck: typedCheck(ExternalMysqlCheck, "spec.mysql.*.externalMysql",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunExternalMysqlCheck),
