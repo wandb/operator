@@ -41,8 +41,8 @@ connection to a registry or service endpoint.
 
 | Check | CR field | Type | A pass confirms | Implemented |
 |---|---|---|---|---|
-| `externalRedisCheck` | `spec.redis.*.externalRedis` | connection | `host` and `port` are valid. Redis is reachable over TCP, or over TLS when a TLS setting or CA is given. `AUTH` + `PING` succeed. The result reports the server version when `INFO` is allowed. | ✅ |
-| — (extends `externalRedisCheck`) | `spec.redis.*.externalRedis` | connection | The server version meets W&B's minimum. | |
+| `externalRedisCheck` | `spec.redis.*.externalRedis` | connection | `host` and `port` are valid. Redis is reachable over TCP, or over TLS when a TLS setting or CA is given. `AUTH` + `PING` succeed. | ✅ |
+| — (extends `externalRedisCheck`) | `spec.redis.*.externalRedis` | connection | `INFO server` reports Redis 7.0.0 or newer. If the version is unavailable, the result is unknown. | ✅ |
 | `managedRedisApisCheck` | `spec.redis.*.managedRedis` | cluster | The OpsTree Redis APIs are served: `Redis`, or `RedisReplication` + `RedisSentinel` in sentinel mode. | ✅ |
 
 ## ClickHouse

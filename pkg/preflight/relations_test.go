@@ -311,16 +311,18 @@ func TestRunExternalRedisCheck_FailureKind(t *testing.T) {
 	}
 }
 
-func TestRunExternalRedisCheck_Pass(t *testing.T) {
-	const version = "7.2.4"
-	info := fmt.Sprintf("# Server\r\nredis_version:%s\r\n", version)
+func TestRunExternalRedisCheck_Version(t *testing.T) {
 	tests := []struct {
 		name        string
 		infoReply   string
+		wantOutcome Outcome
 		wantMessage string
 	}{
-		{name: "reports the version", infoReply: fmt.Sprintf("$%d\r\n%s\r\n", len(info), info), wantMessage: "redis " + version},
-		{name: "INFO disabled still passes", infoReply: "-ERR unknown command 'INFO'\r\n", wantMessage: "connected; server version unavailable"},
+		{name: "supported version passes", infoReply: redisInfoReply("7.2.4"), wantOutcome: OutcomePass, wantMessage: "redis 7.2.4"},
+		{name: "minimum version passes", infoReply: redisInfoReply("7.0.0"), wantOutcome: OutcomePass, wantMessage: "redis 7.0.0"},
+		{name: "old version fails", infoReply: redisInfoReply("6.2.14"), wantOutcome: OutcomeFail, wantMessage: "Redis 6.2.14 is below the required minimum 7.0.0"},
+		{name: "malformed version is unknown", infoReply: redisInfoReply("not-a-version"), wantOutcome: OutcomeUnknown, wantMessage: `cannot parse Redis version "not-a-version"`},
+		{name: "INFO disabled is unknown", infoReply: "-ERR unknown command 'INFO'\r\n", wantOutcome: OutcomeUnknown, wantMessage: "could not verify the Redis version"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -335,15 +337,20 @@ func TestRunExternalRedisCheck_Pass(t *testing.T) {
 				}
 			})
 			result := RunExternalRedisCheck(context.Background(), redisConn(port, ""), Env{Resolve: literalResolver})
-			if result.Outcome != OutcomePass {
-				t.Fatalf("Outcome = %q (%s), want %q", result.Outcome, result.Message, OutcomePass)
+			if result.Outcome != tt.wantOutcome {
+				t.Fatalf("Outcome = %q (%s), want %q", result.Outcome, result.Message, tt.wantOutcome)
 			}
-			if result.Message != tt.wantMessage {
-				t.Errorf("Message = %q, want %q", result.Message, tt.wantMessage)
+			if !strings.Contains(result.Message, tt.wantMessage) {
+				t.Errorf("Message = %q, want it to contain %q", result.Message, tt.wantMessage)
 			}
-			if result.Failure != "" {
+			if result.Outcome == OutcomePass && result.Failure != "" {
 				t.Errorf("Failure = %q on a pass, want empty", result.Failure)
 			}
 		})
 	}
+}
+
+func redisInfoReply(version string) string {
+	info := fmt.Sprintf("# Server\r\nredis_version:%s\r\n", version)
+	return fmt.Sprintf("$%d\r\n%s\r\n", len(info), info)
 }
