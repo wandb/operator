@@ -13,6 +13,7 @@ const (
 	ClickHouseBackendSelectionCheck  = "clickHouseBackendSelectionCheck"
 	NetworkingSelectionCheck         = "networkingSelectionCheck"
 	NetworkingTLSSelectionCheck      = "networkingTLSSelectionCheck"
+	EmailSelectionCheck              = "emailSelectionCheck"
 
 	ManagedMysqlAPIsCheck       = "managedMysqlApisCheck"
 	ManagedRedisAPIsCheck       = "managedRedisApisCheck"
@@ -52,6 +53,8 @@ var Checks = map[string]Check{
 		TypeStatic, []ResourceReq{ReqReadOnly}, RunManagedClickHouseServiceAccountSelectionCheck),
 	ManagedKafkaServiceAccountSelectionCheck: typedCheck(ManagedKafkaServiceAccountSelectionCheck, "spec",
 		TypeStatic, []ResourceReq{ReqReadOnly}, RunManagedKafkaServiceAccountSelectionCheck),
+	EmailSelectionCheck: typedCheck(EmailSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunEmailSelectionCheck),
 
 	ExternalMysqlCheck: typedCheck(ExternalMysqlCheck, "spec.mysql.*.externalMysql",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunExternalMysqlCheck),
