@@ -102,6 +102,9 @@ func TestExternalObjectStoreS3WriteReadDeleteProbe(t *testing.T) {
 			}
 			_, _ = w.Write(body)
 		case r.Method == http.MethodDelete:
+			if got := r.URL.Query().Get("versionId"); got != "" {
+				t.Errorf("unversioned delete included versionId %q", got)
+			}
 			delete(objects, r.URL.Path)
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -119,6 +122,57 @@ func TestExternalObjectStoreS3WriteReadDeleteProbe(t *testing.T) {
 	}
 	if got, want := strings.Join(methods, ","), "HEAD,PUT,GET,DELETE"; got != want {
 		t.Errorf("methods = %s, want %s", got, want)
+	}
+	if len(objects) != 0 {
+		t.Errorf("probe left objects behind: %v", objects)
+	}
+}
+
+func TestExternalObjectStoreS3WriteProbeDeletesCreatedVersion(t *testing.T) {
+	const versionID = "preflight-version-1"
+	objects := map[string][]byte{}
+	deletedVersion := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" || r.Header.Get("X-Amz-Content-Sha256") == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodHead && r.URL.Path == "/wandb":
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/wandb/runs/.wandb-preflight/"):
+			objects[r.URL.Path], _ = io.ReadAll(r.Body)
+			w.Header().Set("X-Amz-Version-Id", versionID)
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet:
+			body, ok := objects[r.URL.Path]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write(body)
+		case r.Method == http.MethodDelete:
+			deletedVersion = r.URL.Query().Get("versionId")
+			if deletedVersion != versionID {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			delete(objects, r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	result := RunExternalObjectStoreS3Check(context.Background(), s3ProbeConnection(srv.URL), Env{
+		Resolve: literalResolver, ObjectStoreWriteProbe: true,
+	})
+	if result.Outcome != OutcomePass {
+		t.Fatalf("result = %s %q, want probe pass", result.Outcome, result.Message)
+	}
+	if deletedVersion != versionID {
+		t.Errorf("deleted version = %q, want %q", deletedVersion, versionID)
 	}
 	if len(objects) != 0 {
 		t.Errorf("probe left objects behind: %v", objects)

@@ -86,6 +86,9 @@ type Env struct {
 	// OperatorChartRepository is the OCI repository containing the operator chart. Empty uses the
 	// public W&B repository.
 	OperatorChartRepository string
+	// OperatorChartPlainHTTP permits plain HTTP only for the operator-chart registry lookup.
+	// Server-manifest registry transport remains controlled independently by RegistryAuth.
+	OperatorChartPlainHTTP bool
 	// WSMVersion is the wsm release executing the install. Empty leaves the wsm/chart portion of
 	// releaseCompatibilityCheck unevaluated (useful to non-wsm callers of this package).
 	WSMVersion string

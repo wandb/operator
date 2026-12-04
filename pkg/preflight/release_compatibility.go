@@ -96,7 +96,7 @@ func RunReleaseCompatibilityCheck(ctx context.Context, spec *apiv2.WeightsAndBia
 	shown := redactRepository(repository)
 	checkCtx, cancel := context.WithTimeout(ctx, releaseCompatibilityTimeout)
 	defer cancel()
-	if err := resolveOperatorChartVersion(checkCtx, repository, normalizedChart, env.RegistryAuth); err != nil {
+	if err := resolveOperatorChartVersion(checkCtx, repository, normalizedChart, operatorChartRegistryAuth(env)); err != nil {
 		return operatorChartFailure(repository, shown, normalizedChart, err)
 	}
 
@@ -109,6 +109,18 @@ func RunReleaseCompatibilityCheck(ctx context.Context, spec *apiv2.WeightsAndBia
 		message += "; warning: " + strings.Join(warnings, "; ")
 	}
 	return NewResult(ReleaseCompatibilityCheck, OutcomePass, message)
+}
+
+func operatorChartRegistryAuth(env Env) *manifest.RegistryAuth {
+	if env.RegistryAuth == nil {
+		if !env.OperatorChartPlainHTTP {
+			return nil
+		}
+		return &manifest.RegistryAuth{PlainHTTP: true}
+	}
+	auth := *env.RegistryAuth
+	auth.PlainHTTP = env.OperatorChartPlainHTTP
+	return &auth
 }
 
 func effectiveOperatorChartRepository(spec *apiv2.WeightsAndBiasesSpec, env Env) string {

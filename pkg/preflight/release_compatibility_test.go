@@ -9,6 +9,7 @@ import (
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	"oras.land/oras-go/v2/errdef"
+	orasauth "oras.land/oras-go/v2/registry/remote/auth"
 )
 
 func TestRunReleaseCompatibilityCheck(t *testing.T) {
@@ -85,5 +86,81 @@ func TestEffectiveOperatorChartRepository(t *testing.T) {
 	}
 	if got := effectiveOperatorChartRepository(spec, Env{OperatorChartRepository: "oci://charts.example.com/operator"}); got != "oci://charts.example.com/operator" {
 		t.Errorf("explicit repository = %q", got)
+	}
+}
+
+func TestRunReleaseCompatibilityCheckUsesChartPlainHTTP(t *testing.T) {
+	originalResolver := resolveOperatorChartVersion
+	t.Cleanup(func() { resolveOperatorChartVersion = originalResolver })
+
+	manifestAuth := &manifest.RegistryAuth{PlainHTTP: false}
+	var chartAuth *manifest.RegistryAuth
+	resolveOperatorChartVersion = func(_ context.Context, _, _ string, auth *manifest.RegistryAuth) error {
+		chartAuth = auth
+		return nil
+	}
+
+	spec := &apiv2.WeightsAndBiasesSpec{Wandb: apiv2.WandbAppSpec{Version: "0.86.0"}}
+	result := RunReleaseCompatibilityCheck(context.Background(), spec, Env{
+		OperatorChartVersion:   "2.0.0-beta.11",
+		OperatorChartPlainHTTP: true,
+		RegistryAuth:           manifestAuth,
+	})
+	if result.Outcome != OutcomePass {
+		t.Fatalf("result = %s %q, want pass", result.Outcome, result.Message)
+	}
+	if chartAuth == nil || !chartAuth.PlainHTTP {
+		t.Fatalf("chart auth = %#v, want plain HTTP enabled", chartAuth)
+	}
+	if manifestAuth.PlainHTTP {
+		t.Error("manifest registry transport was mutated")
+	}
+}
+
+func TestOperatorChartRegistryAuthUsesIndependentTransport(t *testing.T) {
+	credentialCalls := 0
+	manifestAuth := &manifest.RegistryAuth{
+		PlainHTTP: true,
+		Credential: func(context.Context, string) (orasauth.Credential, error) {
+			credentialCalls++
+			return orasauth.Credential{Username: "user", Password: "password"}, nil
+		},
+	}
+
+	chartAuth := operatorChartRegistryAuth(Env{RegistryAuth: manifestAuth})
+	if chartAuth == manifestAuth {
+		t.Fatal("operatorChartRegistryAuth returned the manifest auth pointer; want an independent copy")
+	}
+	if chartAuth.PlainHTTP {
+		t.Error("chart PlainHTTP = true, want false when only the manifest registry enables plain HTTP")
+	}
+	if !manifestAuth.PlainHTTP {
+		t.Error("manifest auth was mutated")
+	}
+	if _, err := chartAuth.Credential(context.Background(), "registry.example.com"); err != nil {
+		t.Fatalf("chart credential lookup failed: %v", err)
+	}
+	if credentialCalls != 1 {
+		t.Errorf("credential calls = %d, want 1", credentialCalls)
+	}
+
+	manifestAuth.PlainHTTP = false
+	chartAuth = operatorChartRegistryAuth(Env{
+		RegistryAuth:           manifestAuth,
+		OperatorChartPlainHTTP: true,
+	})
+	if !chartAuth.PlainHTTP {
+		t.Error("chart PlainHTTP = false, want true when explicitly enabled")
+	}
+	if manifestAuth.PlainHTTP {
+		t.Error("enabling chart plain HTTP mutated the manifest registry transport")
+	}
+
+	chartAuth = operatorChartRegistryAuth(Env{OperatorChartPlainHTTP: true})
+	if chartAuth == nil || !chartAuth.PlainHTTP {
+		t.Fatalf("chart auth = %#v, want plain HTTP auth without manifest credentials", chartAuth)
+	}
+	if chartAuth.Credential != nil {
+		t.Error("chart credential unexpectedly configured")
 	}
 }

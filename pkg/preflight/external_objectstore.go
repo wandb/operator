@@ -451,6 +451,7 @@ func finishS3ObjectStoreCheck(
 		return Result{Check: checkName, Outcome: OutcomeFail, Message: fmt.Sprintf("write probe object: %v", err)}
 	}
 	status := resp.StatusCode
+	versionID := strings.TrimSpace(resp.Header.Get("X-Amz-Version-Id"))
 	_ = resp.Body.Close()
 	if status != http.StatusOK && status != http.StatusCreated && status != http.StatusNoContent {
 		return Result{Check: checkName, Outcome: OutcomeFail, Message: fmt.Sprintf("write probe object returned HTTP %d", status)}
@@ -476,8 +477,10 @@ func finishS3ObjectStoreCheck(
 	cleanupCtx, cancel := objectStoreCleanupContext(ctx)
 	defer cancel()
 	deleteFailure := ""
-	resp, err = doS3Request(cleanupCtx, http.MethodDelete, target, nil, creds, region)
+	deleteTarget, err := appendS3VersionID(target, versionID)
 	if err != nil {
+		deleteFailure = fmt.Sprintf("delete probe object: %v", err)
+	} else if resp, err = doS3Request(cleanupCtx, http.MethodDelete, deleteTarget, nil, creds, region); err != nil {
 		deleteFailure = fmt.Sprintf("delete probe object: %v", err)
 	} else {
 		status = resp.StatusCode
@@ -487,6 +490,20 @@ func finishS3ObjectStoreCheck(
 		}
 	}
 	return objectStoreProbeResult(checkName, key, readFailure, deleteFailure)
+}
+
+func appendS3VersionID(target, versionID string) (string, error) {
+	if versionID == "" {
+		return target, nil
+	}
+	u, err := url.Parse(target)
+	if err != nil || u.Host == "" {
+		return "", errors.New("object-store endpoint is not a valid URL")
+	}
+	query := u.Query()
+	query.Set("versionId", versionID)
+	u.RawQuery = query.Encode()
+	return u.String(), nil
 }
 
 func appendObjectKey(base, key string) (string, error) {

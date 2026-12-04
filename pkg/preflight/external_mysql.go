@@ -124,8 +124,16 @@ func RunExternalMysqlCheck(ctx context.Context, conn *apiv2.MysqlConnection, env
 }
 
 func readExternalMysqlMetadata(ctx context.Context, db *sql.DB) (externalMysqlMetadata, error) {
+	// CURRENT_ROLE() is session-scoped. Pin all metadata and grant queries to one connection so
+	// SHOW GRANTS expands the roles that are active for the same authenticated session.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return externalMysqlMetadata{}, fmt.Errorf("reserve connection for metadata queries: %w", err)
+	}
+	defer conn.Close()
+
 	var metadata externalMysqlMetadata
-	err := db.QueryRowContext(ctx, `SELECT VERSION(), @@character_set_server, @@collation_server, @@character_set_database, @@collation_database`).Scan(
+	err = conn.QueryRowContext(ctx, `SELECT VERSION(), @@character_set_server, @@collation_server, @@character_set_database, @@collation_database`).Scan(
 		&metadata.version,
 		&metadata.serverCharset,
 		&metadata.serverCollation,
@@ -136,7 +144,17 @@ func readExternalMysqlMetadata(ctx context.Context, db *sql.DB) (externalMysqlMe
 		return externalMysqlMetadata{}, fmt.Errorf("query version and charset/collation: %w", err)
 	}
 
-	rows, err := db.QueryContext(ctx, "SHOW GRANTS FOR CURRENT_USER()")
+	activeRoles := ""
+	version, versionErr := parseMysqlVersion(metadata.version)
+	// MySQL 5.7 does not support roles. Preserve its deterministic minimum-version failure rather
+	// than replacing it with an unknown result from a CURRENT_ROLE() syntax error.
+	if versionErr == nil && version.Major() >= 8 && !strings.Contains(strings.ToLower(metadata.version), "mariadb") {
+		if err := conn.QueryRowContext(ctx, "SELECT CURRENT_ROLE()").Scan(&activeRoles); err != nil {
+			return externalMysqlMetadata{}, fmt.Errorf("query active roles: %w", err)
+		}
+	}
+
+	rows, err := conn.QueryContext(ctx, mysqlGrantQuery(activeRoles))
 	if err != nil {
 		return externalMysqlMetadata{}, fmt.Errorf("query grants: %w", err)
 	}
@@ -153,6 +171,15 @@ func readExternalMysqlMetadata(ctx context.Context, db *sql.DB) (externalMysqlMe
 		return externalMysqlMetadata{}, fmt.Errorf("read grants: %w", err)
 	}
 	return metadata, nil
+}
+
+func mysqlGrantQuery(activeRoles string) string {
+	query := "SHOW GRANTS FOR CURRENT_USER()"
+	activeRoles = strings.TrimSpace(activeRoles)
+	if activeRoles == "" || strings.EqualFold(activeRoles, "NONE") {
+		return query
+	}
+	return query + " USING " + activeRoles
 }
 
 func evaluateExternalMysqlMetadata(metadata externalMysqlMetadata, database string) Result {

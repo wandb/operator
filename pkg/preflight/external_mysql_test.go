@@ -60,6 +60,27 @@ func TestMissingMysqlMigrationPrivileges(t *testing.T) {
 	}
 }
 
+func TestMysqlGrantQuery(t *testing.T) {
+	tests := []struct {
+		name        string
+		activeRoles string
+		want        string
+	}{
+		{name: "no active roles", activeRoles: "NONE", want: "SHOW GRANTS FOR CURRENT_USER()"},
+		{name: "empty role response", activeRoles: "", want: "SHOW GRANTS FOR CURRENT_USER()"},
+		{name: "one active role", activeRoles: "`wandb_migrator`@`%`", want: "SHOW GRANTS FOR CURRENT_USER() USING `wandb_migrator`@`%`"},
+		{name: "multiple active roles", activeRoles: "`wandb_reader`@`%`,`wandb_writer`@`%`", want: "SHOW GRANTS FOR CURRENT_USER() USING `wandb_reader`@`%`,`wandb_writer`@`%`"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := mysqlGrantQuery(tt.activeRoles); got != tt.want {
+				t.Errorf("mysqlGrantQuery(%q) = %q, want %q", tt.activeRoles, got, tt.want)
+			}
+		})
+	}
+}
+
 func withMysqlVersion(metadata externalMysqlMetadata, version string) externalMysqlMetadata {
 	metadata.version = version
 	return metadata
