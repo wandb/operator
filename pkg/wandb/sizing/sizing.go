@@ -1,4 +1,4 @@
-package reconciler
+package sizing
 
 import (
 	"github.com/wandb/operator/api/v2"
@@ -227,9 +227,9 @@ func ResolveKafkaSizing(sizing map[v2.Size]manifest.KafkaSizingConfig, size v2.S
 // ApplyInfraSizing applies manifest-derived sizing to the wandb spec's infra
 // components. Values from the manifest are only applied when the corresponding
 // spec field has not been explicitly set by the user (i.e., is zero-valued).
-// infraSizingConfig returns the manifest sizing config for an instance key,
+// InfraSizingConfig returns the manifest sizing config for an instance key,
 // falling back to the manifest "default" config when the key has no entry.
-func infraSizingConfig[T any](m map[string]T, key string) (T, bool) {
+func InfraSizingConfig[T any](m map[string]T, key string) (T, bool) {
 	if cfg, ok := m[key]; ok {
 		return cfg, true
 	}
@@ -247,7 +247,7 @@ func ApplyInfraSizing(wandb *v2.WeightsAndBiases, manifest manifest.Manifest) {
 		if spec == nil {
 			continue
 		}
-		mysqlConfig, ok := infraSizingConfig(manifest.Mysql, key)
+		mysqlConfig, ok := InfraSizingConfig(manifest.Mysql, key)
 		if !ok {
 			continue
 		}
@@ -269,7 +269,7 @@ func ApplyInfraSizing(wandb *v2.WeightsAndBiases, manifest manifest.Manifest) {
 		if spec == nil {
 			continue
 		}
-		redisConfig, ok := infraSizingConfig(manifest.Redis, key)
+		redisConfig, ok := InfraSizingConfig(manifest.Redis, key)
 		if !ok {
 			continue
 		}
@@ -292,7 +292,7 @@ func ApplyInfraSizing(wandb *v2.WeightsAndBiases, manifest manifest.Manifest) {
 		// Keeper sizing comes from the manifest's clickhouseKeeper block
 		// (independent of the clickhouse block); CR values are treated as user
 		// overrides.
-		if keeperConfig, ok := infraSizingConfig(manifest.ClickhouseKeeper, key); ok {
+		if keeperConfig, ok := InfraSizingConfig(manifest.ClickhouseKeeper, key); ok {
 			keeperSizing := ResolveInfraSizing(keeperConfig.Sizing, size, wandb.Spec.RequireLimits)
 			if spec.Keeper.Replicas == 0 && keeperSizing.Replicas != 0 {
 				spec.Keeper.Replicas = keeperSizing.Replicas
@@ -305,7 +305,7 @@ func ApplyInfraSizing(wandb *v2.WeightsAndBiases, manifest manifest.Manifest) {
 			}
 		}
 
-		clickhouseConfig, ok := infraSizingConfig(manifest.Clickhouse, key)
+		clickhouseConfig, ok := InfraSizingConfig(manifest.Clickhouse, key)
 		if !ok {
 			continue
 		}
@@ -327,7 +327,7 @@ func ApplyInfraSizing(wandb *v2.WeightsAndBiases, manifest manifest.Manifest) {
 		if spec == nil {
 			continue
 		}
-		objectStoreConfig, ok := infraSizingConfig(manifest.Bucket, key)
+		objectStoreConfig, ok := InfraSizingConfig(manifest.Bucket, key)
 		if !ok {
 			continue
 		}

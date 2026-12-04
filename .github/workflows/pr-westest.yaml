@@ -38,7 +38,7 @@ jobs:
   local-test:
     name: ${{ matrix.scenario }}
     needs: setup
-    runs-on: ubuntu-latest-8-cores
+    runs-on: ${{ vars.RUNNER_HEAVY || 'ubuntu-latest-8-cores' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
