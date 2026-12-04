@@ -38,11 +38,22 @@ func objectStoreWriteState(
 			outConds[key], outConns[key] = managedObjectStoreWriteState(ctx, client, wandb, key, spec.ManagedObjectStore, mfst)
 		case spec.ExternalObjectStore != nil:
 			o := spec.ExternalObjectStore
-			if conds := gatePreflight(ctx, client, wandb, preflight.ExternalObjectStoreCheck,
-				fmt.Sprintf("spec.objectStore.%s.externalObjectStore", key), o,
-				o.Provider, o.Endpoint, o.Port, o.AccessKey, o.SecretKey, o.Bucket, o.Path, o.Region, o.TlsEnabled,
-				o.ForcePathStyle); conds != nil {
-				outConds[key] = conds
+			blocked := false
+			for _, checkName := range []string{
+				preflight.ExternalObjectStoreS3Check,
+				preflight.ExternalObjectStoreGCSCheck,
+				preflight.ExternalObjectStoreAzureCheck,
+			} {
+				if conds := gatePreflight(ctx, client, wandb, checkName,
+					fmt.Sprintf("spec.objectStore.%s.externalObjectStore", key), o,
+					o.Provider, o.Endpoint, o.Port, o.AccessKey, o.SecretKey, o.Bucket, o.Path, o.Region, o.TlsEnabled,
+					o.ForcePathStyle); conds != nil {
+					outConds[key] = conds
+					blocked = true
+					break
+				}
+			}
+			if blocked {
 				continue
 			}
 			outConds[key], outConns[key] = externalobjectstore.WriteState(ctx, client, wandb, key, spec.ExternalObjectStore)

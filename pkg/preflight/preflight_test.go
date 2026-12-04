@@ -105,6 +105,17 @@ func TestRunExternalMysqlCheck_MissingPort(t *testing.T) {
 	}
 }
 
+func TestRunExternalMysqlCheck_MissingDatabase(t *testing.T) {
+	conn := &apiv2.MysqlConnection{
+		Host: apiv2.ValueOrSecret{Value: "db.example.com"},
+		Port: apiv2.ValueOrSecret{Value: "3306"},
+	}
+	result := RunExternalMysqlCheck(context.Background(), conn, Env{Resolve: literalResolver})
+	if result.Outcome != OutcomeFail || result.Message != "database is required" {
+		t.Fatalf("Result = %+v, want database-required failure", result)
+	}
+}
+
 func TestRunExternalMysqlCheck_ResolveError(t *testing.T) {
 	failing := func(context.Context, apiv2.ValueOrSecret) (string, error) {
 		return "", errors.New("secret not found")
@@ -127,6 +138,7 @@ func TestRunExternalMysqlCheck_Unreachable(t *testing.T) {
 	conn := &apiv2.MysqlConnection{
 		Host:     apiv2.ValueOrSecret{Value: "127.0.0.1"},
 		Port:     apiv2.ValueOrSecret{Value: port},
+		Database: apiv2.ValueOrSecret{Value: "wandb"},
 		Username: apiv2.ValueOrSecret{Value: "wandb"},
 		Password: apiv2.ValueOrSecret{Value: "secret"},
 	}
@@ -165,9 +177,10 @@ func TestMysqlTLSConfig(t *testing.T) {
 
 func TestRunExternalMysqlCheck_InvalidCA(t *testing.T) {
 	conn := &apiv2.MysqlConnection{
-		Host:  apiv2.ValueOrSecret{Value: "db.example.com"},
-		Port:  apiv2.ValueOrSecret{Value: "3306"},
-		SslCa: apiv2.ValueOrSecret{Value: "not-pem"},
+		Host:     apiv2.ValueOrSecret{Value: "db.example.com"},
+		Port:     apiv2.ValueOrSecret{Value: "3306"},
+		Database: apiv2.ValueOrSecret{Value: "wandb"},
+		SslCa:    apiv2.ValueOrSecret{Value: "not-pem"},
 	}
 	result := RunExternalMysqlCheck(context.Background(), conn, Env{Resolve: literalResolver})
 	if result.Outcome != OutcomeFail {

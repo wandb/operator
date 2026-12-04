@@ -43,11 +43,21 @@ func clickHouseWriteState(
 			out[key] = managedClickHouseWriteState(ctx, client, wandb, spec.ManagedClickHouse, mfst)
 		case spec.ExternalClickHouse != nil:
 			ch := spec.ExternalClickHouse
-			if conds := gatePreflight(ctx, client, wandb, preflight.ExternalClickHouseCheck,
-				fmt.Sprintf("spec.clickhouse.%s.externalClickhouse", key), ch,
-				ch.URL, ch.Host, ch.HTTPPort, ch.TCPPort, ch.Database, ch.Username, ch.Password, ch.Replicated,
-				ch.ClusterName); conds != nil {
-				out[key] = conds
+			blocked := false
+			for _, checkName := range []string{
+				preflight.ExternalClickHouseNonReplicatedCheck,
+				preflight.ExternalClickHouseReplicatedCheck,
+			} {
+				if conds := gatePreflight(ctx, client, wandb, checkName,
+					fmt.Sprintf("spec.clickhouse.%s.externalClickhouse", key), ch,
+					ch.URL, ch.Host, ch.HTTPPort, ch.TCPPort, ch.Database, ch.Username, ch.Password, ch.Replicated,
+					ch.ClusterName); conds != nil {
+					out[key] = conds
+					blocked = true
+					break
+				}
+			}
+			if blocked {
 				continue
 			}
 			out[key] = externalch.WriteState(ctx, client, wandb, key, spec.ExternalClickHouse)

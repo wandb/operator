@@ -3,19 +3,30 @@ package preflight
 import "slices"
 
 const (
-	ExternalMysqlCheck       = "externalMysqlCheck"
-	ExternalRedisCheck       = "externalRedisCheck"
-	ExternalClickHouseCheck  = "externalClickHouseCheck"
+	ExternalMysqlCheck                   = "externalMysqlCheck"
+	ExternalRedisCheck                   = "externalRedisCheck"
+	ExternalClickHouseNonReplicatedCheck = "externalClickHouseNonReplicatedCheck"
+	ExternalClickHouseReplicatedCheck    = "externalClickHouseReplicatedCheck"
+	ExternalObjectStoreS3Check           = "externalObjectStoreS3Check"
+	ExternalObjectStoreGCSCheck          = "externalObjectStoreGCSCheck"
+	ExternalObjectStoreAzureCheck        = "externalObjectStoreAzureCheck"
+	// ExternalObjectStoreCheck is the retired combined check name, retained for API compatibility and as an operator
+	// skip-annotation alias.
 	ExternalObjectStoreCheck = "externalObjectStoreCheck"
+	// ExternalClickHouseCheck is the retired combined check name, retained for API compatibility and as an operator
+	// skip-annotation alias.
+	ExternalClickHouseCheck = "externalClickHouseCheck"
 
 	ManagedMysqlAPIsCheck       = "managedMysqlApisCheck"
 	ManagedRedisAPIsCheck       = "managedRedisApisCheck"
 	ManagedObjectStoreAPIsCheck = "managedObjectStoreApisCheck"
 	ManagedClickHouseAPIsCheck  = "managedClickHouseApisCheck"
 
-	ProxyCheck          = "proxyCheck"
-	CustomCACertsCheck  = "customCACertsCheck"
-	ServerManifestCheck = "serverManifestCheck"
+	ProxyCheck                 = "proxyCheck"
+	CustomCACertsCheck         = "customCACertsCheck"
+	ServerManifestCheck        = "serverManifestCheck"
+	ReleaseCompatibilityCheck  = "releaseCompatibilityCheck"
+	ObjectStoreClientPathCheck = "objectStoreClientPathCheck"
 
 	ClusterCapacityCheck        = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
@@ -26,10 +37,31 @@ var Checks = map[string]Check{
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunExternalMysqlCheck),
 	ExternalRedisCheck: typedCheck(ExternalRedisCheck, "spec.redis.*.externalRedis",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunExternalRedisCheck),
-	ExternalClickHouseCheck: typedCheck(ExternalClickHouseCheck, "spec.clickhouse.*.externalClickhouse",
-		TypeConnection, []ResourceReq{ReqReadOnly}, RunExternalClickHouseCheck),
-	ExternalObjectStoreCheck: typedCheck(ExternalObjectStoreCheck, "spec.objectStore.*.externalObjectStore",
-		TypeConnection, []ResourceReq{ReqReadOnly}, RunExternalObjectStoreCheck),
+	ExternalClickHouseNonReplicatedCheck: externalClickHouseVariantCheck(
+		ExternalClickHouseNonReplicatedCheck,
+		VariantClickHouseExternalNonReplicated,
+		RunExternalClickHouseNonReplicatedCheck,
+	),
+	ExternalClickHouseReplicatedCheck: externalClickHouseVariantCheck(
+		ExternalClickHouseReplicatedCheck,
+		VariantClickHouseExternalReplicated,
+		RunExternalClickHouseReplicatedCheck,
+	),
+	ExternalObjectStoreS3Check: objectStoreVariantCheck(
+		ExternalObjectStoreS3Check,
+		VariantObjectStoreExternalS3,
+		RunExternalObjectStoreS3Check,
+	),
+	ExternalObjectStoreGCSCheck: objectStoreVariantCheck(
+		ExternalObjectStoreGCSCheck,
+		VariantObjectStoreExternalGCS,
+		RunExternalObjectStoreGCSCheck,
+	),
+	ExternalObjectStoreAzureCheck: objectStoreVariantCheck(
+		ExternalObjectStoreAzureCheck,
+		VariantObjectStoreExternalAzure,
+		RunExternalObjectStoreAzureCheck,
+	),
 
 	ManagedMysqlAPIsCheck: managedAPIsCheck(ManagedMysqlAPIsCheck, "spec.mysql.*.managedMysql", managedMysqlAPIs),
 	ManagedRedisAPIsCheck: managedAPIsCheck(ManagedRedisAPIsCheck, "spec.redis.*.managedRedis", managedRedisAPIs),
@@ -47,6 +79,10 @@ var Checks = map[string]Check{
 	// Matches "spec" rather than "spec.wandb" so a CR that omits spec.wandb still fails instead of matching nothing.
 	ServerManifestCheck: typedCheck(ServerManifestCheck, "spec",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunServerManifestCheck),
+	ReleaseCompatibilityCheck: typedCheck(ReleaseCompatibilityCheck, "spec",
+		TypeConnection, []ResourceReq{ReqReadOnly}, RunReleaseCompatibilityCheck),
+	ObjectStoreClientPathCheck: typedCheck(ObjectStoreClientPathCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunObjectStoreClientPathCheck),
 
 	// In Cluster Checks
 	ClusterCapacityCheck:        withDependsOn(typedCheck(ClusterCapacityCheck, "spec", TypeCluster, []ResourceReq{ReqReadOnly}, RunClusterCapacityCheck), ServerManifestCheck),
