@@ -27,6 +27,7 @@ const (
 	ManagedClickHouseExistingServiceAccountCheck = "managedClickHouseExistingServiceAccountCheck"
 	ManagedKafkaExistingServiceAccountCheck      = "managedKafkaExistingServiceAccountCheck"
 	ExistingTLSSecretCheck                       = "existingTLSSecretCheck"
+	CertManagerIssuerCheck                       = "certManagerIssuerCheck"
 
 	ClusterCapacityCheck        = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
@@ -105,6 +106,20 @@ var Checks = map[string]Check{
 				spec.Networking.TLS.SecretName != ""
 		},
 		RunExistingTLSSecretCheck,
+	),
+	CertManagerIssuerCheck: typedVariantCheck(
+		CertManagerIssuerCheck,
+		"spec",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		CheckVariant{Group: VariantGroupNetworkingTLS, Name: VariantNetworkingTLSCertManagerIssuer},
+		func(spec *apiv2.WeightsAndBiasesSpec) bool {
+			return spec.Networking.TLS != nil &&
+				spec.Networking.TLS.CertManager != nil &&
+				spec.Networking.TLS.CertManager.Issuer != "" &&
+				spec.Networking.TLS.CertManager.ClusterIssuer == ""
+		},
+		RunCertManagerIssuerCheck,
 	),
 
 	// In Cluster Checks
