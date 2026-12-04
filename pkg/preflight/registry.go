@@ -26,6 +26,7 @@ const (
 	WandbExistingServiceAccountCheck             = "wandbExistingServiceAccountCheck"
 	ManagedClickHouseExistingServiceAccountCheck = "managedClickHouseExistingServiceAccountCheck"
 	ManagedKafkaExistingServiceAccountCheck      = "managedKafkaExistingServiceAccountCheck"
+	ExistingTLSSecretCheck                       = "existingTLSSecretCheck"
 
 	ClusterCapacityCheck        = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
@@ -91,6 +92,19 @@ var Checks = map[string]Check{
 		CheckVariant{Group: VariantGroupManagedKafkaServiceAccount, Name: VariantServiceAccountExisting},
 		func(spec *apiv2.ManagedKafkaSpec) bool { return usesExistingServiceAccount(spec.ServiceAccount.Create) },
 		RunManagedKafkaExistingServiceAccountCheck,
+	),
+	ExistingTLSSecretCheck: typedVariantCheck(
+		ExistingTLSSecretCheck,
+		"spec",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		CheckVariant{Group: VariantGroupNetworkingTLS, Name: VariantNetworkingTLSExistingSecret},
+		func(spec *apiv2.WeightsAndBiasesSpec) bool {
+			return spec.Networking.TLS != nil &&
+				spec.Networking.TLS.CertManager == nil &&
+				spec.Networking.TLS.SecretName != ""
+		},
+		RunExistingTLSSecretCheck,
 	),
 
 	// In Cluster Checks
