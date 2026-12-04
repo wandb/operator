@@ -18,6 +18,7 @@ const (
 	ServerManifestCheck    = "serverManifestCheck"
 	ReferencedSecretsCheck = "referencedSecretsCheck"
 	ImagePullSecretsCheck  = "imagePullSecretsCheck"
+	CACertsConfigMapCheck  = "caCertsConfigMapCheck"
 
 	ClusterCapacityCheck        = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
@@ -53,6 +54,8 @@ var Checks = map[string]Check{
 		TypeCluster, []ResourceReq{ReqReadOnly}, RunReferencedSecretsCheck),
 	ImagePullSecretsCheck: typedCheck(ImagePullSecretsCheck, "spec.global.imagePullSecrets",
 		TypeCluster, []ResourceReq{ReqReadOnly}, RunImagePullSecretsCheck),
+	CACertsConfigMapCheck: typedCheck(CACertsConfigMapCheck, "spec.global.caCertsConfigMap",
+		TypeCluster, []ResourceReq{ReqReadOnly}, RunCACertsConfigMapCheck),
 
 	// In Cluster Checks
 	ClusterCapacityCheck:        withDependsOn(typedCheck(ClusterCapacityCheck, "spec", TypeCluster, []ResourceReq{ReqReadOnly}, RunClusterCapacityCheck), ServerManifestCheck),
