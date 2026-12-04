@@ -20,6 +20,7 @@ const (
 	ClusterCapacityCheck         = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck  = "externalMysqlInClusterCheck"
 	KubernetesCompatibilityCheck = "kubernetesCompatibilityCheck"
+	CertManagerAPIsCheck         = "certManagerAPIsCheck"
 )
 
 var Checks = map[string]Check{
@@ -52,6 +53,8 @@ var Checks = map[string]Check{
 	// In Cluster Checks
 	KubernetesCompatibilityCheck: typedCheck(KubernetesCompatibilityCheck, "spec", TypeCluster,
 		[]ResourceReq{ReqReadOnly}, RunKubernetesCompatibilityCheck),
+	CertManagerAPIsCheck: typedCheck(CertManagerAPIsCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunCertManagerAPIsCheck),
 	ClusterCapacityCheck:        withDependsOn(typedCheck(ClusterCapacityCheck, "spec", TypeCluster, []ResourceReq{ReqReadOnly}, RunClusterCapacityCheck), ServerManifestCheck),
 	ExternalMysqlInClusterCheck: withCovers(typedCheck(ExternalMysqlInClusterCheck, "spec.mysql.*.externalMysql", TypeCluster, []ResourceReq{ReqResourceCreate}, RunExternalMysqlInClusterCheck), ExternalMysqlCheck),
 }
