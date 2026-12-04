@@ -35,7 +35,7 @@ const (
 type CheckType string
 
 const (
-	// TypeStatic checks only inspect the CR.
+	// TypeStatic checks only inspect local configuration such as the CR and caller-provided chart values.
 	TypeStatic CheckType = "static"
 	// TypeCluster checks query the Kubernetes API.
 	TypeCluster CheckType = "cluster"
@@ -71,6 +71,9 @@ type Result struct {
 type Env struct {
 	Resolve ValueResolver
 	Mapper  meta.RESTMapper
+	// OptionalComponents contains effective local Helm values for optional bundled operators. Nil means the
+	// caller did not provide chart configuration, so checks that compare the CR with those values must skip.
+	OptionalComponents *OptionalComponentConfig
 	// OperatorVersion is the operator release the CR will run under; empty skips the manifest's
 	// requiredOperatorVersion comparison.
 	OperatorVersion string
