@@ -97,9 +97,9 @@ var ErrSecretUnavailable = errors.New("secret values are not available")
 // resolveFailure turns a ValueResolver error into the check's result.
 func resolveFailure(check string, err error) Result {
 	if errors.Is(err, ErrSecretUnavailable) {
-		return Result{Check: check, Outcome: OutcomeSkipped, Message: err.Error()}
+		return NewResult(check, OutcomeSkipped, err.Error())
 	}
-	return Result{Check: check, Outcome: OutcomeUnknown, Message: fmt.Sprintf("resolve connection: %v", err)}
+	return NewResult(check, OutcomeUnknown, fmt.Sprintf("resolve connection: %v", err))
 }
 
 // CheckFunc receives the CR struct found at the check's CRField, as returned by Check.NewSpec.
@@ -142,7 +142,7 @@ func typedCheck[T any](
 		Run: func(ctx context.Context, spec any, env Env) Result {
 			typed, ok := spec.(*T)
 			if !ok || typed == nil {
-				return Result{Check: name, Outcome: OutcomeUnknown, Message: fmt.Sprintf("expected %T, got %T", typed, spec)}
+				return NewResult(name, OutcomeUnknown, fmt.Sprintf("expected %T, got %T", typed, spec))
 			}
 			return run(ctx, typed, env)
 		},
