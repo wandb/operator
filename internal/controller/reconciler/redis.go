@@ -29,7 +29,11 @@ func redisWriteState(
 	for key, spec := range wandb.Spec.Redis {
 		switch {
 		case spec.ManagedRedis != nil:
-			if conds := gatePreflight(ctx, client, wandb, preflight.ManagedRedisAPIsCheck,
+			managedAPIsCheck := preflight.ManagedRedisStandaloneAPIsCheck
+			if spec.ManagedRedis.Sentinel.Enabled {
+				managedAPIsCheck = preflight.ManagedRedisSentinelAPIsCheck
+			}
+			if conds := gatePreflight(ctx, client, wandb, managedAPIsCheck,
 				fmt.Sprintf("spec.redis.%s.managedRedis", key), spec.ManagedRedis); conds != nil {
 				out[key] = conds
 				continue
