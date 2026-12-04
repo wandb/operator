@@ -17,8 +17,9 @@ const (
 	CustomCACertsCheck  = "customCACertsCheck"
 	ServerManifestCheck = "serverManifestCheck"
 
-	ClusterCapacityCheck        = "clusterCapacityCheck"
-	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
+	ClusterCapacityCheck         = "clusterCapacityCheck"
+	ExternalMysqlInClusterCheck  = "externalMysqlInClusterCheck"
+	KubernetesCompatibilityCheck = "kubernetesCompatibilityCheck"
 )
 
 var Checks = map[string]Check{
@@ -49,6 +50,8 @@ var Checks = map[string]Check{
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunServerManifestCheck),
 
 	// In Cluster Checks
+	KubernetesCompatibilityCheck: typedCheck(KubernetesCompatibilityCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunKubernetesCompatibilityCheck),
 	ClusterCapacityCheck:        withDependsOn(typedCheck(ClusterCapacityCheck, "spec", TypeCluster, []ResourceReq{ReqReadOnly}, RunClusterCapacityCheck), ServerManifestCheck),
 	ExternalMysqlInClusterCheck: withCovers(typedCheck(ExternalMysqlInClusterCheck, "spec.mysql.*.externalMysql", TypeCluster, []ResourceReq{ReqResourceCreate}, RunExternalMysqlInClusterCheck), ExternalMysqlCheck),
 }
