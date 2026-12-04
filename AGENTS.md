@@ -92,6 +92,10 @@ flags, and shared env-var/volume groups (see `Manifest` in
   source and regenerate.
 - **Counterfeiter fakes**: regenerate with `go generate ./...` after changing a
   mocked interface.
+- **Skills live in `.agents/skills/<name>/`.** `.claude/skills` is only a
+  symlink to it so Claude Code can find them. Add and edit skills under
+  `.agents/skills/`. Never put files in `.claude/skills` or replace the symlink
+  with a real directory.
 
 ## Build / test / lint
 
