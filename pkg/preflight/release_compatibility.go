@@ -32,17 +32,14 @@ var resolveOperatorChartVersion = operatorChartVersionExists
 // The server manifest remains authoritative for the server/operator constraint; this check only validates local
 // version inputs and verifies that the selected operator chart tag exists.
 func RunReleaseCompatibilityCheck(ctx context.Context, spec *apiv2.WeightsAndBiasesSpec, env Env) Result {
-	fail := func(msg string) Result {
-		return Result{Check: ReleaseCompatibilityCheck, Outcome: OutcomeFail, Message: msg}
-	}
-
 	server, normalizedServer, err := strictReleaseVersion("server", spec.Wandb.Version)
 	if err != nil {
-		return fail(err.Error())
+		return NewResult(ReleaseCompatibilityCheck, OutcomeFail, err.Error())
 	}
 	minimum := semver.MustParse(minimumSupportedServerVersion)
 	if server.LessThan(minimum) {
-		return fail(fmt.Sprintf("server version %s is below the supported minimum %s", normalizedServer, minimumSupportedServerVersion))
+		return NewResult(ReleaseCompatibilityCheck, OutcomeFail,
+			fmt.Sprintf("server version %s is below the supported minimum %s", normalizedServer, minimumSupportedServerVersion))
 	}
 
 	chartInput := strings.TrimSpace(env.OperatorChartVersion)
@@ -50,19 +47,17 @@ func RunReleaseCompatibilityCheck(ctx context.Context, spec *apiv2.WeightsAndBia
 		chartInput = strings.TrimSpace(env.OperatorVersion)
 	}
 	if chartInput == "" {
-		return Result{
-			Check:   ReleaseCompatibilityCheck,
-			Outcome: OutcomeSkipped,
-			Message: fmt.Sprintf("server version %s is valid, but no operator chart or operator version was supplied", normalizedServer),
-		}
+		return NewResult(ReleaseCompatibilityCheck, OutcomeSkipped,
+			fmt.Sprintf("server version %s is valid, but no operator chart or operator version was supplied", normalizedServer))
 	}
 
 	chart, normalizedChart, err := strictReleaseVersion("operator chart", chartInput)
 	if err != nil {
-		return fail(err.Error())
+		return NewResult(ReleaseCompatibilityCheck, OutcomeFail, err.Error())
 	}
 	if chart.Major() != supportedOperatorMajor {
-		return fail(fmt.Sprintf("operator chart %s is unsupported; this CR requires an operator 2.x chart", normalizedChart))
+		return NewResult(ReleaseCompatibilityCheck, OutcomeFail,
+			fmt.Sprintf("operator chart %s is unsupported; this CR requires an operator 2.x chart", normalizedChart))
 	}
 
 	operatorInput := strings.TrimSpace(env.OperatorVersion)
@@ -70,11 +65,12 @@ func RunReleaseCompatibilityCheck(ctx context.Context, spec *apiv2.WeightsAndBia
 	if operatorInput != "" {
 		operator, normalized, parseErr := strictReleaseVersion("operator", operatorInput)
 		if parseErr != nil {
-			return fail(parseErr.Error())
+			return NewResult(ReleaseCompatibilityCheck, OutcomeFail, parseErr.Error())
 		}
 		normalizedOperator = normalized
 		if !operator.Equal(chart) {
-			return fail(fmt.Sprintf("operator version %s does not match operator chart %s", normalizedOperator, normalizedChart))
+			return NewResult(ReleaseCompatibilityCheck, OutcomeFail,
+				fmt.Sprintf("operator version %s does not match operator chart %s", normalizedOperator, normalizedChart))
 		}
 	}
 
@@ -87,11 +83,12 @@ func RunReleaseCompatibilityCheck(ctx context.Context, spec *apiv2.WeightsAndBia
 	} else {
 		wsm, normalized, parseErr := strictReleaseVersion("wsm", wsmInput)
 		if parseErr != nil {
-			return fail(parseErr.Error())
+			return NewResult(ReleaseCompatibilityCheck, OutcomeFail, parseErr.Error())
 		}
 		normalizedWSM = normalized
 		if wsm.Major() != chart.Major() {
-			return fail(fmt.Sprintf("wsm %s is incompatible with operator chart %s; their major versions must match", normalizedWSM, normalizedChart))
+			return NewResult(ReleaseCompatibilityCheck, OutcomeFail,
+				fmt.Sprintf("wsm %s is incompatible with operator chart %s; their major versions must match", normalizedWSM, normalizedChart))
 		}
 	}
 
@@ -111,7 +108,7 @@ func RunReleaseCompatibilityCheck(ctx context.Context, spec *apiv2.WeightsAndBia
 	if len(warnings) > 0 {
 		message += "; warning: " + strings.Join(warnings, "; ")
 	}
-	return Result{Check: ReleaseCompatibilityCheck, Outcome: OutcomePass, Message: message}
+	return NewResult(ReleaseCompatibilityCheck, OutcomePass, message)
 }
 
 func effectiveOperatorChartRepository(spec *apiv2.WeightsAndBiasesSpec, env Env) string {
@@ -169,14 +166,14 @@ func operatorChartFailure(repository, shown, version string, err error) Result {
 	isRegistryError := errors.As(err, &registryError)
 	switch {
 	case errors.Is(err, errdef.ErrNotFound) || isRegistryError && registryError.StatusCode == http.StatusNotFound:
-		return Result{Check: ReleaseCompatibilityCheck, Outcome: OutcomeFail,
-			Message: fmt.Sprintf("operator chart version %s is not published in %s", version, shown)}
+		return NewResult(ReleaseCompatibilityCheck, OutcomeFail,
+			fmt.Sprintf("operator chart version %s is not published in %s", version, shown))
 	case isRegistryError && (registryError.StatusCode == http.StatusUnauthorized || registryError.StatusCode == http.StatusForbidden):
-		return Result{Check: ReleaseCompatibilityCheck, Outcome: OutcomeUnknown,
-			Message: fmt.Sprintf("%s requires registry credentials this check doesn't have", shown)}
+		return NewResult(ReleaseCompatibilityCheck, OutcomeUnknown,
+			fmt.Sprintf("%s requires registry credentials this check doesn't have", shown))
 	default:
-		return Result{Check: ReleaseCompatibilityCheck, Outcome: OutcomeUnknown,
-			Message: fmt.Sprintf("resolve operator chart %s in %s: %s", version, shown,
-				redactRepositoryError(err, repository, shown))}
+		return NewResult(ReleaseCompatibilityCheck, OutcomeUnknown,
+			fmt.Sprintf("resolve operator chart %s in %s: %s", version, shown,
+				redactRepositoryError(err, repository, shown)))
 	}
 }
