@@ -33,11 +33,32 @@ var (
 func managedAPIsCheck[T any](name, crField string, requirements func(*T) []APIRequirement) Check {
 	return typedCheck(name, crField, TypeCluster, []ResourceReq{ReqReadOnly},
 		func(_ context.Context, spec *T, env Env) Result {
-			if env.Mapper == nil {
-				return Result{Check: name, Outcome: OutcomeUnknown, Message: "no cluster API discovery available"}
-			}
-			return checkAPIsServed(name, env.Mapper, requirements(spec))
+			return runManagedAPIsCheck(name, spec, env, requirements)
 		})
+}
+
+func managedVariantAPIsCheck[T any](
+	name, crField string,
+	variant CheckVariant,
+	selected func(*T) bool,
+	requirements func(*T) []APIRequirement,
+) Check {
+	return typedVariantCheck(name, crField, TypeCluster, []ResourceReq{ReqReadOnly}, variant, selected,
+		func(_ context.Context, spec *T, env Env) Result {
+			return runManagedAPIsCheck(name, spec, env, requirements)
+		})
+}
+
+func runManagedAPIsCheck[T any](
+	name string,
+	spec *T,
+	env Env,
+	requirements func(*T) []APIRequirement,
+) Result {
+	if env.Mapper == nil {
+		return NewResult(name, OutcomeUnknown, "no cluster API discovery available")
+	}
+	return checkAPIsServed(name, env.Mapper, requirements(spec))
 }
 
 func checkAPIsServed(name string, mapper meta.RESTMapper, reqs []APIRequirement) Result {
@@ -49,30 +70,38 @@ func checkAPIsServed(name string, mapper meta.RESTMapper, reqs []APIRequirement)
 			missing = append(missing, fmt.Sprintf("%s %s (%s)", r.GVK.GroupVersion(), r.GVK.Kind, r.Remediation))
 		case err != nil:
 			// Failed or forbidden discovery isn't evidence that the API is absent.
-			return Result{Check: name, Outcome: OutcomeUnknown, Message: fmt.Sprintf("discover %s: %v",
-				r.GVK.GroupVersion(), err)}
+			return NewResult(name, OutcomeUnknown,
+				fmt.Sprintf("discover %s: %v", r.GVK.GroupVersion(), err))
 		}
 	}
 	if len(missing) > 0 {
-		return Result{Check: name, Outcome: OutcomeFail, Message: "API not served: " + strings.Join(missing, "; ")}
+		return NewResult(name, OutcomeFail, "API not served: "+strings.Join(missing, "; "))
 	}
-	return Result{Check: name, Outcome: OutcomePass}
+	return NewResult(name, OutcomePass, "required APIs are served")
 }
 
 func managedMysqlAPIs(*apiv2.ManagedMysqlSpec) []APIRequirement {
 	return []APIRequirement{{GVK: mocoMySQLClusterGVK, Remediation: "install the MOCO operator"}}
 }
 
-// managedRedisAPIs mirrors opstree's split: sentinel mode creates RedisReplication + RedisSentinel instead of Redis.
-func managedRedisAPIs(spec *apiv2.ManagedRedisSpec) []APIRequirement {
+func managedRedisStandaloneAPIs(*apiv2.ManagedRedisSpec) []APIRequirement {
+	return []APIRequirement{{GVK: opstreeRedisGVK, Remediation: "install the OpsTree redis-operator"}}
+}
+
+func managedRedisStandaloneSelected(spec *apiv2.ManagedRedisSpec) bool {
+	return !spec.Sentinel.Enabled
+}
+
+func managedRedisSentinelAPIs(*apiv2.ManagedRedisSpec) []APIRequirement {
 	const fix = "install the OpsTree redis-operator"
-	if spec.Sentinel.Enabled {
-		return []APIRequirement{
-			{GVK: opstreeReplicationGVK, Remediation: fix},
-			{GVK: opstreeSentinelGVK, Remediation: fix},
-		}
+	return []APIRequirement{
+		{GVK: opstreeReplicationGVK, Remediation: fix},
+		{GVK: opstreeSentinelGVK, Remediation: fix},
 	}
-	return []APIRequirement{{GVK: opstreeRedisGVK, Remediation: fix}}
+}
+
+func managedRedisSentinelSelected(spec *apiv2.ManagedRedisSpec) bool {
+	return spec.Sentinel.Enabled
 }
 
 func managedObjectStoreAPIs(*apiv2.ManagedObjectStoreSpec) []APIRequirement {

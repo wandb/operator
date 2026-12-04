@@ -71,6 +71,9 @@ type Result struct {
 type Env struct {
 	Resolve ValueResolver
 	Mapper  meta.RESTMapper
+	// Discovery reads the Kubernetes server version and served API resources.
+	// Nil makes checks that require discovery report unknown.
+	Discovery KubernetesDiscovery
 	// OperatorVersion is the operator release the CR will run under; empty skips the manifest's
 	// requiredOperatorVersion comparison.
 	OperatorVersion string
