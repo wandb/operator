@@ -80,8 +80,13 @@ type Env struct {
 	Reader client.Reader
 	// Client creates probe pods
 	Client client.Client
-	// Namespace -- same namespace as CR, where the pod runs
+	// CRName and Namespace identify the CR being checked. Managed resources can
+	// override Namespace, but their default names can still derive from CRName.
+	CRName    string
 	Namespace string
+	// FieldPath is the concrete CR field matched for this run. It includes an
+	// instance key where the registry CRField contains a wildcard.
+	FieldPath string
 }
 
 // ValueResolver turns a ValueOrSecret into its value; callers supply Secret access so checks stay client-agnostic.

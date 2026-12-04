@@ -58,7 +58,14 @@ func runPreflightOnce(
 	resolve := func(ctx context.Context, v apiv2.ValueOrSecret) (string, error) {
 		return external.ResolveValue(ctx, c, wandb.Namespace, v)
 	}
-	result := check.Run(ctx, spec, preflight.Env{Resolve: resolve, Mapper: c.RESTMapper()})
+	result := check.Run(ctx, spec, preflight.Env{
+		Resolve:   resolve,
+		Mapper:    c.RESTMapper(),
+		Reader:    c,
+		CRName:    wandb.Name,
+		Namespace: wandb.Namespace,
+		FieldPath: fieldPath,
+	})
 	logger.Info("Preflight check finished", "outcome", result.Outcome, "message", result.Message)
 	if wandb.Status.Preflights == nil {
 		wandb.Status.Preflights = map[string]apiv2.PreflightStatus{}

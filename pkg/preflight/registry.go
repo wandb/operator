@@ -1,6 +1,10 @@
 package preflight
 
-import "slices"
+import (
+	"slices"
+
+	apiv2 "github.com/wandb/operator/api/v2"
+)
 
 const (
 	ExternalMysqlCheck       = "externalMysqlCheck"
@@ -13,12 +17,15 @@ const (
 	ManagedObjectStoreAPIsCheck = "managedObjectStoreApisCheck"
 	ManagedClickHouseAPIsCheck  = "managedClickHouseApisCheck"
 
-	ProxyCheck             = "proxyCheck"
-	CustomCACertsCheck     = "customCACertsCheck"
-	ServerManifestCheck    = "serverManifestCheck"
-	ReferencedSecretsCheck = "referencedSecretsCheck"
-	ImagePullSecretsCheck  = "imagePullSecretsCheck"
-	CACertsConfigMapCheck  = "caCertsConfigMapCheck"
+	ProxyCheck                                   = "proxyCheck"
+	CustomCACertsCheck                           = "customCACertsCheck"
+	ServerManifestCheck                          = "serverManifestCheck"
+	ReferencedSecretsCheck                       = "referencedSecretsCheck"
+	ImagePullSecretsCheck                        = "imagePullSecretsCheck"
+	CACertsConfigMapCheck                        = "caCertsConfigMapCheck"
+	WandbExistingServiceAccountCheck             = "wandbExistingServiceAccountCheck"
+	ManagedClickHouseExistingServiceAccountCheck = "managedClickHouseExistingServiceAccountCheck"
+	ManagedKafkaExistingServiceAccountCheck      = "managedKafkaExistingServiceAccountCheck"
 
 	ClusterCapacityCheck        = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
@@ -56,6 +63,35 @@ var Checks = map[string]Check{
 		TypeCluster, []ResourceReq{ReqReadOnly}, RunImagePullSecretsCheck),
 	CACertsConfigMapCheck: typedCheck(CACertsConfigMapCheck, "spec.global.caCertsConfigMap",
 		TypeCluster, []ResourceReq{ReqReadOnly}, RunCACertsConfigMapCheck),
+	WandbExistingServiceAccountCheck: typedVariantCheck(
+		WandbExistingServiceAccountCheck,
+		"spec.wandb.serviceAccount",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		CheckVariant{Group: VariantGroupWandbServiceAccount, Name: VariantServiceAccountExisting},
+		func(spec *apiv2.ServiceAccountSpec) bool { return usesExistingServiceAccount(spec.Create) },
+		RunWandbExistingServiceAccountCheck,
+	),
+	ManagedClickHouseExistingServiceAccountCheck: typedVariantCheck(
+		ManagedClickHouseExistingServiceAccountCheck,
+		"spec.clickhouse.*.managedClickhouse",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		CheckVariant{Group: VariantGroupManagedClickHouseServiceAccount, Name: VariantServiceAccountExisting},
+		func(spec *apiv2.ManagedClickHouseSpec) bool {
+			return usesExistingServiceAccount(spec.ServiceAccount.Create)
+		},
+		RunManagedClickHouseExistingServiceAccountCheck,
+	),
+	ManagedKafkaExistingServiceAccountCheck: typedVariantCheck(
+		ManagedKafkaExistingServiceAccountCheck,
+		"spec.kafka.managedKafka",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		CheckVariant{Group: VariantGroupManagedKafkaServiceAccount, Name: VariantServiceAccountExisting},
+		func(spec *apiv2.ManagedKafkaSpec) bool { return usesExistingServiceAccount(spec.ServiceAccount.Create) },
+		RunManagedKafkaExistingServiceAccountCheck,
+	),
 
 	// In Cluster Checks
 	ClusterCapacityCheck:        withDependsOn(typedCheck(ClusterCapacityCheck, "spec", TypeCluster, []ResourceReq{ReqReadOnly}, RunClusterCapacityCheck), ServerManifestCheck),
