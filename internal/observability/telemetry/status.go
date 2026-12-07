@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	apiv2 "github.com/wandb/operator/api/v2"
@@ -22,22 +23,24 @@ const (
 	telemetryStateUnknown  = "Unknown"
 )
 
-type telemetryResourceRef struct {
-	name      string
-	namespace string
-	gvk       schema.GroupVersionKind
+// ResourceRef identifies a Kubernetes object that contributes to telemetry readiness.
+type ResourceRef struct {
+	Name      string
+	Namespace string
+	GVK       schema.GroupVersionKind
 }
 
 func SummarizeTelemetryInfraStatus(
 	ctx context.Context,
 	client ctrlClient.Client,
 	cfg TelemetryRuntimeConfig,
-) apiv2.TelemetryInfraStatus {
+) (apiv2.TelemetryInfraStatus, error) {
+	status, err := summarizeTelemetryWBInfraStatus(ctx, client, cfg)
 	return apiv2.TelemetryInfraStatus{
-		WBInfraStatus: summarizeTelemetryWBInfraStatus(ctx, client, cfg),
+		WBInfraStatus: status,
 		Mode:          cfg.Mode,
 		Connection:    summarizeTelemetryConnectionStatus(cfg),
-	}
+	}, err
 }
 
 func summarizeTelemetryConnectionStatus(cfg TelemetryRuntimeConfig) apiv2.TelemetryConnectionStatus {
@@ -74,14 +77,14 @@ func summarizeTelemetryWBInfraStatus(
 	ctx context.Context,
 	client ctrlClient.Client,
 	cfg TelemetryRuntimeConfig,
-) apiv2.WBInfraStatus {
+) (apiv2.WBInfraStatus, error) {
 	if !cfg.Enabled {
-		return apiv2.WBInfraStatus{Ready: false, State: telemetryStateDisabled}
+		return apiv2.WBInfraStatus{Ready: false, State: telemetryStateDisabled}, nil
 	}
 
-	resources := telemetryResourceRefs(cfg)
+	resources := ResourceRefs(cfg)
 	if len(resources) == 0 {
-		return apiv2.WBInfraStatus{Ready: false, State: telemetryStateUnknown}
+		return apiv2.WBInfraStatus{Ready: false, State: telemetryStateUnknown}, nil
 	}
 
 	allReady := true
@@ -89,7 +92,7 @@ func summarizeTelemetryWBInfraStatus(
 	for _, resource := range resources {
 		ready, found, err := telemetryResourceReady(ctx, client, resource)
 		if err != nil {
-			return apiv2.WBInfraStatus{Ready: false, State: telemetryStateUnknown}
+			return apiv2.WBInfraStatus{Ready: false, State: telemetryStateUnknown}, err
 		}
 		if !found {
 			anyMissing = true
@@ -103,57 +106,58 @@ func summarizeTelemetryWBInfraStatus(
 
 	switch {
 	case allReady:
-		return apiv2.WBInfraStatus{Ready: true, State: telemetryStateReady}
+		return apiv2.WBInfraStatus{Ready: true, State: telemetryStateReady}, nil
 	case anyMissing:
-		return apiv2.WBInfraStatus{Ready: false, State: telemetryStatePending}
+		return apiv2.WBInfraStatus{Ready: false, State: telemetryStatePending}, nil
 	default:
-		return apiv2.WBInfraStatus{Ready: false, State: telemetryStateNotReady}
+		return apiv2.WBInfraStatus{Ready: false, State: telemetryStateNotReady}, nil
 	}
 }
 
-func telemetryResourceRefs(cfg TelemetryRuntimeConfig) []telemetryResourceRef {
+// ResourceRefs returns the dependencies for the configured telemetry mode.
+func ResourceRefs(cfg TelemetryRuntimeConfig) []ResourceRef {
 	namespace := cfg.Namespace
-	resources := []telemetryResourceRef{
+	resources := []ResourceRef{
 		{
-			name:      "victoria-instance",
-			namespace: namespace,
-			gvk: schema.GroupVersionKind{
+			Name:      "victoria-instance",
+			Namespace: namespace,
+			GVK: schema.GroupVersionKind{
 				Group:   "operator.victoriametrics.com",
 				Version: "v1beta1",
 				Kind:    "VMSingle",
 			},
 		},
 		{
-			name:      "victoria-agent",
-			namespace: namespace,
-			gvk: schema.GroupVersionKind{
+			Name:      "victoria-agent",
+			Namespace: namespace,
+			GVK: schema.GroupVersionKind{
 				Group:   "operator.victoriametrics.com",
 				Version: "v1beta1",
 				Kind:    "VMAgent",
 			},
 		},
 		{
-			name:      "victoria-logs",
-			namespace: namespace,
-			gvk: schema.GroupVersionKind{
+			Name:      "victoria-logs",
+			Namespace: namespace,
+			GVK: schema.GroupVersionKind{
 				Group:   "operator.victoriametrics.com",
 				Version: "v1",
 				Kind:    "VLSingle",
 			},
 		},
 		{
-			name:      "victoria-traces",
-			namespace: namespace,
-			gvk: schema.GroupVersionKind{
+			Name:      "victoria-traces",
+			Namespace: namespace,
+			GVK: schema.GroupVersionKind{
 				Group:   "operator.victoriametrics.com",
 				Version: "v1",
 				Kind:    "VTSingle",
 			},
 		},
 		{
-			name:      telemetryOTLPGatewayName,
-			namespace: namespace,
-			gvk: schema.GroupVersionKind{
+			Name:      telemetryOTLPGatewayName,
+			Namespace: namespace,
+			GVK: schema.GroupVersionKind{
 				Group:   "apps",
 				Version: "v1",
 				Kind:    "Deployment",
@@ -162,10 +166,10 @@ func telemetryResourceRefs(cfg TelemetryRuntimeConfig) []telemetryResourceRef {
 	}
 
 	if cfg.Mode == telemetryModeFull {
-		resources = append(resources, telemetryResourceRef{
-			name:      "grafana",
-			namespace: namespace,
-			gvk: schema.GroupVersionKind{
+		resources = append(resources, ResourceRef{
+			Name:      "grafana",
+			Namespace: namespace,
+			GVK: schema.GroupVersionKind{
 				Group:   "grafana.integreatly.org",
 				Version: "v1beta1",
 				Kind:    "Grafana",
@@ -179,22 +183,23 @@ func telemetryResourceRefs(cfg TelemetryRuntimeConfig) []telemetryResourceRef {
 func telemetryResourceReady(
 	ctx context.Context,
 	client ctrlClient.Client,
-	resource telemetryResourceRef,
+	resource ResourceRef,
 ) (bool, bool, error) {
 	obj := &unstructured.Unstructured{}
-	obj.SetGroupVersionKind(resource.gvk)
+	obj.SetGroupVersionKind(resource.GVK)
 
-	if err := client.Get(ctx, types.NamespacedName{Name: resource.name, Namespace: resource.namespace}, obj); err != nil {
+	if err := client.Get(ctx, types.NamespacedName{Name: resource.Name, Namespace: resource.Namespace}, obj); err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, false, nil
 		}
-		return false, false, err
+		return false, false, fmt.Errorf("read telemetry %s %s/%s: %w", resource.GVK.Kind, resource.Namespace, resource.Name, err)
 	}
 
-	return telemetryObjectReady(obj), true, nil
+	return ObjectReady(obj), true, nil
 }
 
-func telemetryObjectReady(obj *unstructured.Unstructured) bool {
+// ObjectReady reports readiness using the dependency's status conditions or state.
+func ObjectReady(obj *unstructured.Unstructured) bool {
 	if conditions := telemetryConditions(obj); len(conditions) > 0 {
 		if cond := findTelemetryReadyCondition(conditions); cond != nil {
 			return cond.Status == metav1.ConditionTrue
