@@ -28,6 +28,8 @@ const (
 	ManagedKafkaExistingServiceAccountCheck      = "managedKafkaExistingServiceAccountCheck"
 	ExistingTLSSecretCheck                       = "existingTLSSecretCheck"
 	CertManagerIssuerCheck                       = "certManagerIssuerCheck"
+	ManagedIngressResourceCheck                  = "managedIngressResourceCheck"
+	ExistingIngressResourceCheck                 = "existingIngressResourceCheck"
 
 	ClusterCapacityCheck        = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
@@ -120,6 +122,33 @@ var Checks = map[string]Check{
 				spec.Networking.TLS.CertManager.ClusterIssuer == ""
 		},
 		RunCertManagerIssuerCheck,
+	),
+	ManagedIngressResourceCheck: typedVariantCheck(
+		ManagedIngressResourceCheck,
+		"spec",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		CheckVariant{Group: VariantGroupNetworking, Name: VariantNetworkingManagedIngress},
+		func(spec *apiv2.WeightsAndBiasesSpec) bool {
+			return spec.Networking.Mode == apiv2.NetworkingModeIngress &&
+				(spec.Networking.Ingress == nil || spec.Networking.Ingress.Managed == nil ||
+					*spec.Networking.Ingress.Managed)
+		},
+		RunManagedIngressResourceCheck,
+	),
+	ExistingIngressResourceCheck: typedVariantCheck(
+		ExistingIngressResourceCheck,
+		"spec",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		CheckVariant{Group: VariantGroupNetworking, Name: VariantNetworkingExistingIngress},
+		func(spec *apiv2.WeightsAndBiasesSpec) bool {
+			return spec.Networking.Mode == apiv2.NetworkingModeIngress &&
+				spec.Networking.Ingress != nil &&
+				spec.Networking.Ingress.Managed != nil &&
+				!*spec.Networking.Ingress.Managed
+		},
+		RunExistingIngressResourceCheck,
 	),
 
 	// In Cluster Checks
