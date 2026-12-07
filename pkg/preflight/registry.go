@@ -10,29 +10,61 @@ const (
 	ExternalObjectStoreS3Check           = "externalObjectStoreS3Check"
 	ExternalObjectStoreGCSCheck          = "externalObjectStoreGCSCheck"
 	ExternalObjectStoreAzureCheck        = "externalObjectStoreAzureCheck"
-	// ExternalObjectStoreCheck is the retired combined check name, retained for API compatibility and as an operator
-	// skip-annotation alias.
+
+	// ExternalObjectStoreCheck is the retired combined check name, retained for API compatibility
+	// and as an operator skip-annotation alias.
 	ExternalObjectStoreCheck = "externalObjectStoreCheck"
-	// ExternalClickHouseCheck is the retired combined check name, retained for API compatibility and as an operator
-	// skip-annotation alias.
+
+	// ExternalClickHouseCheck is the retired combined check name, retained for API compatibility
+	// and as an operator skip-annotation alias.
 	ExternalClickHouseCheck = "externalClickHouseCheck"
 
-	ManagedMysqlAPIsCheck       = "managedMysqlApisCheck"
-	ManagedRedisAPIsCheck       = "managedRedisApisCheck"
-	ManagedObjectStoreAPIsCheck = "managedObjectStoreApisCheck"
-	ManagedClickHouseAPIsCheck  = "managedClickHouseApisCheck"
+	MysqlBackendSelectionCheck         = "mysqlBackendSelectionCheck"
+	RedisBackendSelectionCheck         = "redisBackendSelectionCheck"
+	ObjectStoreBackendSelectionCheck   = "objectStoreBackendSelectionCheck"
+	ClickHouseBackendSelectionCheck    = "clickHouseBackendSelectionCheck"
+	NetworkingSelectionCheck           = "networkingSelectionCheck"
+	NetworkingTLSSelectionCheck        = "networkingTLSSelectionCheck"
+	EmailSelectionCheck                = "emailSelectionCheck"
+	HostnameConfigurationCheck         = "hostnameConfigurationCheck"
+	OptionalComponentConsistencyCheck = "optionalComponentConsistencyCheck"
+	FeatureAvailabilityNoticeCheck     = "featureAvailabilityNoticeCheck"
+)
 
-	ProxyCheck                 = "proxyCheck"
-	CustomCACertsCheck         = "customCACertsCheck"
-	ServerManifestCheck        = "serverManifestCheck"
-	ReleaseCompatibilityCheck  = "releaseCompatibilityCheck"
-	ObjectStoreClientPathCheck = "objectStoreClientPathCheck"
-
-	ClusterCapacityCheck        = "clusterCapacityCheck"
-	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
+const (
+	WandbServiceAccountSelectionCheck             = "wandbServiceAccountSelectionCheck"
+	ManagedClickHouseServiceAccountSelectionCheck = "managedClickHouseServiceAccountSelectionCheck"
+	ManagedKafkaServiceAccountSelectionCheck      = "managedKafkaServiceAccountSelectionCheck"
 )
 
 var Checks = map[string]Check{
+	MysqlBackendSelectionCheck: typedCheck(MysqlBackendSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunMysqlBackendSelectionCheck),
+	RedisBackendSelectionCheck: typedCheck(RedisBackendSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunRedisBackendSelectionCheck),
+	ObjectStoreBackendSelectionCheck: typedCheck(ObjectStoreBackendSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunObjectStoreBackendSelectionCheck),
+	ClickHouseBackendSelectionCheck: typedCheck(ClickHouseBackendSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunClickHouseBackendSelectionCheck),
+	NetworkingSelectionCheck: typedCheck(NetworkingSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunNetworkingSelectionCheck),
+	NetworkingTLSSelectionCheck: typedCheck(NetworkingTLSSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunNetworkingTLSSelectionCheck),
+	WandbServiceAccountSelectionCheck: typedCheck(WandbServiceAccountSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunWandbServiceAccountSelectionCheck),
+	ManagedClickHouseServiceAccountSelectionCheck: typedCheck(ManagedClickHouseServiceAccountSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunManagedClickHouseServiceAccountSelectionCheck),
+	ManagedKafkaServiceAccountSelectionCheck: typedCheck(ManagedKafkaServiceAccountSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunManagedKafkaServiceAccountSelectionCheck),
+	EmailSelectionCheck: typedCheck(EmailSelectionCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunEmailSelectionCheck),
+	HostnameConfigurationCheck: typedCheck(HostnameConfigurationCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunHostnameConfigurationCheck),
+	OptionalComponentConsistencyCheck: typedCheck(OptionalComponentConsistencyCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunOptionalComponentConsistencyCheck),
+	FeatureAvailabilityNoticeCheck: typedCheck(FeatureAvailabilityNoticeCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunFeatureAvailabilityNoticeCheck),
+
 	ExternalMysqlCheck: typedCheck(ExternalMysqlCheck, "spec.mysql.*.externalMysql",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunExternalMysqlCheck),
 	ExternalRedisCheck: typedCheck(ExternalRedisCheck, "spec.redis.*.externalRedis",
