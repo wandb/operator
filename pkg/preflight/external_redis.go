@@ -10,11 +10,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/redis/go-redis/v9"
 	apiv2 "github.com/wandb/operator/api/v2"
 )
 
-const externalRedisTimeout = 10 * time.Second
+const (
+	externalRedisTimeout        = 10 * time.Second
+	minimumExternalRedisVersion = "7.0.0"
+)
+
+var redisMinimumVersion = semver.MustParse(minimumExternalRedisVersion)
 
 func RunExternalRedisCheck(ctx context.Context, conn *apiv2.RedisConnection, env Env) Result {
 	// url is ignored like in external/redis.WriteState, which builds the app's URL from host and port.
@@ -72,12 +78,22 @@ func RunExternalRedisCheck(ctx context.Context, conn *apiv2.RedisConnection, env
 		return Result{Check: ExternalRedisCheck, Outcome: OutcomeFail, Failure: kind,
 			Message: fmt.Sprintf("cannot connect to %s: %s", addr, redact(err.Error(), v["password"]))}
 	}
-	// Some hosted Redis offerings disable INFO; PING has already proven reachability and auth.
 	info, err := client.Info(ctx, "server").Result()
 	if err != nil {
-		return Result{Check: ExternalRedisCheck, Outcome: OutcomePass, Message: "connected; server version unavailable"}
+		return Result{Check: ExternalRedisCheck, Outcome: OutcomeUnknown,
+			Message: fmt.Sprintf("connected to %s but could not verify the Redis version: %s", addr, redact(err.Error(), v["password"]))}
 	}
-	return Result{Check: ExternalRedisCheck, Outcome: OutcomePass, Message: "redis " + redisInfoField(info, "redis_version")}
+	rawVersion := redisInfoField(info, "redis_version")
+	version, err := semver.NewVersion(rawVersion)
+	if err != nil {
+		return Result{Check: ExternalRedisCheck, Outcome: OutcomeUnknown,
+			Message: fmt.Sprintf("cannot parse Redis version %q", rawVersion)}
+	}
+	if version.LessThan(redisMinimumVersion) {
+		return Result{Check: ExternalRedisCheck, Outcome: OutcomeFail,
+			Message: fmt.Sprintf("Redis %s is below the required minimum %s", version, minimumExternalRedisVersion)}
+	}
+	return Result{Check: ExternalRedisCheck, Outcome: OutcomePass, Message: "redis " + version.String()}
 }
 
 // redisTLSConfig follows external/redis.WriteState: an explicit tls value wins, otherwise a CA alone turns TLS on.

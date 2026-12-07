@@ -8,16 +8,47 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/go-sql-driver/mysql"
 	apiv2 "github.com/wandb/operator/api/v2"
 )
 
 const (
-	externalMysqlTimeout = 10 * time.Second
+	externalMysqlTimeout        = 10 * time.Second
+	expectedMysqlCharset        = "utf8mb4"
+	expectedMysqlCollation      = "utf8mb4_general_ci"
+	minimumExternalMysqlVersion = "8.0.0"
 )
+
+var (
+	mysqlVersionPrefix       = regexp.MustCompile(`^\s*\d+\.\d+(?:\.\d+)?`)
+	mysqlMinimumVersion      = semver.MustParse(minimumExternalMysqlVersion)
+	mysqlMigrationPrivileges = []string{
+		"ALTER",
+		"CREATE",
+		"DELETE",
+		"DROP",
+		"INDEX",
+		"INSERT",
+		"REFERENCES",
+		"SELECT",
+		"UPDATE",
+	}
+)
+
+type externalMysqlMetadata struct {
+	version           string
+	serverCharset     string
+	serverCollation   string
+	databaseCharset   string
+	databaseCollation string
+	grants            []string
+}
 
 func RunExternalMysqlCheck(ctx context.Context, conn *apiv2.MysqlConnection, env Env) Result {
 	v, err := resolveFields(ctx, env.Resolve, map[string]apiv2.ValueOrSecret{
@@ -39,6 +70,9 @@ func RunExternalMysqlCheck(ctx context.Context, conn *apiv2.MysqlConnection, env
 	}
 	if v["port"] == "" {
 		return Result{Check: ExternalMysqlCheck, Outcome: OutcomeFail, Message: "port is required"}
+	}
+	if v["database"] == "" {
+		return Result{Check: ExternalMysqlCheck, Outcome: OutcomeFail, Message: "database is required"}
 	}
 
 	cfg := mysql.NewConfig()
@@ -80,7 +114,178 @@ func RunExternalMysqlCheck(ctx context.Context, conn *apiv2.MysqlConnection, env
 		return Result{Check: ExternalMysqlCheck, Outcome: OutcomeFail, Failure: kind,
 			Message: fmt.Sprintf("cannot connect to %s: %s", cfg.Addr, redact(err.Error(), v["password"]))}
 	}
-	return Result{Check: ExternalMysqlCheck, Outcome: OutcomePass}
+
+	metadata, err := readExternalMysqlMetadata(ctx, db)
+	if err != nil {
+		return Result{Check: ExternalMysqlCheck, Outcome: OutcomeUnknown,
+			Message: fmt.Sprintf("connected to %s but could not inspect MySQL requirements: %s", cfg.Addr, redact(err.Error(), v["password"]))}
+	}
+	return evaluateExternalMysqlMetadata(metadata, v["database"])
+}
+
+func readExternalMysqlMetadata(ctx context.Context, db *sql.DB) (externalMysqlMetadata, error) {
+	// CURRENT_ROLE() is session-scoped. Pin all metadata and grant queries to one connection so
+	// SHOW GRANTS expands the roles that are active for the same authenticated session.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return externalMysqlMetadata{}, fmt.Errorf("reserve connection for metadata queries: %w", err)
+	}
+	defer conn.Close()
+
+	var metadata externalMysqlMetadata
+	err = conn.QueryRowContext(ctx, `SELECT VERSION(), @@character_set_server, @@collation_server, @@character_set_database, @@collation_database`).Scan(
+		&metadata.version,
+		&metadata.serverCharset,
+		&metadata.serverCollation,
+		&metadata.databaseCharset,
+		&metadata.databaseCollation,
+	)
+	if err != nil {
+		return externalMysqlMetadata{}, fmt.Errorf("query version and charset/collation: %w", err)
+	}
+
+	activeRoles := ""
+	version, versionErr := parseMysqlVersion(metadata.version)
+	// MySQL 5.7 does not support roles. Preserve its deterministic minimum-version failure rather
+	// than replacing it with an unknown result from a CURRENT_ROLE() syntax error.
+	if versionErr == nil && version.Major() >= 8 && !strings.Contains(strings.ToLower(metadata.version), "mariadb") {
+		if err := conn.QueryRowContext(ctx, "SELECT CURRENT_ROLE()").Scan(&activeRoles); err != nil {
+			return externalMysqlMetadata{}, fmt.Errorf("query active roles: %w", err)
+		}
+	}
+
+	rows, err := conn.QueryContext(ctx, mysqlGrantQuery(activeRoles))
+	if err != nil {
+		return externalMysqlMetadata{}, fmt.Errorf("query grants: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var grant string
+		if err := rows.Scan(&grant); err != nil {
+			return externalMysqlMetadata{}, fmt.Errorf("read grants: %w", err)
+		}
+		metadata.grants = append(metadata.grants, grant)
+	}
+	if err := rows.Err(); err != nil {
+		return externalMysqlMetadata{}, fmt.Errorf("read grants: %w", err)
+	}
+	return metadata, nil
+}
+
+func mysqlGrantQuery(activeRoles string) string {
+	query := "SHOW GRANTS FOR CURRENT_USER()"
+	activeRoles = strings.TrimSpace(activeRoles)
+	if activeRoles == "" || strings.EqualFold(activeRoles, "NONE") {
+		return query
+	}
+	return query + " USING " + activeRoles
+}
+
+func evaluateExternalMysqlMetadata(metadata externalMysqlMetadata, database string) Result {
+	version, err := parseMysqlVersion(metadata.version)
+	if err != nil {
+		return Result{Check: ExternalMysqlCheck, Outcome: OutcomeUnknown, Message: err.Error()}
+	}
+
+	var blockers []string
+	if strings.Contains(strings.ToLower(metadata.version), "mariadb") {
+		blockers = append(blockers, fmt.Sprintf("server %q is MariaDB; W&B requires MySQL %s or newer", metadata.version, minimumExternalMysqlVersion))
+	} else if version.LessThan(mysqlMinimumVersion) {
+		blockers = append(blockers, fmt.Sprintf("MySQL %s is below the required minimum %s", version, minimumExternalMysqlVersion))
+	}
+	if missing := missingMysqlMigrationPrivileges(metadata.grants, database); len(missing) > 0 {
+		blockers = append(blockers, fmt.Sprintf("missing migration privileges on database %q: %s", database, strings.Join(missing, ", ")))
+	}
+	if len(blockers) > 0 {
+		return Result{Check: ExternalMysqlCheck, Outcome: OutcomeFail, Message: strings.Join(blockers, "; ")}
+	}
+
+	message := fmt.Sprintf(
+		"MySQL %s; migration privileges verified; database charset/collation %s/%s; server defaults %s/%s",
+		version,
+		metadata.databaseCharset,
+		metadata.databaseCollation,
+		metadata.serverCharset,
+		metadata.serverCollation,
+	)
+	if !strings.EqualFold(metadata.databaseCharset, expectedMysqlCharset) ||
+		!strings.EqualFold(metadata.databaseCollation, expectedMysqlCollation) {
+		message += fmt.Sprintf(
+			"; warning: W&B expects database charset/collation %s/%s",
+			expectedMysqlCharset,
+			expectedMysqlCollation,
+		)
+	}
+	return Result{Check: ExternalMysqlCheck, Outcome: OutcomePass, Message: message}
+}
+
+func parseMysqlVersion(raw string) (*semver.Version, error) {
+	prefix := mysqlVersionPrefix.FindString(raw)
+	if prefix == "" {
+		return nil, fmt.Errorf("cannot parse MySQL version %q", raw)
+	}
+	version, err := semver.NewVersion(strings.TrimSpace(prefix))
+	if err != nil {
+		return nil, fmt.Errorf("cannot parse MySQL version %q: %w", raw, err)
+	}
+	return version, nil
+}
+
+func missingMysqlMigrationPrivileges(grants []string, database string) []string {
+	granted := make(map[string]bool, len(mysqlMigrationPrivileges))
+	for _, grant := range grants {
+		privileges, scope, ok := parseMysqlGrant(grant)
+		if !ok || !mysqlGrantScopeCoversDatabase(scope, database) {
+			continue
+		}
+		if privileges == "ALL" || privileges == "ALL PRIVILEGES" {
+			return nil
+		}
+		for _, privilege := range strings.Split(privileges, ",") {
+			granted[strings.ToUpper(strings.TrimSpace(privilege))] = true
+		}
+	}
+
+	var missing []string
+	for _, privilege := range mysqlMigrationPrivileges {
+		if !granted[privilege] {
+			missing = append(missing, privilege)
+		}
+	}
+	sort.Strings(missing)
+	return missing
+}
+
+func parseMysqlGrant(grant string) (privileges string, scope string, ok bool) {
+	upper := strings.ToUpper(grant)
+	if !strings.HasPrefix(upper, "GRANT ") {
+		return "", "", false
+	}
+	on := strings.Index(upper, " ON ")
+	if on < 0 {
+		return "", "", false
+	}
+	to := strings.Index(upper[on+4:], " TO ")
+	if to < 0 {
+		return "", "", false
+	}
+	to += on + 4
+	return strings.TrimSpace(upper[len("GRANT "):on]), strings.TrimSpace(grant[on+4 : to]), true
+}
+
+func mysqlGrantScopeCoversDatabase(scope, database string) bool {
+	if scope == "*.*" {
+		return true
+	}
+	if !strings.HasSuffix(scope, ".*") {
+		return false
+	}
+	schema := strings.TrimSuffix(scope, ".*")
+	if len(schema) >= 2 && schema[0] == '`' && schema[len(schema)-1] == '`' {
+		schema = strings.ReplaceAll(schema[1:len(schema)-1], "``", "`")
+	}
+	return schema == database
 }
 
 // mysqlTLSConfig returns nil when no certificate material is set, leaving the tls mode to the driver.

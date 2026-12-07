@@ -71,12 +71,30 @@ type Result struct {
 type Env struct {
 	Resolve ValueResolver
 	Mapper  meta.RESTMapper
+	// Wandb is the application configuration shared by field-level checks that need to compare a service with the
+	// target server release or feature flags. Nil means the caller only supplied the matched CR field.
+	Wandb *apiv2.WandbAppSpec
+	// ObjectStoreWriteProbe enables the optional write/read/delete object probe. It is false by default so operator
+	// reconciliation and callers that have not explicitly opted in remain read-only.
+	ObjectStoreWriteProbe bool
 	// OptionalComponents contains effective local Helm values for optional bundled operators. Nil means the
 	// caller did not provide chart configuration, so checks that compare the CR with those values must skip.
 	OptionalComponents *OptionalComponentConfig
 	// OperatorVersion is the operator release the CR will run under; empty skips the manifest's
 	// requiredOperatorVersion comparison.
 	OperatorVersion string
+	// OperatorChartVersion is the Helm chart release selected for the install. When empty,
+	// releaseCompatibilityCheck uses OperatorVersion because released charts and images share a tag.
+	OperatorChartVersion string
+	// OperatorChartRepository is the OCI repository containing the operator chart. Empty uses the
+	// public W&B repository.
+	OperatorChartRepository string
+	// OperatorChartPlainHTTP permits plain HTTP only for the operator-chart registry lookup.
+	// Server-manifest registry transport remains controlled independently by RegistryAuth.
+	OperatorChartPlainHTTP bool
+	// WSMVersion is the wsm release executing the install. Empty leaves the wsm/chart portion of
+	// releaseCompatibilityCheck unevaluated (useful to non-wsm callers of this package).
+	WSMVersion string
 	// RegistryAuth pulls the server manifest from a private registry; nil pulls anonymously.
 	RegistryAuth *manifest.RegistryAuth
 	// Reader reads cluster objects; nil (e.g. wsm offline) makes checks that need it report skipped.

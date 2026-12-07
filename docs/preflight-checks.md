@@ -100,8 +100,8 @@ These are the checks available today. All of them run from the machine running `
 
 | Check | CR field | Type | What it verifies |
 |---|---|---|---|
-| `externalMysqlCheck` | `spec.mysql.*.externalMysql` | connection | Connects with the CR's host, port, database, user, password and TLS settings. |
-| `externalRedisCheck` | `spec.redis.*.externalRedis` | connection | Connects (with TLS/CA if set) and reports the Redis version. |
+| `externalMysqlCheck` | `spec.mysql.*.externalMysql` | connection | Connects with the CR's host, port, database, user, password and TLS settings; requires MySQL 8.0.0 or newer and the schema privileges needed by migrations; reports database and server charset/collation, with a passing advisory unless the database uses `utf8mb4`/`utf8mb4_general_ci`. |
+| `externalRedisCheck` | `spec.redis.*.externalRedis` | connection | Connects with authentication and TLS/CA when configured, then requires `INFO server` to report Redis 7.0.0 or newer. |
 | `externalObjectStoreCheck` | `spec.objectStore.*.externalObjectStore` | connection | S3/S3-compatible: signed `HeadBucket` (bucket exists, credentials work, region matches). GCS: the service account can list objects. Azure: the account key works and the container exists. |
 | `externalClickHouseCheck` | `spec.clickhouse.*.externalClickhouse` | connection | Queries over HTTP, checks the native TCP port, and when replicated, that `clusterName` exists and Keeper/ZooKeeper is reachable. |
 | `managedMysqlApisCheck` | `spec.mysql.*.managedMysql` | cluster | MOCO `MySQLCluster` API is served. |
