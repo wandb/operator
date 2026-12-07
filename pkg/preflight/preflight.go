@@ -88,9 +88,24 @@ type Env struct {
 	CRUID           types.UID
 	ConvertedFromV1 bool
 	Namespace       string
+	// HelmApplyMode is supplied by installer-side callers such as wsm. The
+	// operator reconciler leaves it nil because it does not own Helm upgrades.
+	HelmApplyMode *HelmApplyModeContext
 	// FieldPath is the concrete CR field matched for this run. It includes an
 	// instance key where the registry CRField contains a wildcard.
 	FieldPath string
+}
+
+// HelmApplyModeContext describes the installed Helm release and the settings
+// the caller will use for its next upgrade.
+type HelmApplyModeContext struct {
+	ReleaseName          string
+	ReleaseNamespace     string
+	ReleaseFound         bool
+	ReleaseApplyMethod   string
+	UpgradeApplyMode     string
+	ForceConflicts       bool
+	ReleaseLookupFailure string
 }
 
 // ValueResolver turns a ValueOrSecret into its value; callers supply Secret access so checks stay client-agnostic.

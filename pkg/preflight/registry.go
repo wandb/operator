@@ -31,6 +31,7 @@ const (
 	ManagedIngressResourceCheck                  = "managedIngressResourceCheck"
 	ExistingIngressResourceCheck                 = "existingIngressResourceCheck"
 	ExistingGatewayResourceCheck                 = "existingGatewayResourceCheck"
+	HelmApplyModeCheck                           = "helmApplyModeCheck"
 
 	ClusterCapacityCheck        = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
@@ -163,6 +164,13 @@ var Checks = map[string]Check{
 				!spec.Networking.GatewayAPI.Gateway.Managed
 		},
 		RunExistingGatewayResourceCheck,
+	),
+	HelmApplyModeCheck: typedCheck(
+		HelmApplyModeCheck,
+		"spec",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		RunHelmApplyModeCheck,
 	),
 
 	// In Cluster Checks
