@@ -282,7 +282,7 @@ can't see images chosen that way.
 - **Readiness is checked without importing Victoria or Grafana Go types.**
   Their status shapes differ (`Available`/`Ready`/`Reconciled` conditions,
   `status.stage`, `stageStatus`, `updateStatus: operational`), so
-  `telemetryObjectReady` uses a set of heuristics instead of adding their Go types as
+  `ObjectReady` uses a set of heuristics instead of adding their Go types as
   dependencies.
 - **Telemetry never blocks W&B.** No part of the install waits on
   `TelemetryStatus.Ready`. Its only consumer is the support bundle, which skips
@@ -319,7 +319,7 @@ can't see images chosen that way.
   app sends no operator-injected telemetry until it is added to `otelWorkloads`,
   `statsdWorkloads`, or `datadogWorkloads`. The exception is a manifest that
   declares the sources itself.
-- **Status readiness covers a fixed list of objects** (`telemetryResourceRefs`,
+- **Status readiness covers a fixed list of objects** (`ResourceRefs`,
   with names like `victoria-instance` and `victoria-agent`). If the chart renames
   or adds a core component, update the list, or the status will show `Pending`
   forever, or report Ready while the new component is missing.

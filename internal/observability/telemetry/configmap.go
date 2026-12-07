@@ -69,5 +69,8 @@ func LoadTelemetryRuntimeConfigFromConfigMap(
 	}
 
 	cfg.Normalize()
+	if cfg.Enabled && cfg.Namespace == "" {
+		cfg.Namespace = ref.Namespace
+	}
 	return cfg, cfg.Validate()
 }

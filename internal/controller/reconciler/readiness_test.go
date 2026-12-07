@@ -2,19 +2,94 @@ package reconciler
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/require"
 	apiv2 "github.com/wandb/operator/api/v2"
+	"github.com/wandb/operator/internal/observability/telemetry"
 	servermanifest "github.com/wandb/operator/pkg/wandb/manifest"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
+
+func TestReconcilePersistsTelemetryStatus(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, apiv2.AddToScheme(scheme))
+	manifestDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(manifestDir, "test.yaml"), []byte("{}"), 0600))
+
+	for _, tc := range []struct {
+		name       string
+		mode       string
+		version    string
+		kafkaReady bool
+		wantState  string
+		wantDelay  time.Duration
+		wantError  string
+		readError  error
+	}{
+		{name: "forward on an existing installation", mode: "forward", version: "test", kafkaReady: true, wantState: "Pending"},
+		{name: "full on an existing installation", mode: "full", version: "test", kafkaReady: true, wantState: "Pending"},
+		{name: "off on an existing installation", mode: "off", version: "test", kafkaReady: true, wantState: "Disabled"},
+		{name: "forward with infrastructure pending", mode: "forward", version: "test", wantState: "Pending", wantDelay: time.Minute},
+		{name: "manifest error", mode: "forward", version: "missing", wantState: "Pending", wantError: "failed to locate manifest"},
+		{
+			name: "telemetry read error", mode: "forward", version: "test", kafkaReady: true, wantState: "Unknown",
+			readError: apierrors.NewServiceUnavailable("telemetry API unavailable"), wantError: "telemetry API unavailable",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wandb := &apiv2.WeightsAndBiases{
+				ObjectMeta: metav1.ObjectMeta{Name: "wandb", Namespace: "default", Finalizers: []string{CleanupFinalizer}},
+				Spec: apiv2.WeightsAndBiasesSpec{Wandb: apiv2.WandbAppSpec{
+					ManifestRepository: "file://" + manifestDir,
+					Version:            tc.version,
+					ServiceAccount:     apiv2.ServiceAccountSpec{ServiceAccountName: "wandb"},
+				}},
+			}
+			wandb.Status.KafkaStatus.Ready = tc.kafkaReady
+			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(wandb).WithObjects(wandb).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if tc.readError != nil && key.Name == "victoria-instance" {
+							return tc.readError
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+				}).Build()
+			cfg := telemetry.DefaultTelemetryRuntimeConfig()
+			cfg.Mode, cfg.Namespace, cfg.OTel.SecretName = tc.mode, wandb.Namespace, "wandb-otel-connection"
+			cfg.Normalize()
+
+			result, err := Reconcile(ctx, c, record.NewFakeRecorder(10), wandb, cfg)
+			if tc.wantError == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantError)
+			}
+			require.Equal(t, tc.wantDelay, result.RequeueAfter)
+			persisted := &apiv2.WeightsAndBiases{}
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(wandb), persisted))
+			require.Equal(t, tc.mode, persisted.Status.TelemetryStatus.Mode)
+			require.Equal(t, tc.wantState, persisted.Status.TelemetryStatus.State)
+			require.False(t, persisted.Status.TelemetryStatus.Ready)
+		})
+	}
+}
 
 func TestInferStateBlocksOnExternalInfrastructure(t *testing.T) {
 	scheme := runtime.NewScheme()
