@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -247,10 +248,11 @@ func TestLoadTelemetryRuntimeConfigFromConfigMapModeAndEnabled(t *testing.T) {
 	}
 
 	tests := []struct {
-		name        string
-		data        map[string]string
-		wantMode    string
-		wantEnabled bool
+		name          string
+		data          map[string]string
+		wantMode      string
+		wantEnabled   bool
+		wantNamespace string
 	}{
 		{
 			name: "explicit off wins over enabled",
@@ -267,8 +269,9 @@ func TestLoadTelemetryRuntimeConfigFromConfigMapModeAndEnabled(t *testing.T) {
 				"TELEMETRY_ENABLED":          "true",
 				"TELEMETRY_OTEL_SECRET_NAME": "wandb-otel-connection",
 			},
-			wantMode:    telemetryModeForward,
-			wantEnabled: true,
+			wantMode:      telemetryModeForward,
+			wantEnabled:   true,
+			wantNamespace: "wandb-operator",
 		},
 	}
 
@@ -293,6 +296,9 @@ func TestLoadTelemetryRuntimeConfigFromConfigMapModeAndEnabled(t *testing.T) {
 			if cfg.Mode != tt.wantMode || cfg.Enabled != tt.wantEnabled {
 				t.Fatalf("got mode=%q enabled=%t, want mode=%q enabled=%t", cfg.Mode, cfg.Enabled, tt.wantMode, tt.wantEnabled)
 			}
+			if cfg.Namespace != tt.wantNamespace {
+				t.Fatalf("got namespace %q, want %q", cfg.Namespace, tt.wantNamespace)
+			}
 		})
 	}
 }
@@ -313,7 +319,7 @@ func TestSummarizeTelemetryInfraStatusForwardReady(t *testing.T) {
 		readyTelemetryResource(appsv1.SchemeGroupVersion.WithKind("Deployment"), telemetryOTLPGatewayName, "wandb"),
 	).Build()
 
-	status := SummarizeTelemetryInfraStatus(context.Background(), client, cfg)
+	status := telemetryStatusForTest(t, client, cfg)
 	if !status.Ready {
 		t.Fatalf("expected telemetry infra status to be ready: %#v", status)
 	}
@@ -372,7 +378,7 @@ func TestSummarizeTelemetryInfraStatusFullReady(t *testing.T) {
 		readyTelemetryResource(schema.GroupVersionKind{Group: "grafana.integreatly.org", Version: "v1beta1", Kind: "Grafana"}, "grafana", "wandb"),
 	).Build()
 
-	status := SummarizeTelemetryInfraStatus(context.Background(), client, cfg)
+	status := telemetryStatusForTest(t, client, cfg)
 	if !status.Ready {
 		t.Fatalf("expected full telemetry infra status to be ready: %#v", status)
 	}
@@ -400,7 +406,7 @@ func TestSummarizeTelemetryInfraStatusVictoriaUpdateStatusOperational(t *testing
 		readyTelemetryResource(appsv1.SchemeGroupVersion.WithKind("Deployment"), telemetryOTLPGatewayName, "wandb"),
 	).Build()
 
-	status := SummarizeTelemetryInfraStatus(context.Background(), client, cfg)
+	status := telemetryStatusForTest(t, client, cfg)
 	if !status.Ready {
 		t.Fatalf("expected telemetry infra status to be ready for operational Victoria resources: %#v", status)
 	}
@@ -414,7 +420,7 @@ func TestSummarizeTelemetryInfraStatusDisabled(t *testing.T) {
 	cfg.Enabled = false
 	cfg.Normalize()
 
-	status := SummarizeTelemetryInfraStatus(context.Background(), fake.NewClientBuilder().Build(), cfg)
+	status := telemetryStatusForTest(t, fake.NewClientBuilder().Build(), cfg)
 	if status.Ready {
 		t.Fatalf("expected telemetry infra status to be disabled: %#v", status)
 	}
@@ -434,7 +440,7 @@ func TestSummarizeTelemetryInfraStatusMissingStackIsPending(t *testing.T) {
 	cfg.OTel.SecretName = "telemetry-secret"
 	cfg.Normalize()
 
-	status := SummarizeTelemetryInfraStatus(context.Background(), fake.NewClientBuilder().Build(), cfg)
+	status := telemetryStatusForTest(t, fake.NewClientBuilder().Build(), cfg)
 	if status.Ready {
 		t.Fatalf("expected telemetry infra status to be pending when stack is missing: %#v", status)
 	}
@@ -459,7 +465,7 @@ func TestSummarizeTelemetryInfraStatusDegradedIsNotReady(t *testing.T) {
 		readyTelemetryResource(appsv1.SchemeGroupVersion.WithKind("Deployment"), telemetryOTLPGatewayName, "wandb"),
 	).Build()
 
-	status := SummarizeTelemetryInfraStatus(context.Background(), client, cfg)
+	status := telemetryStatusForTest(t, client, cfg)
 	if status.Ready {
 		t.Fatalf("expected degraded telemetry infra status to be not ready: %#v", status)
 	}
@@ -490,7 +496,7 @@ func TestReconcileTelemetryConnectionSecretCreateManaged(t *testing.T) {
 	cfg.Mode = telemetryModeForward
 	cfg.OTel.SecretName = "wandb-otel-connection"
 	cfg.Normalize()
-	wandb.Status.TelemetryStatus = SummarizeTelemetryInfraStatus(context.Background(), client, cfg)
+	wandb.Status.TelemetryStatus = telemetryStatusForTest(t, client, cfg)
 
 	if err := ReconcileTelemetryConnectionSecret(context.Background(), client, wandb, cfg); err != nil {
 		t.Fatalf("reconcileTelemetryConnectionSecret returned error: %v", err)
@@ -620,7 +626,7 @@ func TestReconcileTelemetryConnectionSecretUpdateManaged(t *testing.T) {
 	cfg.Namespace = "wandb"
 	cfg.OTel.SecretName = "wandb-otel-connection"
 	cfg.Normalize()
-	wandb.Status.TelemetryStatus = SummarizeTelemetryInfraStatus(context.Background(), client, cfg)
+	wandb.Status.TelemetryStatus = telemetryStatusForTest(t, client, cfg)
 
 	if err := ReconcileTelemetryConnectionSecret(context.Background(), client, wandb, cfg); err != nil {
 		t.Fatalf("reconcileTelemetryConnectionSecret returned error: %v", err)
@@ -823,6 +829,15 @@ func TestResolveGorillaTracerConnection(t *testing.T) {
 //		t.Fatalf("unexpected joined telemetry env value: %s", joined.Value)
 //	}
 //}
+
+func telemetryStatusForTest(t *testing.T, c ctrlclient.Client, cfg TelemetryRuntimeConfig) apiv2.TelemetryInfraStatus {
+	t.Helper()
+	status, err := SummarizeTelemetryInfraStatus(context.Background(), c, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return status
+}
 
 func readyTelemetryResource(gvk schema.GroupVersionKind, name, namespace string) *unstructured.Unstructured {
 	return newTelemetryResource(gvk, name, namespace, []map[string]any{{"type": "Available", "status": "True"}})
