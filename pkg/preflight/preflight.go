@@ -71,6 +71,9 @@ type Result struct {
 type Env struct {
 	Resolve ValueResolver
 	Mapper  meta.RESTMapper
+	// Discovery reads the Kubernetes server version and served API resources.
+	// Nil makes checks that require discovery report unknown.
+	Discovery KubernetesDiscovery
 	// Wandb is the application configuration shared by field-level checks that need to compare a service with the
 	// target server release or feature flags. Nil means the caller only supplied the matched CR field.
 	Wandb *apiv2.WandbAppSpec

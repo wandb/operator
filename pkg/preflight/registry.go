@@ -15,6 +15,11 @@ const (
 	// and as an operator skip-annotation alias.
 	ExternalObjectStoreCheck = "externalObjectStoreCheck"
 
+	ManagedMysqlAPIsCheck           = "managedMysqlApisCheck"
+	ManagedRedisStandaloneAPIsCheck = "managedRedisStandaloneApisCheck"
+	ManagedRedisSentinelAPIsCheck   = "managedRedisSentinelApisCheck"
+	ManagedObjectStoreAPIsCheck     = "managedObjectStoreApisCheck"
+	ManagedClickHouseAPIsCheck      = "managedClickHouseApisCheck"
 	// ExternalClickHouseCheck is the retired combined check name, retained for API compatibility
 	// and as an operator skip-annotation alias.
 	ExternalClickHouseCheck = "externalClickHouseCheck"
@@ -31,6 +36,11 @@ const (
 	FeatureAvailabilityNoticeCheck     = "featureAvailabilityNoticeCheck"
 )
 
+	ClusterCapacityCheck         = "clusterCapacityCheck"
+	ExternalMysqlInClusterCheck  = "externalMysqlInClusterCheck"
+	KubernetesCompatibilityCheck = "kubernetesCompatibilityCheck"
+	CertManagerAPIsCheck         = "certManagerAPIsCheck"
+	GatewayAPIsCheck             = "gatewayAPIsCheck"
 const (
 	WandbServiceAccountSelectionCheck             = "wandbServiceAccountSelectionCheck"
 	ManagedClickHouseServiceAccountSelectionCheck = "managedClickHouseServiceAccountSelectionCheck"
@@ -96,7 +106,20 @@ var Checks = map[string]Check{
 	),
 
 	ManagedMysqlAPIsCheck: managedAPIsCheck(ManagedMysqlAPIsCheck, "spec.mysql.*.managedMysql", managedMysqlAPIs),
-	ManagedRedisAPIsCheck: managedAPIsCheck(ManagedRedisAPIsCheck, "spec.redis.*.managedRedis", managedRedisAPIs),
+	ManagedRedisStandaloneAPIsCheck: managedVariantAPIsCheck(
+		ManagedRedisStandaloneAPIsCheck,
+		"spec.redis.*.managedRedis",
+		CheckVariant{Group: VariantGroupRedisBackend, Name: VariantRedisManagedStandalone},
+		managedRedisStandaloneSelected,
+		managedRedisStandaloneAPIs,
+	),
+	ManagedRedisSentinelAPIsCheck: managedVariantAPIsCheck(
+		ManagedRedisSentinelAPIsCheck,
+		"spec.redis.*.managedRedis",
+		CheckVariant{Group: VariantGroupRedisBackend, Name: VariantRedisManagedSentinel},
+		managedRedisSentinelSelected,
+		managedRedisSentinelAPIs,
+	),
 	ManagedObjectStoreAPIsCheck: managedAPIsCheck(ManagedObjectStoreAPIsCheck, "spec.objectStore.*.managedObjectStore",
 		managedObjectStoreAPIs),
 	ManagedClickHouseAPIsCheck: managedAPIsCheck(ManagedClickHouseAPIsCheck, "spec.clickhouse.*.managedClickhouse",
@@ -117,6 +140,12 @@ var Checks = map[string]Check{
 		TypeStatic, []ResourceReq{ReqReadOnly}, RunObjectStoreClientPathCheck),
 
 	// In Cluster Checks
+	KubernetesCompatibilityCheck: typedCheck(KubernetesCompatibilityCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunKubernetesCompatibilityCheck),
+	CertManagerAPIsCheck: typedCheck(CertManagerAPIsCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunCertManagerAPIsCheck),
+	GatewayAPIsCheck: typedCheck(GatewayAPIsCheck, "spec.networking", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunGatewayAPIsCheck),
 	ClusterCapacityCheck:        withDependsOn(typedCheck(ClusterCapacityCheck, "spec", TypeCluster, []ResourceReq{ReqReadOnly}, RunClusterCapacityCheck), ServerManifestCheck),
 	ExternalMysqlInClusterCheck: withCovers(typedCheck(ExternalMysqlInClusterCheck, "spec.mysql.*.externalMysql", TypeCluster, []ResourceReq{ReqResourceCreate}, RunExternalMysqlInClusterCheck), ExternalMysqlCheck),
 }
