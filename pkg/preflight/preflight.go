@@ -87,7 +87,10 @@ type Env struct {
 	CRName          string
 	CRUID           types.UID
 	ConvertedFromV1 bool
-	Namespace       string
+	// LegacyV1ValuesJSON is the raw v1 Helm values annotation. Checks must not
+	// include its values in results because it may contain credentials.
+	LegacyV1ValuesJSON string
+	Namespace          string
 	// HelmApplyMode is supplied by installer-side callers such as wsm. The
 	// operator reconciler leaves it nil because it does not own Helm upgrades.
 	HelmApplyMode *HelmApplyModeContext

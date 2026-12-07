@@ -34,6 +34,7 @@ const (
 	HelmApplyModeCheck                           = "helmApplyModeCheck"
 	ClickHouseIntentCheck                        = "clickHouseIntentCheck"
 	HostnameAndReapplySafetyCheck                = "hostnameAndReapplySafetyCheck"
+	LegacySettingsParityCheck                    = "legacySettingsParityCheck"
 
 	ClusterCapacityCheck        = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
@@ -187,6 +188,13 @@ var Checks = map[string]Check{
 		TypeCluster,
 		[]ResourceReq{ReqReadOnly},
 		RunHostnameAndReapplySafetyCheck,
+	),
+	LegacySettingsParityCheck: typedCheck(
+		LegacySettingsParityCheck,
+		"spec",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		RunLegacySettingsParityCheck,
 	),
 
 	// In Cluster Checks
