@@ -42,6 +42,8 @@ func TestRunProxyCheck(t *testing.T) {
 		{name: "secret credentials allowed", proxy: apiv2.ProxySpec{HTTPProxy: secretRef("proxy", "url")}, secret: "http://u:p@proxy:3128", want: OutcomePass},
 		{name: "secret not a url", proxy: apiv2.ProxySpec{HTTPProxy: secretRef("proxy", "url")}, secret: "http://u:p@[::1", want: OutcomeFail, contains: "not a valid URL"},
 		{name: "secret empty", proxy: apiv2.ProxySpec{HTTPProxy: secretRef("proxy", "url")}, want: OutcomeFail, contains: "empty"},
+		{name: "noProxy empty", proxy: apiv2.ProxySpec{NoProxy: []string{""}}, want: OutcomeFail, contains: "noProxy[0] is empty"},
+		{name: "noProxy whitespace", proxy: apiv2.ProxySpec{NoProxy: []string{"   "}}, want: OutcomeFail, contains: "noProxy[0] is empty"},
 		{name: "noProxy comma", proxy: apiv2.ProxySpec{HTTPProxy: literal("http://proxy:3128"), NoProxy: []string{"a,b"}}, want: OutcomeFail, contains: "noProxy[0]"},
 	}
 	for _, tt := range tests {
@@ -83,6 +85,11 @@ func TestRunProxyCheck_SecretUnavailable(t *testing.T) {
 	mixed := &apiv2.ProxySpec{HTTPProxy: secretRef("proxy", "url"), HTTPSProxy: &apiv2.ValueOrSecret{Value: "ftp://proxy"}}
 	if got := RunProxyCheck(context.Background(), mixed, Env{Resolve: offline}); got.Outcome != OutcomeFail || !strings.Contains(got.Message, "httpsProxy") {
 		t.Errorf("mixed: got %s %q, want fail naming httpsProxy", got.Outcome, got.Message)
+	}
+
+	invalidNoProxy := &apiv2.ProxySpec{HTTPProxy: secretRef("proxy", "url"), NoProxy: []string{"one,two"}}
+	if got := RunProxyCheck(context.Background(), invalidNoProxy, Env{Resolve: offline}); got.Outcome != OutcomeFail || !strings.Contains(got.Message, "noProxy[0]") {
+		t.Errorf("invalid noProxy: got %s %q, want fail naming noProxy[0]", got.Outcome, got.Message)
 	}
 }
 
