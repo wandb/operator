@@ -32,6 +32,7 @@ const (
 	ExistingIngressResourceCheck                 = "existingIngressResourceCheck"
 	ExistingGatewayResourceCheck                 = "existingGatewayResourceCheck"
 	HelmApplyModeCheck                           = "helmApplyModeCheck"
+	ClickHouseIntentCheck                        = "clickHouseIntentCheck"
 
 	ClusterCapacityCheck        = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
@@ -171,6 +172,13 @@ var Checks = map[string]Check{
 		TypeCluster,
 		[]ResourceReq{ReqReadOnly},
 		RunHelmApplyModeCheck,
+	),
+	ClickHouseIntentCheck: typedCheck(
+		ClickHouseIntentCheck,
+		"spec",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		RunClickHouseIntentCheck,
 	),
 
 	// In Cluster Checks
