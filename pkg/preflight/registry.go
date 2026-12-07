@@ -36,6 +36,7 @@ const (
 	HostnameAndReapplySafetyCheck                = "hostnameAndReapplySafetyCheck"
 	LegacySettingsParityCheck                    = "legacySettingsParityCheck"
 	LegacyCRTakeoverCheck                        = "legacyCRTakeoverCheck"
+	MigrationJobHealthCheck                      = "migrationJobHealthCheck"
 
 	ClusterCapacityCheck        = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
@@ -203,6 +204,13 @@ var Checks = map[string]Check{
 		TypeCluster,
 		[]ResourceReq{ReqReadOnly},
 		RunLegacyCRTakeoverCheck,
+	),
+	MigrationJobHealthCheck: typedCheck(
+		MigrationJobHealthCheck,
+		"spec",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		RunMigrationJobHealthCheck,
 	),
 
 	// In Cluster Checks
