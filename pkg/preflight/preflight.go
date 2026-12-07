@@ -91,6 +91,11 @@ type Env struct {
 	// include its values in results because it may contain credentials.
 	LegacyV1ValuesJSON string
 	Namespace          string
+	// LegacyCRTakeoverAcknowledged is supplied by installer-side callers after
+	// the user explicitly accepts immediate conversion and takeover of a v1 CR.
+	// The operator reconciler leaves it false because it does not own install
+	// confirmation.
+	LegacyCRTakeoverAcknowledged bool
 	// HelmApplyMode is supplied by installer-side callers such as wsm. The
 	// operator reconciler leaves it nil because it does not own Helm upgrades.
 	HelmApplyMode *HelmApplyModeContext

@@ -35,6 +35,7 @@ const (
 	ClickHouseIntentCheck                        = "clickHouseIntentCheck"
 	HostnameAndReapplySafetyCheck                = "hostnameAndReapplySafetyCheck"
 	LegacySettingsParityCheck                    = "legacySettingsParityCheck"
+	LegacyCRTakeoverCheck                        = "legacyCRTakeoverCheck"
 
 	ClusterCapacityCheck        = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
@@ -195,6 +196,13 @@ var Checks = map[string]Check{
 		TypeCluster,
 		[]ResourceReq{ReqReadOnly},
 		RunLegacySettingsParityCheck,
+	),
+	LegacyCRTakeoverCheck: typedCheck(
+		LegacyCRTakeoverCheck,
+		"spec",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		RunLegacyCRTakeoverCheck,
 	),
 
 	// In Cluster Checks
