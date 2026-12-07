@@ -1,6 +1,5 @@
-{{- if eq (include "telemetry.stackEnabled" .) "true" }}
+{{- define "telemetry.otlpGatewayConfigMap" -}}
 {{- $forwardingEnabled := eq (include "telemetry.forwardingEnabled" .) "true" }}
----
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -121,6 +120,12 @@ data:
           receivers: [otlp, datadog]
           processors: [batch]
           exporters: [otlphttp/vt, spanmetrics{{ if $forwardingEnabled }}, {{ include "telemetry.forwardingExporterName" . }}{{ end }}]
+{{- end }}
+
+{{- if eq (include "telemetry.stackEnabled" .) "true" }}
+{{- $gatewayConfigMap := include "telemetry.otlpGatewayConfigMap" . }}
+---
+{{ $gatewayConfigMap }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -138,6 +143,8 @@ spec:
       app.kubernetes.io/name: {{ include "telemetry.otlpGatewayName" . }}
   template:
     metadata:
+      annotations:
+        checksum/collector-config: {{ $gatewayConfigMap | sha256sum | quote }}
       labels:
         app.kubernetes.io/name: {{ include "telemetry.otlpGatewayName" . }}
         app.kubernetes.io/component: telemetry
@@ -177,6 +184,9 @@ spec:
             - name: metrics
               containerPort: 8888
               protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: otlp-http
           volumeMounts:
             - name: config
               mountPath: /etc/otelcol
