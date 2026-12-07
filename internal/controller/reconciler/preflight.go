@@ -59,12 +59,14 @@ func runPreflightOnce(
 		return external.ResolveValue(ctx, c, wandb.Namespace, v)
 	}
 	result := check.Run(ctx, spec, preflight.Env{
-		Resolve:   resolve,
-		Mapper:    c.RESTMapper(),
-		Reader:    c,
-		CRName:    wandb.Name,
-		Namespace: wandb.Namespace,
-		FieldPath: fieldPath,
+		Resolve:         resolve,
+		Mapper:          c.RESTMapper(),
+		Reader:          c,
+		CRName:          wandb.Name,
+		CRUID:           wandb.UID,
+		ConvertedFromV1: convertedFromV1(wandb),
+		Namespace:       wandb.Namespace,
+		FieldPath:       fieldPath,
 	})
 	logger.Info("Preflight check finished", "outcome", result.Outcome, "message", result.Message)
 	if wandb.Status.Preflights == nil {

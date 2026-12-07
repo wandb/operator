@@ -30,6 +30,7 @@ const (
 	CertManagerIssuerCheck                       = "certManagerIssuerCheck"
 	ManagedIngressResourceCheck                  = "managedIngressResourceCheck"
 	ExistingIngressResourceCheck                 = "existingIngressResourceCheck"
+	ExistingGatewayResourceCheck                 = "existingGatewayResourceCheck"
 
 	ClusterCapacityCheck        = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck = "externalMysqlInClusterCheck"
@@ -149,6 +150,19 @@ var Checks = map[string]Check{
 				!*spec.Networking.Ingress.Managed
 		},
 		RunExistingIngressResourceCheck,
+	),
+	ExistingGatewayResourceCheck: typedVariantCheck(
+		ExistingGatewayResourceCheck,
+		"spec",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		CheckVariant{Group: VariantGroupNetworking, Name: VariantNetworkingExistingGateway},
+		func(spec *apiv2.WeightsAndBiasesSpec) bool {
+			return spec.Networking.Mode == apiv2.NetworkingModeGatewayAPI &&
+				spec.Networking.GatewayAPI != nil &&
+				!spec.Networking.GatewayAPI.Gateway.Managed
+		},
+		RunExistingGatewayResourceCheck,
 	),
 
 	// In Cluster Checks
