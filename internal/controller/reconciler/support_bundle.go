@@ -116,11 +116,11 @@ func applySupportBundle(
 		return ctrl.Result{}, err
 	}
 
-	current, err := supportBundleCronJobCurrent(ctx, c, currentApplication, application.Spec.CronJobs[0])
+	current, err := supportBundleCronJobCurrent(ctx, c, currentApplication, application.Spec.CronJobs, status.CronJob)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if run, ok := currentApplication.Status.CronJobStatuses[supportbundle.CronJobName(wandb)]; ok {
+	if run, ok := currentApplication.Status.CronJobStatuses[status.CronJob]; ok {
 		status.LastSuccessfulTime = run.LastSuccessfulTime
 	}
 	status.Ready = currentApplication.Status.Ready && current
@@ -135,12 +135,24 @@ func applySupportBundle(
 }
 
 // supportBundleCronJobCurrent reports whether the Application controller has rolled the template into the CronJob
-func supportBundleCronJobCurrent(ctx context.Context, c ctrlClient.Client, app *apiv2.Application, desired batchv1.CronJob) (bool, error) {
-	cronJob := &batchv1.CronJob{}
-	if err := c.Get(ctx, ctrlClient.ObjectKey{Namespace: app.Namespace, Name: desired.Name}, cronJob); err != nil {
-		return false, ctrlClient.IgnoreNotFound(err)
+func supportBundleCronJobCurrent(
+	ctx context.Context,
+	c ctrlClient.Client,
+	app *apiv2.Application,
+	desiredCronJobs []batchv1.CronJob,
+	name string,
+) (bool, error) {
+	for _, desired := range desiredCronJobs {
+		if desired.Name != name {
+			continue
+		}
+		cronJob := &batchv1.CronJob{}
+		if err := c.Get(ctx, ctrlClient.ObjectKey{Namespace: app.Namespace, Name: name}, cronJob); err != nil {
+			return false, ctrlClient.IgnoreNotFound(err)
+		}
+		return metav1.IsControlledBy(cronJob, app) && apiequality.Semantic.DeepDerivative(desired.Spec, cronJob.Spec), nil
 	}
-	return metav1.IsControlledBy(cronJob, app) && apiequality.Semantic.DeepDerivative(desired.Spec, cronJob.Spec), nil
+	return false, fmt.Errorf("desired CronJob template %q not found in support-bundle Application %s/%s", name, app.Namespace, app.Name)
 }
 
 func applySupportBundlePodPolicy(ctx context.Context, c ctrlClient.Client, wandb *apiv2.WeightsAndBiases) error {

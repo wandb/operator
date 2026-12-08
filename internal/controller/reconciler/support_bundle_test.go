@@ -424,6 +424,56 @@ func TestSupportBundleLifecycle(t *testing.T) {
 	})
 }
 
+func TestSupportBundleCronJobCurrentSelectsByName(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, apiv2.AddToScheme(scheme))
+
+	app := &apiv2.Application{ObjectMeta: metav1.ObjectMeta{
+		Name:      "support-bundle",
+		Namespace: supportBundleTestNamespace,
+		UID:       "support-bundle-application",
+	}}
+	desired := batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "collector"},
+		Spec:       batchv1.CronJobSpec{Schedule: "0 0 * * *"},
+	}
+	live := desired.DeepCopy()
+	live.Namespace = app.Namespace
+	require.NoError(t, controllerutil.SetControllerReference(app, live, scheme))
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(app, live).Build()
+	unrelated := batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "unrelated"}}
+
+	for _, tc := range []struct {
+		name        string
+		desired     []batchv1.CronJob
+		wantCurrent bool
+		wantMissing bool
+	}{
+		{name: "matching template is second", desired: []batchv1.CronJob{unrelated, desired}, wantCurrent: true},
+		{name: "matching template is absent", desired: []batchv1.CronJob{unrelated}, wantMissing: true},
+		{name: "template list is empty", wantMissing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current, err := supportBundleCronJobCurrent(context.Background(), c, app, tc.desired, desired.Name)
+			if tc.wantMissing {
+				require.ErrorContains(t, err, `desired CronJob template "collector" not found`)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.wantCurrent, current)
+		})
+	}
+
+	t.Run("live CronJob has a different owner", func(t *testing.T) {
+		otherApp := app.DeepCopy()
+		otherApp.UID = "other-application"
+		current, err := supportBundleCronJobCurrent(context.Background(), c, otherApp, []batchv1.CronJob{desired}, desired.Name)
+		require.NoError(t, err)
+		require.False(t, current)
+	})
+}
+
 // simulateApplicationController stands in for the Application controller, which these tests do not run.
 func simulateApplicationController(t *testing.T, c ctrlClient.Client, wandb *apiv2.WeightsAndBiases) {
 	t.Helper()
