@@ -1,16 +1,7 @@
-{{- define "telemetry.otlpGatewayConfigMap" -}}
+{{- define "telemetry.otlpGatewayConfigData" -}}
 {{- $forwardingEnabled := eq (include "telemetry.forwardingEnabled" .) "true" }}
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "telemetry.otlpGatewayName" . }}-config
-  namespace: {{ include "telemetry.namespace" . }}
-  labels:
-    app.kubernetes.io/name: {{ include "telemetry.otlpGatewayName" . }}
-    app.kubernetes.io/component: telemetry
-    app.kubernetes.io/part-of: wandb
 data:
-  collector.yaml: |
+  collector.yaml: |-
     receivers:
       otlp:
         protocols:
@@ -123,9 +114,21 @@ data:
 {{- end }}
 
 {{- if eq (include "telemetry.stackEnabled" .) "true" }}
-{{- $gatewayConfigMap := include "telemetry.otlpGatewayConfigMap" . }}
+{{- $configData := include "telemetry.otlpGatewayConfigData" . }}
+{{- $collectorConfig := index (fromYaml $configData).data "collector.yaml" }}
+{{- $configMapName := printf "%s-config-%s" (include "telemetry.otlpGatewayName" .) ($collectorConfig | sha256sum | trunc 10) }}
 ---
-{{ $gatewayConfigMap }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $configMapName }}
+  namespace: {{ include "telemetry.namespace" . }}
+  labels:
+    app.kubernetes.io/name: {{ include "telemetry.otlpGatewayName" . }}
+    app.kubernetes.io/component: telemetry
+    app.kubernetes.io/part-of: wandb
+immutable: true
+{{ $configData }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -143,8 +146,6 @@ spec:
       app.kubernetes.io/name: {{ include "telemetry.otlpGatewayName" . }}
   template:
     metadata:
-      annotations:
-        checksum/collector-config: {{ $gatewayConfigMap | sha256sum | quote }}
       labels:
         app.kubernetes.io/name: {{ include "telemetry.otlpGatewayName" . }}
         app.kubernetes.io/component: telemetry
@@ -193,7 +194,7 @@ spec:
       volumes:
         - name: config
           configMap:
-            name: {{ include "telemetry.otlpGatewayName" . }}-config
+            name: {{ $configMapName }}
             items:
               - key: collector.yaml
                 path: collector.yaml

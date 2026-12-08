@@ -60,6 +60,7 @@ Notes:
 - When enabling telemetry on a release installed with `off`, first run an upgrade with `--reuse-values --set telemetry.crds.victoriaMetrics=true` and, for `full`, `--set telemetry.crds.grafana=true`. After it succeeds, run the upgrade with the `telemetry-full.yaml` or `telemetry-forward.yaml` profile.
 - `helm install telemetry ./deploy/telemetry --set mode=full --set namespace=<ns>` installs just the telemetry resources and expects the VictoriaMetrics/Grafana operators and CRDs to already exist.
 - When rendering YAML manually, use `helm template <release> ./deploy/operator --include-crds ...` so the VictoriaMetrics and Grafana CRDs are present before apply.
+- Use `helm rollback` to restore gateway configuration because Helm removes superseded gateway ConfigMaps during upgrades.
 
 ## Operator Runtime Values
 

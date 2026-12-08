@@ -95,10 +95,11 @@ func TestTelemetryChartForwardModeSkipsGrafanaButAddsForwarding(t *testing.T) {
 
 func TestTelemetryChartGatewayConfigRollout(t *testing.T) {
 	const external = "otlphttp/external"
+	const configMapPrefix = "victoria-otlp-gateway-config-"
 	type gatewayRender struct {
-		checksum string
-		logAgent corev1.PodTemplateSpec
-		config   struct {
+		configMapName string
+		logAgent      corev1.PodTemplateSpec
+		config        struct {
 			Service struct {
 				Pipelines map[string]struct{ Exporters []string }
 			}
@@ -120,12 +121,12 @@ func TestTelemetryChartGatewayConfigRollout(t *testing.T) {
 				t.Fatal(err)
 			}
 			var resource any
-			switch metadata.Kind + "/" + metadata.Name {
-			case "Deployment/victoria-otlp-gateway":
+			switch {
+			case metadata.Kind == "Deployment" && metadata.Name == "victoria-otlp-gateway":
 				resource = &deployment
-			case "ConfigMap/victoria-otlp-gateway-config":
+			case metadata.Kind == "ConfigMap" && strings.HasPrefix(metadata.Name, configMapPrefix):
 				resource = &configMap
-			case "DaemonSet/victoria-log-agent":
+			case metadata.Kind == "DaemonSet" && metadata.Name == "victoria-log-agent":
 				resource = &logAgent
 			default:
 				continue
@@ -139,22 +140,30 @@ func TestTelemetryChartGatewayConfigRollout(t *testing.T) {
 		}
 		pod := deployment.Spec.Template
 		const configKey = "collector.yaml"
+		collectorConfig := configMap.Data[configKey]
 		if !slices.ContainsFunc(pod.Spec.Volumes, func(volume corev1.Volume) bool {
 			return volume.ConfigMap != nil && volume.ConfigMap.Name == configMap.Name &&
 				slices.Contains(volume.ConfigMap.Items, corev1.KeyToPath{Key: configKey, Path: configKey})
-		}) || configMap.Data[configKey] == "" {
+		}) || collectorConfig == "" {
 			t.Fatal("expected the gateway pod to use collector.yaml from the gateway ConfigMap")
 		}
-		result := gatewayRender{checksum: pod.Annotations["checksum/collector-config"], logAgent: logAgent.Spec.Template}
-		if digest, err := hex.DecodeString(result.checksum); err != nil || len(digest) != sha256.Size {
-			t.Fatal("expected a SHA-256 checksum in the gateway pod template")
+		if configMap.Immutable == nil || !*configMap.Immutable {
+			t.Fatal("expected an immutable gateway ConfigMap")
+		}
+		digest := sha256.Sum256([]byte(collectorConfig))
+		if want := configMapPrefix + hex.EncodeToString(digest[:])[:10]; configMap.Name != want {
+			t.Fatalf("gateway ConfigMap name = %q, want %q", configMap.Name, want)
+		}
+		if _, found := pod.Annotations["checksum/collector-config"]; found {
+			t.Fatal("gateway pod still has a collector config checksum annotation")
 		}
 		for _, value := range pod.Annotations {
 			if strings.Contains(value, token) {
 				t.Fatal("gateway pod annotation contains the forwarding credential")
 			}
 		}
-		if err := yaml.Unmarshal([]byte(configMap.Data[configKey]), &result.config); err != nil {
+		result := gatewayRender{configMapName: configMap.Name, logAgent: logAgent.Spec.Template}
+		if err := yaml.Unmarshal([]byte(collectorConfig), &result.config); err != nil {
 			t.Fatal(err)
 		}
 		return result
@@ -163,8 +172,8 @@ func TestTelemetryChartGatewayConfigRollout(t *testing.T) {
 	const originalToken, rotatedToken = "Bearer test-original", "Bearer test-rotated"
 	full := render("full", originalToken)
 	forward := render("forward", originalToken)
-	if full.checksum == forward.checksum {
-		t.Fatal("switching from full to forward did not change the gateway checksum")
+	if full.configMapName == forward.configMapName {
+		t.Fatal("switching from full to forward did not change the mounted gateway ConfigMap")
 	}
 	for _, signal := range []string{"metrics", "logs", "traces"} {
 		if slices.Contains(full.config.Service.Pipelines[signal].Exporters, external) ||
@@ -172,12 +181,12 @@ func TestTelemetryChartGatewayConfigRollout(t *testing.T) {
 			t.Errorf("expected the %s pipeline to add the external exporter in forward mode", signal)
 		}
 	}
-	if forward.checksum != render("forward", originalToken).checksum {
-		t.Error("identical configuration changed the gateway checksum")
+	if forward.configMapName != render("forward", originalToken).configMapName {
+		t.Error("identical configuration changed the mounted gateway ConfigMap")
 	}
 	rotated := render("forward", rotatedToken)
-	if forward.checksum == rotated.checksum {
-		t.Error("rotating the forwarding credential did not change the gateway checksum")
+	if forward.configMapName == rotated.configMapName {
+		t.Error("rotating the forwarding credential did not change the mounted gateway ConfigMap")
 	}
 	if !reflect.DeepEqual(full.logAgent, forward.logAgent) || !reflect.DeepEqual(forward.logAgent, rotated.logAgent) {
 		t.Error("gateway config changes modified the log-agent pod template")
