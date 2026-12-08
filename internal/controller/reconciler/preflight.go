@@ -19,7 +19,17 @@ import (
 )
 
 func preflightSkipped(wandb *apiv2.WeightsAndBiases, name string) bool {
-	return preflight.ParseSkipList(wandb.GetAnnotations()[preflight.SkipPreflightsAnnotation])[name]
+	skip := preflight.ParseSkipList(wandb.GetAnnotations()[preflight.SkipPreflightsAnnotation])
+	if skip[name] {
+		return true
+	}
+	// Preserve retired combined check names as aliases while users move skip annotations to explicit variants.
+	clickHouseAlias := skip[preflight.ExternalClickHouseCheck] &&
+		(name == preflight.ExternalClickHouseNonReplicatedCheck || name == preflight.ExternalClickHouseReplicatedCheck)
+	objectStoreAlias := skip[preflight.ExternalObjectStoreCheck] &&
+		(name == preflight.ExternalObjectStoreS3Check || name == preflight.ExternalObjectStoreGCSCheck ||
+			name == preflight.ExternalObjectStoreAzureCheck)
+	return clickHouseAlias || objectStoreAlias
 }
 
 // preflightRetryInterval is the fallback re-run interval for a non-passing check whose inputs haven't changed,
@@ -69,6 +79,7 @@ func runPreflightOnce(
 		LegacyV1ValuesJSON: wandb.Annotations[apiv1.V1ValuesAnnotation],
 		Namespace:          wandb.Namespace,
 		FieldPath:          fieldPath,
+		Wandb:   &wandb.Spec.Wandb,
 	})
 	logger.Info("Preflight check finished", "outcome", result.Outcome, "message", result.Message)
 	if wandb.Status.Preflights == nil {
