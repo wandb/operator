@@ -35,7 +35,14 @@ func RunServerManifestCheck(ctx context.Context, spec *apiv2.WeightsAndBiasesSpe
 
 	ctx, cancel := context.WithTimeout(ctx, serverManifestTimeout)
 	defer cancel()
-	mfst, err := manifest.GetServerManifest(ctx, repo, version, env.RegistryAuth)
+	// Revalidate so a cached tag can't vouch for a version the registry no longer serves. clusterCapacityCheck
+	// depends on this check, so it reads the cache only after it was refreshed here.
+	auth := manifest.RegistryAuth{}
+	if env.RegistryAuth != nil {
+		auth = *env.RegistryAuth
+	}
+	auth.Revalidate = true
+	mfst, err := manifest.GetServerManifest(ctx, repo, version, &auth)
 	if err != nil {
 		return serverManifestFailure(repo, shown, version, err)
 	}

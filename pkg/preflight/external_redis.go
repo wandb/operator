@@ -62,9 +62,9 @@ func RunExternalRedisCheck(ctx context.Context, conn *apiv2.RedisConnection, env
 	ctx, cancel := context.WithTimeout(ctx, externalRedisTimeout)
 	defer cancel()
 	if err := client.Ping(ctx).Err(); err != nil {
-		// A Redis error reply (NOAUTH, WRONGPASS, ...) means the server was reached and refused us; anything else
-		// (DNS, dial, timeout, TLS) depends on where the check ran.
-		kind := FailureUnreachable
+		// A Redis error reply (NOAUTH, WRONGPASS, ...) means the server was reached and refused us; DNS and dial
+		// failures are unreachable, and TLS or other post-dial failures are handshake failures.
+		kind := connectFailureKind(err)
 		var rErr redis.Error
 		if errors.As(err, &rErr) {
 			kind = FailureRejected

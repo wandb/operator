@@ -71,8 +71,9 @@ func RunExternalMysqlCheck(ctx context.Context, conn *apiv2.MysqlConnection, env
 	ctx, cancel := context.WithTimeout(ctx, externalMysqlTimeout)
 	defer cancel()
 	if err := db.PingContext(ctx); err != nil {
-		// A server error packet (1045 access denied, 1049 unknown database, ...) means MySQL was reached and refused us.
-		kind := FailureUnreachable
+		// A server error packet (1045 access denied, 1049 unknown database, ...) means MySQL was reached and refused
+		// us. A TLS failure (wrong sslCa, untrusted cert) is a handshake failure the in-cluster TCP probe can't cover.
+		kind := connectFailureKind(err)
 		var myErr *mysql.MySQLError
 		if errors.As(err, &myErr) {
 			kind = FailureRejected
