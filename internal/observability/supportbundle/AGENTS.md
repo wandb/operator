@@ -13,11 +13,12 @@ go test ./internal/observability/supportbundle/...
 go test ./internal/observability/supportbundle/ -run TestOperatorHoldsEverythingItGrants -v
 
 # the reconciler side (apply, delete, ownership, Watchtower gating)
+make setup-envtest
 go test ./internal/controller/reconciler/ -run 'SupportBundle|Watchtower'
 ```
 
-- Both test sets use plain `testing` with the controller-runtime fake client, not
-  Ginkgo or envtest.
+- Both test sets use Go's `testing` package. Reconciler tests use envtest for
+  cases that require a Kubernetes API server and a fake client for isolated checks.
 - `TestOperatorHoldsEverythingItGrants` reads `config/rbac/role.yaml` and
   `deploy/operator/templates/*.yaml` through relative paths, so run it from the
   package or with `./...`.
@@ -25,12 +26,9 @@ go test ./internal/controller/reconciler/ -run 'SupportBundle|Watchtower'
 ## What a support bundle is
 
 A `.tgz` of diagnostics for one W&B install, uploaded to the install's own
-bucket. It contains:
-
-- cluster info and Kubernetes objects
-- pod logs from the last 24h, capped at 50 MB
-- a DNS check
-- if the telemetry stack is up, the last 24h of VictoriaMetrics/Logs/Traces
+bucket. By default it includes the operator's custom resources and their
+definitions. Resource selectors configure which Kubernetes objects to collect.
+VictoriaMetrics, VictoriaLogs, and VictoriaTraces exports require read endpoints.
 
 A secret-masking pass runs over everything before upload. The
 collector is **Lumen** (`us-docker.pkg.dev/wandb-production/public/wandb/lumen`),
@@ -49,33 +47,33 @@ an external binary. This repo only configures and launches it.
 | File here | Builds |
 |-----------|--------|
 | `config.go` | Names, labels, the `Enabled`/`Version`/`Image` helpers |
-| `collection.go` + `collection_types.go` | The ConfigMap holding the Lumen collection spec, plus the redactors (the masking rules) |
+| `collection.go` | Builds resource selector and Victoria export arguments from the CR and telemetry endpoints |
+| `collector_flags.go` | Defines the flags and option keys accepted by the pinned Lumen version |
 | `workload.go` | The `Application` wrapping a suspended CronJob, with the pod spec, args, and env |
 | `rbac.go` | ServiceAccount, Roles, ClusterRole, and the two ValidatingAdmissionPolicies |
 
 ## How one run works
 
-1. **Install time.** The operator creates these objects in the install
-   namespace: a ConfigMap (`full.yaml`), a ServiceAccount, Roles and
-   RoleBindings, and an `Application` of kind `CronJob`. Outside the namespace it
+1. **Install time.** The operator creates a ServiceAccount, Roles, RoleBindings,
+   and an `Application` of kind `CronJob` in the install namespace. It also
    creates a ClusterRole and binding, plus two admission policies. The Application
-   controller turns the Application into a real CronJob with `suspend: true`.
+   controller turns the Application into a CronJob with `suspend: true`.
    **Nothing runs yet.**
 2. **Launch.** Watchtower (the in-cluster W&B management UI that replaces Console) creates a Job from that
    template, named `support-bundle-<6 hex>`. A user can also run
    `kubectl create job --from=cronjob/...`.
 3. **Collect.** The pod runs `/app/bin/collector agent --support-bundle ...`
    under the support-bundle ServiceAccount:
-   - It reads the spec from `/etc/support-bundle/full.yaml`.
+   - Command-line flags specify the resource selectors, Victoria read endpoints,
+     and export bounds.
    - It stages files in a 30 Gi `emptyDir`.
-   - For the DNS check it creates a test pod in `default`.
    - For Victoria data it creates a short-lived export pod in the telemetry
      namespace and execs into it.
 4. **Upload.** The bundle ID is the Job name, taken from the
    `batch.kubernetes.io/job-name` pod label. Lumen uploads to `WANDB_DATA_ROOT`,
    which comes from the default object store's connection Secret. It writes the
    result to `/dev/termination-log`, where Watchtower reads it.
-5. **Limits.** Each run has 30 minutes, no retries (`backoffLimit: 0`), and
+5. **Limits.** Each run has 60 minutes, no retries (`backoffLimit: 0`), and
    one run at a time. Finished Jobs are deleted after 24h.
 6. **Managing bundles.** Watchtower also creates short "manager" Jobs
    (`support-bundle-list-*` / `-delete-*`) that run `sleep 300` with only the
@@ -90,18 +88,17 @@ an external binary. This repo only configures and launches it.
   out of the operator process. The schedule `0 0 * * *` is only there because a
   CronJob requires one.
 - **It never blocks or fails the install.** `reconcileSupportBundle` runs early
-  in `reconcile_v2.go`, before migrations and infra. It only logs its errors, and
-  its requeue result is merged in at the end. The point is to collect
-  diagnostics from a broken install, so it must not depend on that install
-  working. The one exception: it waits for the default object store, because
-  there is nowhere to upload without it.
+  in `reconcile_v2.go`, before migrations and infra. It logs errors and returns
+  a retry result. The caller records that result immediately and consolidates
+  the recorded delays at the end of a completed reconcile. Early returns use
+  their own result or error. The early call allows diagnosis and cleanup during
+  a broken install. Enabling the collector still requires the default object
+  store so it has somewhere to upload.
 - **Admission policies are the safety net for powerful grants.** Two identities
   get dangerous permissions:
-  - *The collector's ServiceAccount can create pods* (for the DNS test and the
-    Victoria export pod). `PodAdmissionPolicy` limits pods created by that
-    ServiceAccount: they must run as the `default` SA, with no host network/PID/IPC,
-    no `hostPath`, and no privileged containers. Without this, the
-    ServiceAccount could start a privileged pod.
+  - *The collector's ServiceAccount can create Victoria export pods.*
+    `PodAdmissionPolicy` requires those pods to run as the `default` ServiceAccount
+    without host network/PID/IPC, `hostPath`, or privileged containers.
   - *Watchtower can create Jobs.* `WatchtowerJobPolicy` lets Watchtower create
     exactly two shapes of Job: this collector with its exact image, command,
     args, env, volumes, mounts, and security context, or a manager Job. Without
@@ -114,17 +111,15 @@ an external binary. This repo only configures and launches it.
   package builds.
 - **Least privilege, and no Secrets.** The Roles only cover the namespaces the
   collectors touch. The ClusterRole only allows `get`/`list` on cluster-scoped
-  kinds. Bucket credentials reach the pod only as `secretKeyRef` env vars, never
-  through RBAC or the ConfigMap.
+  kinds. Bucket credentials reach the pod through `secretKeyRef` environment
+  variables.
 - **Hardened pod.** It runs as non-root with seccomp `RuntimeDefault`, a
   read-only root filesystem, all capabilities dropped, and fixed UID/GID 65532
   (skipped on OpenShift, which assigns its own). The writable paths are the
   `staging` and `tmp` `emptyDir` volumes.
-- **Telemetry is optional and decided at render time.** The Victoria collectors
-  are added to the spec only when telemetry is enabled **and**
-  `Status.TelemetryStatus.Ready`. The telemetry namespace gets read and export
-  grants only in that case, so the collector never gets pointed at, or allowed
-  into, a stack that isn't there.
+- **Victoria exports require read endpoints.** `victoriaExports` selects each
+  enabled signal with a read endpoint in `Status.TelemetryStatus.Connection`.
+  Both the collector arguments and the export pod permissions use that selection.
 - **Turning it off vs deleting the install.** Setting
   `spec.supportBundle.enabled: false` waits for any running collection to finish
   before cleanup (`deleteSupportBundle(..., true)`). Deleting the CR stops
@@ -138,10 +133,12 @@ an external binary. This repo only configures and launches it.
   `make manifests`) **and** to
   `deploy/operator/templates/wandb-operator-support-bundle-role.yaml`.
   `TestOperatorHoldsEverythingItGrants` checks both.
-- **Never grant Secrets.** `TestRBACNeverGrantsSecrets` and
-  `TestConfigMapHasNoCredentials` enforce this.
+- **Keep credentials in Secret references.** `TestRBACNeverGrantsSecrets`
+  checks permissions, and `TestCollectionArgsHaveNoCredentials` checks the
+  collector flags. `TestApplicationIsSuspendedCronJobTemplate` checks the bucket
+  environment variables and that the template has no ConfigMap volume.
 - **`workload.go` and `WatchtowerJobPolicy` must agree.** The policy is built
-  from `collectorArgs()` and `collectorEnv()`, but its CEL (the policy
+  from `collectorArgs(wandb)` and `collectorEnv(bucket)`, but its CEL (the policy
   expression language) hardcodes the container name `collector`, the volume names
   and mount paths, and the Job-name regexes. If you change any of those in
   `workload.go`, update the CEL too. Watchtower builds its Jobs independently, so
@@ -151,19 +148,12 @@ an external binary. This repo only configures and launches it.
   Watchtower compares the live policy to the desired one with `DeepEqual`, so
   while a policy change rolls out, Watchtower briefly loses the right to launch
   Jobs. That is intended.
-- **The Lumen collector decodes the spec strictly.** `collection_types.go` holds
-  only the fields the operator writes. An unknown or misspelled field makes the
-  whole collection fail. Check field names against the pinned Lumen version.
-- **Bumping Lumen.** Change `DefaultSupportBundleVersion`, then check the
-  collection schema (`lumen.wandb.ai/v1alpha1`), the collector flags in
-  `collectorArgs`, the env names, and any new pods or namespaces the collector
-  touches (those need RBAC plus operator-held permissions).
-- **Redactors must cover every file the collectors produce.** If a new collector
-  writes to a new path, add the path to `defaultRedactors.FileSelector`.
-- **Adding a collector.** Add a `CollectorName`, include it in
-  `allCollectors` or a preset, render it in `renderCollection`, and grant its RBAC
-  in `Roles`. If it is gated on a preset, use `presetCollects`. Then add
-  redactor paths for it.
+- **Keep collector flags compatible with Lumen.** When changing the flags or
+  option keys in `collector_flags.go`, verify them against
+  `DefaultSupportBundleVersion` and `MinSupportBundleVersion`. The minimum is
+  the oldest supported override and must support every flag the operator can
+  send. When bumping Lumen, also verify the environment variables
+  and any pods or namespaces the collector needs permission to access.
 - **Name budgets.** `Name`/`CronJobName` are capped at 52 chars so that the
   generated Job names stay within Kubernetes limits. Cluster-scoped names
   include the namespace (`<ns>.<name>`), because two installs can share a cluster.
@@ -172,7 +162,5 @@ an external binary. This repo only configures and launches it.
   `SelectorLabels`. The reconciler refuses to touch an existing object that lacks
   them. If you change those labels, existing objects become orphaned. The same
   `app.kubernetes.io/component=support-bundle` label maps Job events back to the CR.
-- **The DNS namespaces are fixed by Lumen.** The collector always uses `default`
-  and `kube-system`. They are not configurable here.
 
 For history, see PRs #415, #419, and #444 (`git log -- internal/observability/supportbundle`).
