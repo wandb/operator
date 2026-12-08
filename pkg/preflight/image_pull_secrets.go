@@ -19,11 +19,6 @@ func RunImagePullSecretsCheck(ctx context.Context, references *[]corev1.LocalObj
 	if references == nil || len(*references) == 0 {
 		return NewResult(ImagePullSecretsCheck, OutcomePass, "no image-pull Secrets are configured")
 	}
-	if env.Namespace == "" {
-		return NewResult(ImagePullSecretsCheck, OutcomeFail,
-			"spec.global.imagePullSecrets is configured but the CR has no namespace")
-	}
-
 	reads := map[types.NamespacedName]secretRead{}
 	var problems, unreadable []string
 	for i, reference := range *references {

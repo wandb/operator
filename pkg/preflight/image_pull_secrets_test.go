@@ -71,14 +71,6 @@ func TestRunImagePullSecretsCheckReportsEveryInvalidSecret(t *testing.T) {
 	}
 }
 
-func TestRunImagePullSecretsCheckRequiresNamespace(t *testing.T) {
-	references := []corev1.LocalObjectReference{{Name: "registry"}}
-	result := RunImagePullSecretsCheck(context.Background(), &references, Env{Reader: secretTestReader(t)})
-	if result.Outcome != OutcomeFail || !strings.Contains(result.Message, "CR has no namespace") {
-		t.Fatalf("result = %s %q, want namespace failure", result.Outcome, result.Message)
-	}
-}
-
 func TestRunImagePullSecretsCheckWithoutReaderSkips(t *testing.T) {
 	references := []corev1.LocalObjectReference{{Name: "registry"}}
 	result := RunImagePullSecretsCheck(context.Background(), &references, Env{Namespace: "wandb"})

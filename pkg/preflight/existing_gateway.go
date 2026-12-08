@@ -127,11 +127,6 @@ func validatedExistingGatewayConfiguration(
 			"spec.networking.gatewayAPI is required when mode is gateway")
 		return nil, &result
 	}
-	if env.Namespace == "" {
-		result := NewResult(ExistingGatewayResourceCheck, OutcomeFail,
-			"existing Gateway mode is configured but the CR has no namespace")
-		return nil, &result
-	}
 	config := spec.Networking.GatewayAPI
 	if config.Gateway.Managed {
 		result := NewResult(ExistingGatewayResourceCheck, OutcomeSkipped, "managed Gateway is selected")

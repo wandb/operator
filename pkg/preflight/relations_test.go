@@ -128,6 +128,46 @@ func TestRegistryRelationEntries(t *testing.T) {
 	}
 }
 
+func TestMetadataValidationDependencies(t *testing.T) {
+	namespaceOnly := []string{
+		ReferencedSecretsCheck,
+		ImagePullSecretsCheck,
+		CACertsConfigMapCheck,
+		WandbExistingServiceAccountCheck,
+		ExistingTLSSecretCheck,
+		CertManagerIssuerCheck,
+		ExistingIngressResourceCheck,
+		ExistingGatewayResourceCheck,
+		ExternalMysqlInClusterCheck,
+	}
+	for _, name := range namespaceOnly {
+		if got, want := Checks[name].DependsOn, []string{NamespaceValidationCheck}; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s.DependsOn = %v, want %v", name, got, want)
+		}
+	}
+
+	identityDependent := []string{
+		ManagedClickHouseExistingServiceAccountCheck,
+		ManagedKafkaExistingServiceAccountCheck,
+		ManagedIngressResourceCheck,
+		ClickHouseIntentCheck,
+		HostnameAndReapplySafetyCheck,
+		LegacySettingsParityCheck,
+		LegacyCRTakeoverCheck,
+		MigrationJobHealthCheck,
+		ConvertedSecretDriftCheck,
+	}
+	for _, name := range identityDependent {
+		if got, want := Checks[name].DependsOn, []string{NamespaceValidationCheck, CRNameValidationCheck}; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s.DependsOn = %v, want %v", name, got, want)
+		}
+	}
+
+	if got := Checks[HelmApplyModeCheck].DependsOn; len(got) != 0 {
+		t.Errorf("%s.DependsOn = %v, want none", HelmApplyModeCheck, got)
+	}
+}
+
 // Both helpers must copy before appending: a base Check whose slice has spare capacity would otherwise have two
 // registry entries built from it share, and overwrite, one backing array.
 func TestRelationHelpersDoNotAlias(t *testing.T) {

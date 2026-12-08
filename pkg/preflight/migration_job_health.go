@@ -37,11 +37,6 @@ func RunMigrationJobHealthCheck(
 	if env.Reader == nil {
 		return NewResult(MigrationJobHealthCheck, OutcomeSkipped, "cluster reads are not available")
 	}
-	if env.CRName == "" || env.Namespace == "" {
-		return NewResult(MigrationJobHealthCheck, OutcomeFail,
-			"metadata.name and metadata.namespace are required to inspect migration health")
-	}
-
 	key := types.NamespacedName{Namespace: env.Namespace, Name: env.CRName}
 	liveResource := &unstructured.Unstructured{}
 	liveResource.SetGroupVersionKind(apiv2.GroupVersion.WithKind("WeightsAndBiases"))

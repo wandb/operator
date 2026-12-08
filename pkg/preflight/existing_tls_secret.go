@@ -23,11 +23,6 @@ func RunExistingTLSSecretCheck(ctx context.Context, spec *apiv2.WeightsAndBiases
 	if spec == nil || spec.Networking.TLS == nil {
 		return NewResult(ExistingTLSSecretCheck, OutcomeSkipped, "existing TLS Secret is not selected")
 	}
-	if env.Namespace == "" {
-		return NewResult(ExistingTLSSecretCheck, OutcomeFail,
-			"spec.networking.tls.secretName is configured but the CR has no namespace")
-	}
-
 	secretName := spec.Networking.TLS.SecretName
 	if strings.TrimSpace(secretName) != secretName {
 		return NewResult(ExistingTLSSecretCheck, OutcomeFail,

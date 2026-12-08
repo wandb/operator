@@ -50,9 +50,9 @@ func RunManagedClickHouseExistingServiceAccountCheck(
 	}
 	if name == "" {
 		instance, ok := clickHouseInstanceFromFieldPath(env.FieldPath)
-		if !ok || env.CRName == "" {
+		if !ok {
 			return NewResult(ManagedClickHouseExistingServiceAccountCheck, OutcomeFail,
-				"cannot determine the default managed ClickHouse ServiceAccount name from CR metadata")
+				"cannot determine the managed ClickHouse instance from the matched CR field")
 		}
 		name = altinity.DefaultSpecName(env.CRName, instance)
 	}
@@ -77,10 +77,6 @@ func RunManagedKafkaExistingServiceAccountCheck(
 		name = managed.Name
 	}
 	if name == "" {
-		if env.CRName == "" {
-			return NewResult(ManagedKafkaExistingServiceAccountCheck, OutcomeFail,
-				"cannot determine the default managed Kafka ServiceAccount name from CR metadata")
-		}
 		name = bufstream.DefaultSpecName(env.CRName, apiv2.DefaultInstanceName)
 	}
 
@@ -98,9 +94,6 @@ func runExistingServiceAccountCheck(
 ) Result {
 	if env.Reader == nil {
 		return NewResult(check, OutcomeSkipped, "cluster reads are not available")
-	}
-	if namespace == "" {
-		return NewResult(check, OutcomeFail, fieldPath+" selects an existing ServiceAccount but its namespace is empty")
 	}
 	if name == "" {
 		return NewResult(check, OutcomeFail, fieldPath+" selects an existing ServiceAccount but its name is empty")

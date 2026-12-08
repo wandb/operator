@@ -29,7 +29,8 @@ func TestConvertedSecretDriftCheckTags(t *testing.T) {
 	if !reflect.DeepEqual(check.ResourceReqs, []ResourceReq{ReqReadOnly}) {
 		t.Errorf("ResourceReqs = %v, want [%s]", check.ResourceReqs, ReqReadOnly)
 	}
-	if check.Variant != nil || len(check.Covers) != 0 || len(check.DependsOn) != 0 {
+	if check.Variant != nil || len(check.Covers) != 0 ||
+		!reflect.DeepEqual(check.DependsOn, []string{NamespaceValidationCheck, CRNameValidationCheck}) {
 		t.Errorf("unexpected relationships: variant=%#v covers=%v dependsOn=%v", check.Variant, check.Covers, check.DependsOn)
 	}
 }

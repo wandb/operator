@@ -24,11 +24,6 @@ func RunCACertsConfigMapCheck(ctx context.Context, configMapName *string, env En
 	if env.Reader == nil {
 		return NewResult(CACertsConfigMapCheck, OutcomeSkipped, "cluster reads are not available")
 	}
-	if env.Namespace == "" {
-		return NewResult(CACertsConfigMapCheck, OutcomeFail,
-			"spec.global.caCertsConfigMap is configured but the CR has no namespace")
-	}
-
 	name := types.NamespacedName{Namespace: env.Namespace, Name: *configMapName}
 	configMap := &corev1.ConfigMap{}
 	if err := env.Reader.Get(ctx, name, configMap); err != nil {

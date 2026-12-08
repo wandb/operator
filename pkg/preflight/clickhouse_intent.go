@@ -101,10 +101,6 @@ func selectedClickHouseIntents(
 	if spec == nil || len(spec.ClickHouse) == 0 {
 		return nil, []string{"spec.clickhouse must contain at least one instance"}
 	}
-	if env.CRName == "" || env.Namespace == "" {
-		return nil, []string{"cannot compare ClickHouse intent because the CR name or namespace is empty"}
-	}
-
 	instances := make([]string, 0, len(spec.ClickHouse))
 	for instance := range spec.ClickHouse {
 		instances = append(instances, instance)

@@ -230,9 +230,6 @@ func validateSecretReferences(ctx context.Context, env Env, references []secretR
 		case ref.name == "":
 			problems = append(problems, fmt.Sprintf("%s does not name a Secret", ref.path))
 			continue
-		case namespace == "":
-			problems = append(problems, fmt.Sprintf("%s references Secret %q but the CR has no namespace", ref.path, ref.name))
-			continue
 		}
 
 		name := types.NamespacedName{Namespace: namespace, Name: ref.name}

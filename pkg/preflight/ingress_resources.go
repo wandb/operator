@@ -35,10 +35,6 @@ func RunManagedIngressResourceCheck(ctx context.Context, spec *apiv2.WeightsAndB
 	if name == "" {
 		name = env.CRName
 	}
-	if name == "" {
-		return NewResult(ManagedIngressResourceCheck, OutcomeFail,
-			"cannot determine the default managed Ingress name because the CR has no metadata.name")
-	}
 
 	key := types.NamespacedName{Namespace: env.Namespace, Name: name}
 	ingress := &networkingv1.Ingress{}
@@ -150,10 +146,6 @@ func validatedIngressConfiguration(
 ) (*apiv2.IngressConfig, *Result) {
 	if spec == nil || spec.Networking.Ingress == nil {
 		result := NewResult(check, OutcomeFail, "spec.networking.ingress is required when mode is ingress")
-		return nil, &result
-	}
-	if env.Namespace == "" {
-		result := NewResult(check, OutcomeFail, "ingress mode is configured but the CR has no namespace")
 		return nil, &result
 	}
 	config := spec.Networking.Ingress

@@ -20,6 +20,8 @@ const (
 	ProxyCheck                                   = "proxyCheck"
 	CustomCACertsCheck                           = "customCACertsCheck"
 	ServerManifestCheck                          = "serverManifestCheck"
+	NamespaceValidationCheck                     = "namespaceValidationCheck"
+	CRNameValidationCheck                        = "crNameValidationCheck"
 	ReferencedSecretsCheck                       = "referencedSecretsCheck"
 	ImagePullSecretsCheck                        = "imagePullSecretsCheck"
 	CACertsConfigMapCheck                        = "caCertsConfigMapCheck"
@@ -66,16 +68,20 @@ var Checks = map[string]Check{
 		TypeStatic, []ResourceReq{ReqReadOnly}, RunProxyCheck),
 	CustomCACertsCheck: typedCheck(CustomCACertsCheck, "spec.global.customCACerts",
 		TypeStatic, []ResourceReq{ReqReadOnly}, RunCustomCACertsCheck),
+	NamespaceValidationCheck: typedCheck(NamespaceValidationCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunNamespaceValidationCheck),
+	CRNameValidationCheck: typedCheck(CRNameValidationCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunCRNameValidationCheck),
 	// Matches "spec" rather than "spec.wandb" so a CR that omits spec.wandb still fails instead of matching nothing.
 	ServerManifestCheck: typedCheck(ServerManifestCheck, "spec",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunServerManifestCheck),
-	ReferencedSecretsCheck: typedCheck(ReferencedSecretsCheck, "spec",
-		TypeCluster, []ResourceReq{ReqReadOnly}, RunReferencedSecretsCheck),
-	ImagePullSecretsCheck: typedCheck(ImagePullSecretsCheck, "spec.global.imagePullSecrets",
-		TypeCluster, []ResourceReq{ReqReadOnly}, RunImagePullSecretsCheck),
-	CACertsConfigMapCheck: typedCheck(CACertsConfigMapCheck, "spec.global.caCertsConfigMap",
-		TypeCluster, []ResourceReq{ReqReadOnly}, RunCACertsConfigMapCheck),
-	WandbExistingServiceAccountCheck: typedVariantCheck(
+	ReferencedSecretsCheck: withNamespaceDependency(typedCheck(ReferencedSecretsCheck, "spec",
+		TypeCluster, []ResourceReq{ReqReadOnly}, RunReferencedSecretsCheck)),
+	ImagePullSecretsCheck: withNamespaceDependency(typedCheck(ImagePullSecretsCheck, "spec.global.imagePullSecrets",
+		TypeCluster, []ResourceReq{ReqReadOnly}, RunImagePullSecretsCheck)),
+	CACertsConfigMapCheck: withNamespaceDependency(typedCheck(CACertsConfigMapCheck, "spec.global.caCertsConfigMap",
+		TypeCluster, []ResourceReq{ReqReadOnly}, RunCACertsConfigMapCheck)),
+	WandbExistingServiceAccountCheck: withNamespaceDependency(typedVariantCheck(
 		WandbExistingServiceAccountCheck,
 		"spec.wandb.serviceAccount",
 		TypeCluster,
@@ -83,8 +89,8 @@ var Checks = map[string]Check{
 		CheckVariant{Group: VariantGroupWandbServiceAccount, Name: VariantServiceAccountExisting},
 		func(spec *apiv2.ServiceAccountSpec) bool { return usesExistingServiceAccount(spec.Create) },
 		RunWandbExistingServiceAccountCheck,
-	),
-	ManagedClickHouseExistingServiceAccountCheck: typedVariantCheck(
+	)),
+	ManagedClickHouseExistingServiceAccountCheck: withCRIdentityDependencies(typedVariantCheck(
 		ManagedClickHouseExistingServiceAccountCheck,
 		"spec.clickhouse.*.managedClickhouse",
 		TypeCluster,
@@ -94,8 +100,8 @@ var Checks = map[string]Check{
 			return usesExistingServiceAccount(spec.ServiceAccount.Create)
 		},
 		RunManagedClickHouseExistingServiceAccountCheck,
-	),
-	ManagedKafkaExistingServiceAccountCheck: typedVariantCheck(
+	)),
+	ManagedKafkaExistingServiceAccountCheck: withCRIdentityDependencies(typedVariantCheck(
 		ManagedKafkaExistingServiceAccountCheck,
 		"spec.kafka.managedKafka",
 		TypeCluster,
@@ -103,8 +109,8 @@ var Checks = map[string]Check{
 		CheckVariant{Group: VariantGroupManagedKafkaServiceAccount, Name: VariantServiceAccountExisting},
 		func(spec *apiv2.ManagedKafkaSpec) bool { return usesExistingServiceAccount(spec.ServiceAccount.Create) },
 		RunManagedKafkaExistingServiceAccountCheck,
-	),
-	ExistingTLSSecretCheck: typedVariantCheck(
+	)),
+	ExistingTLSSecretCheck: withNamespaceDependency(typedVariantCheck(
 		ExistingTLSSecretCheck,
 		"spec",
 		TypeCluster,
@@ -116,8 +122,8 @@ var Checks = map[string]Check{
 				spec.Networking.TLS.SecretName != ""
 		},
 		RunExistingTLSSecretCheck,
-	),
-	CertManagerIssuerCheck: typedVariantCheck(
+	)),
+	CertManagerIssuerCheck: withNamespaceDependency(typedVariantCheck(
 		CertManagerIssuerCheck,
 		"spec",
 		TypeCluster,
@@ -130,8 +136,8 @@ var Checks = map[string]Check{
 				spec.Networking.TLS.CertManager.ClusterIssuer == ""
 		},
 		RunCertManagerIssuerCheck,
-	),
-	ManagedIngressResourceCheck: typedVariantCheck(
+	)),
+	ManagedIngressResourceCheck: withCRIdentityDependencies(typedVariantCheck(
 		ManagedIngressResourceCheck,
 		"spec",
 		TypeCluster,
@@ -143,8 +149,8 @@ var Checks = map[string]Check{
 					*spec.Networking.Ingress.Managed)
 		},
 		RunManagedIngressResourceCheck,
-	),
-	ExistingIngressResourceCheck: typedVariantCheck(
+	)),
+	ExistingIngressResourceCheck: withNamespaceDependency(typedVariantCheck(
 		ExistingIngressResourceCheck,
 		"spec",
 		TypeCluster,
@@ -157,8 +163,8 @@ var Checks = map[string]Check{
 				!*spec.Networking.Ingress.Managed
 		},
 		RunExistingIngressResourceCheck,
-	),
-	ExistingGatewayResourceCheck: typedVariantCheck(
+	)),
+	ExistingGatewayResourceCheck: withNamespaceDependency(typedVariantCheck(
 		ExistingGatewayResourceCheck,
 		"spec",
 		TypeCluster,
@@ -170,7 +176,7 @@ var Checks = map[string]Check{
 				!spec.Networking.GatewayAPI.Gateway.Managed
 		},
 		RunExistingGatewayResourceCheck,
-	),
+	)),
 	HelmApplyModeCheck: typedCheck(
 		HelmApplyModeCheck,
 		"spec",
@@ -178,52 +184,67 @@ var Checks = map[string]Check{
 		[]ResourceReq{ReqReadOnly},
 		RunHelmApplyModeCheck,
 	),
-	ClickHouseIntentCheck: typedCheck(
+	ClickHouseIntentCheck: withCRIdentityDependencies(typedCheck(
 		ClickHouseIntentCheck,
 		"spec",
 		TypeCluster,
 		[]ResourceReq{ReqReadOnly},
 		RunClickHouseIntentCheck,
-	),
-	HostnameAndReapplySafetyCheck: typedCheck(
+	)),
+	HostnameAndReapplySafetyCheck: withCRIdentityDependencies(typedCheck(
 		HostnameAndReapplySafetyCheck,
 		"spec",
 		TypeCluster,
 		[]ResourceReq{ReqReadOnly},
 		RunHostnameAndReapplySafetyCheck,
-	),
-	LegacySettingsParityCheck: typedCheck(
+	)),
+	LegacySettingsParityCheck: withCRIdentityDependencies(typedCheck(
 		LegacySettingsParityCheck,
 		"spec",
 		TypeCluster,
 		[]ResourceReq{ReqReadOnly},
 		RunLegacySettingsParityCheck,
-	),
-	LegacyCRTakeoverCheck: typedCheck(
+	)),
+	LegacyCRTakeoverCheck: withCRIdentityDependencies(typedCheck(
 		LegacyCRTakeoverCheck,
 		"spec",
 		TypeCluster,
 		[]ResourceReq{ReqReadOnly},
 		RunLegacyCRTakeoverCheck,
-	),
-	MigrationJobHealthCheck: typedCheck(
+	)),
+	MigrationJobHealthCheck: withCRIdentityDependencies(typedCheck(
 		MigrationJobHealthCheck,
 		"spec",
 		TypeCluster,
 		[]ResourceReq{ReqReadOnly},
 		RunMigrationJobHealthCheck,
-	),
-	ConvertedSecretDriftCheck: typedCheck(
+	)),
+	ConvertedSecretDriftCheck: withCRIdentityDependencies(typedCheck(
 		ConvertedSecretDriftCheck,
 		"spec",
 		TypeCluster,
 		[]ResourceReq{ReqReadOnly},
 		RunConvertedSecretDriftCheck,
-	),
+	)),
 
 	// In Cluster Checks
-	ClusterCapacityCheck:        withDependsOn(typedCheck(ClusterCapacityCheck, "spec", TypeCluster, []ResourceReq{ReqReadOnly}, RunClusterCapacityCheck), ServerManifestCheck),
-	ExternalMysqlInClusterCheck: withCovers(typedCheck(ExternalMysqlInClusterCheck, "spec.mysql.*.externalMysql", TypeCluster, []ResourceReq{ReqResourceCreate}, RunExternalMysqlInClusterCheck), ExternalMysqlCheck),
+	ClusterCapacityCheck: withDependsOn(
+		typedCheck(ClusterCapacityCheck, "spec", TypeCluster, []ResourceReq{ReqReadOnly}, RunClusterCapacityCheck),
+		ServerManifestCheck,
+	),
+	ExternalMysqlInClusterCheck: withNamespaceDependency(withCovers(
+		typedCheck(ExternalMysqlInClusterCheck, "spec.mysql.*.externalMysql",
+			TypeCluster, []ResourceReq{ReqResourceCreate}, RunExternalMysqlInClusterCheck),
+		ExternalMysqlCheck,
+	)),
+}
+
+func withNamespaceDependency(c Check) Check {
+	return withDependsOn(c, NamespaceValidationCheck)
+}
+
+func withCRIdentityDependencies(c Check) Check {
+	return withDependsOn(c, NamespaceValidationCheck, CRNameValidationCheck)
 }
 
 // withDependsOn makes c report SKIPPED unless every named check passes first on the same run.

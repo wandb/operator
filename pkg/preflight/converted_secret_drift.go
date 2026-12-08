@@ -34,11 +34,6 @@ func RunConvertedSecretDriftCheck(
 	if env.Reader == nil {
 		return NewResult(ConvertedSecretDriftCheck, OutcomeSkipped, "cluster reads are not available")
 	}
-	if env.CRName == "" || env.Namespace == "" {
-		return NewResult(ConvertedSecretDriftCheck, OutcomeFail,
-			"metadata.name and metadata.namespace are required to inspect converted Secrets")
-	}
-
 	expectedKeys := expectedConvertedSecretKeys(spec, env.CRName, env.Namespace)
 	var problems []string
 	found := 0

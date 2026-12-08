@@ -104,12 +104,6 @@ func legacyValuesForParity(ctx context.Context, env Env) (map[string]any, string
 			"no local v1 conversion values are present and cluster reads are not available")
 		return nil, "", &result
 	}
-	if env.CRName == "" || env.Namespace == "" {
-		result := NewResult(LegacySettingsParityCheck, OutcomeUnknown,
-			"metadata.name and metadata.namespace are required to look for a live v1 CR")
-		return nil, "", &result
-	}
-
 	legacy := &unstructured.Unstructured{}
 	legacy.SetGroupVersionKind(apiv1.GroupVersion.WithKind("WeightsAndBiases"))
 	key := types.NamespacedName{Namespace: env.Namespace, Name: env.CRName}

@@ -28,11 +28,6 @@ func RunHostnameAndReapplySafetyCheck(
 	if env.Reader == nil {
 		return NewResult(HostnameAndReapplySafetyCheck, OutcomeSkipped, "cluster reads are not available")
 	}
-	if env.CRName == "" || env.Namespace == "" {
-		return NewResult(HostnameAndReapplySafetyCheck, OutcomeFail,
-			"metadata.name and metadata.namespace are required to compare the candidate CR with the live CR")
-	}
-
 	live := &unstructured.Unstructured{}
 	live.SetGroupVersionKind(apiv2.GroupVersion.WithKind("WeightsAndBiases"))
 	key := types.NamespacedName{Namespace: env.Namespace, Name: env.CRName}

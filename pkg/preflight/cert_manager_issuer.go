@@ -28,11 +28,6 @@ func RunCertManagerIssuerCheck(ctx context.Context, spec *apiv2.WeightsAndBiases
 	if spec == nil || spec.Networking.TLS == nil || spec.Networking.TLS.CertManager == nil {
 		return NewResult(CertManagerIssuerCheck, OutcomeSkipped, "cert-manager Issuer is not selected")
 	}
-	if env.Namespace == "" {
-		return NewResult(CertManagerIssuerCheck, OutcomeFail,
-			"spec.networking.tls.certManager.issuer is configured but the CR has no namespace")
-	}
-
 	issuerName := spec.Networking.TLS.CertManager.Issuer
 	if strings.TrimSpace(issuerName) != issuerName {
 		return NewResult(CertManagerIssuerCheck, OutcomeFail,

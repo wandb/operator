@@ -87,14 +87,6 @@ func TestRunCACertsConfigMapCheckMissingOrEmptyConfigMapFails(t *testing.T) {
 	}
 }
 
-func TestRunCACertsConfigMapCheckRequiresNamespace(t *testing.T) {
-	name := "corp-ca-certs"
-	result := RunCACertsConfigMapCheck(context.Background(), &name, Env{Reader: secretTestReader(t)})
-	if result.Outcome != OutcomeFail || !strings.Contains(result.Message, "CR has no namespace") {
-		t.Fatalf("result = %s %q, want namespace failure", result.Outcome, result.Message)
-	}
-}
-
 func TestRunCACertsConfigMapCheckRejectsWhitespaceInName(t *testing.T) {
 	name := " corp-ca-certs "
 	result := RunCACertsConfigMapCheck(context.Background(), &name, Env{Reader: secretTestReader(t), Namespace: "wandb"})

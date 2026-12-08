@@ -26,21 +26,12 @@ func RunLegacyCRTakeoverCheck(
 
 	var legacyCRs []string
 	if env.ConvertedFromV1 {
-		if env.CRName == "" || env.Namespace == "" {
-			return NewResult(LegacyCRTakeoverCheck, OutcomeUnknown,
-				"metadata.name and metadata.namespace are required to identify the legacy v1 CR")
-		}
 		legacyCRs = append(legacyCRs, client.ObjectKey{Namespace: env.Namespace, Name: env.CRName}.String())
 	} else {
 		if env.Reader == nil {
 			return NewResult(LegacyCRTakeoverCheck, OutcomeUnknown,
 				"cluster reads are not available; cannot determine whether a legacy v1 CR will be taken over")
 		}
-		if env.Namespace == "" {
-			return NewResult(LegacyCRTakeoverCheck, OutcomeUnknown,
-				"metadata.namespace is required to look for live v1 CRs")
-		}
-
 		resources := &unstructured.UnstructuredList{}
 		resources.SetGroupVersionKind(apiv1.GroupVersion.WithKind("WeightsAndBiasesList"))
 		if err := env.Reader.List(ctx, resources, client.InNamespace(env.Namespace)); err != nil {
