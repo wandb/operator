@@ -91,6 +91,7 @@ func createSupportBundleWandb(t *testing.T, c ctrlClient.Client, name string) *a
 	require.NoError(t, c.Create(ctx, wandb))
 
 	wandb.Status.TelemetryStatus.Ready = true
+	wandb.Status.TelemetryStatus.Connection = telemetry.SummarizeTelemetryInfraStatus(ctx, c, supportBundleTelemetry).Connection
 	wandb.Status.ObjectStoreStatus = map[string]apiv2.ObjectStoreInfraStatus{
 		apiv2.DefaultInstanceName: {Connection: apiv2.ObjectStoreConnection{
 			URL: apiv2.ValueOrSecret{ValueFrom: &apiv2.SecretValueSource{SecretKeyRef: &corev1.SecretKeySelector{
@@ -107,16 +108,11 @@ var supportBundleTelemetry = telemetry.TelemetryRuntimeConfig{Enabled: true, Mod
 
 type supportBundleObjects struct {
 	application        *apiv2.Application
-	configMap          *corev1.ConfigMap
 	serviceAccount     *corev1.ServiceAccount
 	role               *rbacv1.Role
 	roleBinding        *rbacv1.RoleBinding
 	telemetryRole      *rbacv1.Role
 	telemetryBinding   *rbacv1.RoleBinding
-	dnsTestRole        *rbacv1.Role
-	dnsTestBinding     *rbacv1.RoleBinding
-	dnsSystemRole      *rbacv1.Role
-	dnsSystemBinding   *rbacv1.RoleBinding
 	clusterRole        *rbacv1.ClusterRole
 	clusterRoleBinding *rbacv1.ClusterRoleBinding
 	podPolicy          *admissionregistrationv1.ValidatingAdmissionPolicy
@@ -127,8 +123,8 @@ type supportBundleObjects struct {
 
 func (o supportBundleObjects) all() []ctrlClient.Object {
 	return []ctrlClient.Object{
-		o.application, o.configMap, o.serviceAccount, o.role, o.roleBinding,
-		o.telemetryRole, o.telemetryBinding, o.dnsTestRole, o.dnsTestBinding, o.dnsSystemRole, o.dnsSystemBinding,
+		o.application, o.serviceAccount, o.role, o.roleBinding,
+		o.telemetryRole, o.telemetryBinding,
 		o.clusterRole, o.clusterRoleBinding, o.podPolicy, o.podPolicyBinding, o.jobPolicy, o.jobPolicyBinding,
 	}
 }
@@ -138,20 +134,13 @@ func supportBundleObjectKeys(wandb *apiv2.WeightsAndBiases) supportBundleObjects
 	clusterName := supportbundle.ClusterScopedName(wandb)
 	ns := metav1.ObjectMeta{Name: name, Namespace: wandb.Namespace}
 	telemetryNS := metav1.ObjectMeta{Name: clusterName, Namespace: supportBundleTelemetryNS}
-	dnsTestNS := metav1.ObjectMeta{Name: clusterName, Namespace: "default"}
-	dnsSystemNS := metav1.ObjectMeta{Name: clusterName, Namespace: "kube-system"}
 	return supportBundleObjects{
 		application:        &apiv2.Application{ObjectMeta: ns},
-		configMap:          &corev1.ConfigMap{ObjectMeta: ns},
 		serviceAccount:     &corev1.ServiceAccount{ObjectMeta: ns},
 		role:               &rbacv1.Role{ObjectMeta: ns},
 		roleBinding:        &rbacv1.RoleBinding{ObjectMeta: ns},
 		telemetryRole:      &rbacv1.Role{ObjectMeta: telemetryNS},
 		telemetryBinding:   &rbacv1.RoleBinding{ObjectMeta: telemetryNS},
-		dnsTestRole:        &rbacv1.Role{ObjectMeta: dnsTestNS},
-		dnsTestBinding:     &rbacv1.RoleBinding{ObjectMeta: dnsTestNS},
-		dnsSystemRole:      &rbacv1.Role{ObjectMeta: dnsSystemNS},
-		dnsSystemBinding:   &rbacv1.RoleBinding{ObjectMeta: dnsSystemNS},
 		clusterRole:        &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: clusterName}},
 		clusterRoleBinding: &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: clusterName}},
 		podPolicy:          &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: clusterName}},
@@ -214,11 +203,8 @@ func TestSupportBundleLifecycle(t *testing.T) {
 		require.Equal(t, "CronJob", objects.application.Spec.Kind)
 		require.True(t, metav1.IsControlledBy(objects.application, wandb))
 		require.True(t, *objects.application.Spec.CronJobs[0].Spec.Suspend)
-		require.Contains(t, objects.configMap.Data, "full.yaml")
-		require.Contains(t, objects.configMap.Data["full.yaml"], "victoriaStack")
+		require.Contains(t, cronJobArgs(objects.application), "--victoria-namespace="+supportBundleTelemetryNS)
 		require.Len(t, objects.telemetryRole.OwnerReferences, 0)
-		require.Len(t, objects.dnsSystemRole.OwnerReferences, 0)
-		require.Contains(t, objects.configMap.Data["full.yaml"], "dns:")
 		require.Len(t, objects.clusterRole.OwnerReferences, 0)
 
 		jobs := &batchv1.JobList{}
@@ -280,16 +266,39 @@ func TestSupportBundleLifecycle(t *testing.T) {
 	})
 
 	t.Run("updates the template when the version changes", func(t *testing.T) {
-		wandb.Spec.SupportBundle.Version = "0.4.9"
+		wandb.Spec.SupportBundle.Version = "0.4.13"
 		require.NoError(t, c.Update(ctx, wandb))
 		reconcileSupportBundle(ctx, c, wandb, supportBundleTelemetry)
 		require.NoError(t, c.Get(ctx, ctrlClient.ObjectKeyFromObject(objects.application), objects.application))
 		cron := objects.application.Spec.CronJobs[0]
-		require.Equal(t, "us-docker.pkg.dev/wandb-production/public/wandb/lumen:0.4.9", cron.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Image)
-		require.Equal(t, "0.4.9", cron.Labels["app.kubernetes.io/version"])
+		require.Equal(t, "us-docker.pkg.dev/wandb-production/public/wandb/lumen:0.4.13", cron.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Image)
+		require.Equal(t, "0.4.13", cron.Labels["app.kubernetes.io/version"])
 		require.True(t, *cron.Spec.Suspend)
 
 		require.False(t, wandb.Status.SupportBundle.Ready, "the CronJob still runs the default version")
+		simulateApplicationController(t, c, wandb)
+		reconcileSupportBundle(ctx, c, wandb, supportBundleTelemetry)
+		require.True(t, wandb.Status.SupportBundle.Ready)
+	})
+
+	t.Run("saves not ready before the Watchtower job policy changes", func(t *testing.T) {
+		wandb.Spec.SupportBundle.SelectedResources.Selectors = []apiv2.SupportBundleResourceSelector{{Kind: "Application"}}
+		require.NoError(t, c.Update(ctx, wandb))
+		policyUpdated := false
+		watching := interceptor.NewClient(c, interceptor.Funcs{
+			Update: func(ctx context.Context, cl ctrlClient.WithWatch, obj ctrlClient.Object, opts ...ctrlClient.UpdateOption) error {
+				if _, ok := obj.(*admissionregistrationv1.ValidatingAdmissionPolicy); ok && obj.GetName() == supportbundle.WatchtowerJobPolicyName(wandb) {
+					stored := &apiv2.WeightsAndBiases{}
+					require.NoError(t, cl.Get(ctx, ctrlClient.ObjectKeyFromObject(wandb), stored))
+					require.False(t, stored.Status.SupportBundle.Ready)
+					policyUpdated = true
+				}
+				return cl.Update(ctx, obj, opts...)
+			},
+		})
+		reconcileSupportBundle(ctx, watching, wandb, supportBundleTelemetry)
+		require.True(t, policyUpdated)
+
 		simulateApplicationController(t, c, wandb)
 		reconcileSupportBundle(ctx, c, wandb, supportBundleTelemetry)
 		require.True(t, wandb.Status.SupportBundle.Ready)
@@ -330,11 +339,48 @@ func TestSupportBundleLifecycle(t *testing.T) {
 	})
 
 	t.Run("removes the telemetry namespace Role when telemetry is turned off", func(t *testing.T) {
+		running := launchSupportBundleJob(t, c, wandb, "sb-telemetry-off")
+		connection := wandb.Status.TelemetryStatus.Connection
+		wandb.Status.TelemetryStatus.Connection = apiv2.TelemetryConnectionStatus{}
+		result := reconcileSupportBundle(ctx, c, wandb, telemetry.DefaultTelemetryRuntimeConfig())
+		require.NoError(t, c.Get(ctx, ctrlClient.ObjectKeyFromObject(objects.telemetryRole), &rbacv1.Role{}),
+			"a running export keeps its Role until the collection ends")
+		require.Equal(t, supportBundleActiveJobRequeue, result.RequeueAfter)
+
+		failJob(t, c, running)
 		reconcileSupportBundle(ctx, c, wandb, telemetry.DefaultTelemetryRuntimeConfig())
 		err := c.Get(ctx, ctrlClient.ObjectKeyFromObject(objects.telemetryRole), &rbacv1.Role{})
 		require.True(t, apierrors.IsNotFound(err))
-		require.NoError(t, c.Get(ctx, ctrlClient.ObjectKeyFromObject(objects.configMap), objects.configMap))
-		require.NotContains(t, objects.configMap.Data["full.yaml"], "victoriaStack")
+
+		// New access must not wait: a Job started right after this run would otherwise lack it.
+		next := launchSupportBundleJob(t, c, wandb, "sb-telemetry-on")
+		wandb.Status.TelemetryStatus.Connection = connection
+		reconcileSupportBundle(ctx, c, wandb, supportBundleTelemetry)
+		require.NoError(t, c.Get(ctx, ctrlClient.ObjectKeyFromObject(objects.telemetryRole), &rbacv1.Role{}),
+			"grants apply even while a collection runs")
+		failJob(t, c, next)
+		wandb.Status.TelemetryStatus.Connection = apiv2.TelemetryConnectionStatus{}
+		reconcileSupportBundle(ctx, c, wandb, telemetry.DefaultTelemetryRuntimeConfig())
+		require.NoError(t, c.Get(ctx, ctrlClient.ObjectKeyFromObject(objects.application), objects.application))
+		require.NotContains(t, cronJobArgs(objects.application), "--victoria-namespace="+supportBundleTelemetryNS)
+		wandb.Status.TelemetryStatus.Connection = connection
+		reconcileSupportBundle(ctx, c, wandb, supportBundleTelemetry)
+		requireAllPresent(t, c, objects)
+	})
+
+	t.Run("reports a blocked collection until telemetry gives it something to collect", func(t *testing.T) {
+		connection := wandb.Status.TelemetryStatus.Connection
+		wandb.Spec.SupportBundle.SelectedResources.Enabled = ptr.To(false)
+		wandb.Status.TelemetryStatus.Connection = apiv2.TelemetryConnectionStatus{}
+		reconcileSupportBundle(ctx, c, wandb, telemetry.DefaultTelemetryRuntimeConfig())
+		require.NotEmpty(t, wandb.Status.SupportBundle.BlockedReason)
+		require.NoError(t, c.Get(ctx, ctrlClient.ObjectKeyFromObject(objects.application), objects.application))
+		require.Contains(t, cronJobArgs(objects.application), "--selected-resource-name=nothing-to-collect", "the template stays rendered")
+
+		wandb.Status.TelemetryStatus.Connection = connection
+		reconcileSupportBundle(ctx, c, wandb, supportBundleTelemetry)
+		require.Empty(t, wandb.Status.SupportBundle.BlockedReason)
+		wandb.Spec.SupportBundle.SelectedResources.Enabled = nil
 		reconcileSupportBundle(ctx, c, wandb, supportBundleTelemetry)
 		requireAllPresent(t, c, objects)
 	})
@@ -378,6 +424,56 @@ func TestSupportBundleLifecycle(t *testing.T) {
 	})
 }
 
+func TestSupportBundleCronJobCurrentSelectsByName(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, apiv2.AddToScheme(scheme))
+
+	app := &apiv2.Application{ObjectMeta: metav1.ObjectMeta{
+		Name:      "support-bundle",
+		Namespace: supportBundleTestNamespace,
+		UID:       "support-bundle-application",
+	}}
+	desired := batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "collector"},
+		Spec:       batchv1.CronJobSpec{Schedule: "0 0 * * *"},
+	}
+	live := desired.DeepCopy()
+	live.Namespace = app.Namespace
+	require.NoError(t, controllerutil.SetControllerReference(app, live, scheme))
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(app, live).Build()
+	unrelated := batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "unrelated"}}
+
+	for _, tc := range []struct {
+		name        string
+		desired     []batchv1.CronJob
+		wantCurrent bool
+		wantMissing bool
+	}{
+		{name: "matching template is second", desired: []batchv1.CronJob{unrelated, desired}, wantCurrent: true},
+		{name: "matching template is absent", desired: []batchv1.CronJob{unrelated}, wantMissing: true},
+		{name: "template list is empty", wantMissing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current, err := supportBundleCronJobCurrent(context.Background(), c, app, tc.desired, desired.Name)
+			if tc.wantMissing {
+				require.ErrorContains(t, err, `desired CronJob template "collector" not found`)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.wantCurrent, current)
+		})
+	}
+
+	t.Run("live CronJob has a different owner", func(t *testing.T) {
+		otherApp := app.DeepCopy()
+		otherApp.UID = "other-application"
+		current, err := supportBundleCronJobCurrent(context.Background(), c, otherApp, []batchv1.CronJob{desired}, desired.Name)
+		require.NoError(t, err)
+		require.False(t, current)
+	})
+}
+
 // simulateApplicationController stands in for the Application controller, which these tests do not run.
 func simulateApplicationController(t *testing.T, c ctrlClient.Client, wandb *apiv2.WeightsAndBiases) {
 	t.Helper()
@@ -411,27 +507,6 @@ func runningJobDeleting(t *testing.T, c ctrlClient.Client, job *batchv1.Job) boo
 func TestSupportBundleRefusesUnownedObjects(t *testing.T) {
 	ctx := context.Background()
 	c := supportBundleEnvtest(t)
-
-	t.Run("namespaced ConfigMap", func(t *testing.T) {
-		wandb := createSupportBundleWandb(t, c, "collide")
-		foreign := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: supportbundle.Name(wandb), Namespace: wandb.Namespace},
-			Data:       map[string]string{"owner": "someone-else"},
-		}
-		require.NoError(t, c.Create(ctx, foreign))
-
-		result := reconcileSupportBundle(ctx, c, wandb, telemetry.DefaultTelemetryRuntimeConfig())
-		require.Equal(t, defaultRequeueDuration, result.RequeueAfter)
-		require.NoError(t, c.Get(ctx, ctrlClient.ObjectKeyFromObject(foreign), foreign))
-		require.Equal(t, map[string]string{"owner": "someone-else"}, foreign.Data)
-		require.Empty(t, foreign.OwnerReferences)
-		err := c.Get(ctx, ctrlClient.ObjectKey{Name: supportbundle.Name(wandb), Namespace: wandb.Namespace}, &apiv2.Application{})
-		require.True(t, apierrors.IsNotFound(err))
-
-		_, err = deleteSupportBundle(ctx, c, wandb, false)
-		require.NoError(t, err)
-		require.NoError(t, c.Get(ctx, ctrlClient.ObjectKeyFromObject(foreign), foreign), "deletion must not remove an unowned ConfigMap")
-	})
 
 	t.Run("cluster-scoped ClusterRole", func(t *testing.T) {
 		wandb := createSupportBundleWandb(t, c, "collide-cluster")
@@ -508,8 +583,9 @@ func TestSupportBundlePodAdmissionPolicy(t *testing.T) {
 	wandb := createSupportBundleWandb(t, c, "policy")
 	reconcileSupportBundle(ctx, c, wandb, supportBundleTelemetry)
 
+	// Victoria export pods are the helpers the collector may create, in the telemetry namespace.
 	for _, name := range []string{"default", "privileged"} {
-		require.NoError(t, c.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}))
+		require.NoError(t, c.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: supportBundleTelemetryNS}}))
 	}
 	collectorCfg := rest.CopyConfig(cfg)
 	collectorCfg.Impersonate = rest.ImpersonationConfig{
@@ -520,7 +596,7 @@ func TestSupportBundlePodAdmissionPolicy(t *testing.T) {
 
 	helperPod := func(name, serviceAccount string) *corev1.Pod {
 		return &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: supportBundleTelemetryNS},
 			Spec: corev1.PodSpec{
 				ServiceAccountName:           serviceAccount,
 				AutomountServiceAccountToken: ptr.To(false),
@@ -568,13 +644,13 @@ func TestSupportBundleWatchtowerJobPolicy(t *testing.T) {
 		manager := collection.DeepCopy()
 		manager.Name = "support-bundle-" + op + "-abcdef"
 		pod := &manager.Spec.Template.Spec
-		pod.Volumes = slices.DeleteFunc(pod.Volumes, func(v corev1.Volume) bool { return v.Name == "collection" || v.Name == "staging" })
+		pod.Volumes = slices.DeleteFunc(pod.Volumes, func(v corev1.Volume) bool { return v.Name == "staging" })
 		container := &pod.Containers[0]
 		container.Command, container.Args = []string{"sleep", "300"}, nil
 		container.Env = slices.DeleteFunc(container.Env, func(e corev1.EnvVar) bool {
 			return slices.Contains([]string{"LUMEN_SUPPORT_BUNDLE_RESULT_PATH", "SUPPORT_BUNDLE_ID", "SELF_POD_NAME", "SELF_POD_NAMESPACE"}, e.Name)
 		})
-		container.VolumeMounts = slices.DeleteFunc(container.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == "collection" || m.Name == "staging" })
+		container.VolumeMounts = slices.DeleteFunc(container.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == "staging" })
 		jobs = append(jobs, manager)
 	}
 	invalid := collection.DeepCopy()
@@ -605,6 +681,10 @@ func TestSupportBundleWatchtowerJobPolicy(t *testing.T) {
 				},
 				"projected Secret": func(p *corev1.PodSpec) {
 					p.Volumes = append(p.Volumes, corev1.Volume{Name: "credentials", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "unrelated"}}}}}}})
+				},
+				"spec ConfigMap": func(p *corev1.PodSpec) {
+					p.Volumes = append(p.Volumes, corev1.Volume{Name: "collection", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: supportbundle.Name(wandb)}}}})
+					p.Containers[0].VolumeMounts = append(p.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "collection", MountPath: "/etc/support-bundle", ReadOnly: true})
 				},
 				"init container": func(p *corev1.PodSpec) { p.InitContainers = []corev1.Container{{Name: "init", Image: "busybox"}} },
 				"lifecycle command": func(p *corev1.PodSpec) {
@@ -664,7 +744,7 @@ func TestSupportBundleSkipsClustersWithoutAdmissionPolicies(t *testing.T) {
 	result := reconcileSupportBundle(context.Background(), c, wandb, telemetry.DefaultTelemetryRuntimeConfig())
 	require.Equal(t, defaultRequeueDuration, result.RequeueAfter)
 	require.False(t, wandb.Status.SupportBundle.Ready)
-	err := c.Get(context.Background(), ctrlClient.ObjectKey{Name: supportbundle.Name(wandb), Namespace: "ns"}, &corev1.ConfigMap{})
+	err := c.Get(context.Background(), ctrlClient.ObjectKey{Name: supportbundle.Name(wandb), Namespace: "ns"}, &apiv2.Application{})
 	require.True(t, apierrors.IsNotFound(err), "nothing is installed when the policy cannot be")
 }
 
@@ -682,4 +762,33 @@ func TestSupportBundleCleanupRunsWhenReconcileFailsEarly(t *testing.T) {
 	require.Error(t, err, "the manifest cannot be loaded")
 	err = c.Get(ctx, ctrlClient.ObjectKeyFromObject(leftover), &rbacv1.ClusterRole{})
 	require.True(t, apierrors.IsNotFound(err), "disabled cleanup must not wait for the manifest")
+}
+
+func cronJobArgs(app *apiv2.Application) []string {
+	return app.Spec.CronJobs[0].Spec.JobTemplate.Spec.Template.Spec.Containers[0].Args
+}
+
+func TestSupportBundleRemovesDNSRolesOnUpgrade(t *testing.T) {
+	ctx := context.Background()
+	c := supportBundleEnvtest(t)
+	wandb := createSupportBundleWandb(t, c, "dns-upgrade")
+
+	var stale []ctrlClient.Object
+	for _, namespace := range []string{"default", "kube-system"} {
+		meta := metav1.ObjectMeta{Name: supportbundle.ClusterScopedName(wandb), Namespace: namespace, Labels: supportbundle.SelectorLabels(wandb)}
+		role := &rbacv1.Role{ObjectMeta: meta, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list"}}}}
+		binding := &rbacv1.RoleBinding{
+			ObjectMeta: *meta.DeepCopy(),
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name},
+		}
+		require.NoError(t, c.Create(ctx, role))
+		require.NoError(t, c.Create(ctx, binding))
+		stale = append(stale, role, binding)
+	}
+
+	reconcileSupportBundle(ctx, c, wandb, supportBundleTelemetry)
+	for _, obj := range stale {
+		err := c.Get(ctx, ctrlClient.ObjectKeyFromObject(obj), obj)
+		require.True(t, apierrors.IsNotFound(err), "%T %s/%s from the DNS check should be removed", obj, obj.GetNamespace(), obj.GetName())
+	}
 }
