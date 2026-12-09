@@ -114,6 +114,25 @@ Open `/console/grafana/`, check the telemetry overview, and
 query a known metric, log line, and trace through the three Grafana data
 sources. See the [Grafana 13 upgrade guide](https://grafana.com/docs/grafana/latest/upgrade-guide/upgrade-v13/upgrade-v13.0/).
 
+### Using Drilldown
+
+In full mode, the W&B operator image includes the Grafana apps and the
+VictoriaLogs data source plugin. Mirror the matching W&B operator image for
+an air-gapped install. A custom `telemetry.grafana.pluginImage` must contain
+the same bundle. If you override the Grafana server version, check the app
+requirements. Metrics Drilldown 3.0.0 requires Grafana 13.1 or newer and
+Traces Drilldown 3.2.1 requires Grafana 13.2 or newer.
+
+- In **Drilldown → Metrics**, select **VictoriaMetrics**, choose a metric such
+  as `up`, and filter by job.
+- In **Drilldown → Traces**, select **VictoriaTraces**, filter by service, and
+  open a trace. Grafana reads the VictoriaTraces backend through its Tempo API.
+- In **Explore**, select **VictoriaLogs**, switch the query editor to **Code**,
+  and click **Drilldown**. The drawer starts with all logs in the selected time
+  range, even when the editor already has a query. Choose a field value or
+  message pattern to narrow the results. The separate Grafana Logs Drilldown
+  app requires Loki.
+
 ## Operator Runtime Values
 
 Set OTEL secret defaults under `telemetry.otel`:

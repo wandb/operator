@@ -204,7 +204,9 @@ Each version is pinned in one place, and several of them must move **together**.
 | `grafana-operator` chart | 5.26.0 | `deploy/operator/Chart.yaml` | the Grafana image and the embedded Grafana CRDs |
 | Grafana | `13.2.8` | `grafana.version` in `deploy/telemetry/values.yaml` | the grafana-operator chart and offline data-source plugins |
 | OTel collector (gateway + log agent) | `otel/opentelemetry-collector-contrib:0.102.1` | `telemetry.otelImage` in `_helpers.tpl` | nothing. Check that the gateway config (datadog receiver, spanmetrics exemplars, statsd histogram mapping) still parses before bumping it. |
-| VictoriaLogs Grafana plugin | `0.35.0` + sha256 | `GRAFANA_PLUGIN_VERSION` / `GRAFANA_PLUGIN_SHA256` in `Makefile` | Grafana |
+| VictoriaLogs Grafana plugin | `0.35.0` + sha256 | `GRAFANA_VICTORIALOGS_DATASOURCE_VERSION` / `GRAFANA_VICTORIALOGS_DATASOURCE_SHA256` in `Makefile` | Grafana |
+| Metrics Drilldown | `3.0.0` + sha256 | `GRAFANA_METRICS_DRILLDOWN_VERSION` / `GRAFANA_METRICS_DRILLDOWN_SHA256` in `Makefile` | Grafana and its Prometheus data source |
+| Traces Drilldown | `3.2.1` + sha256 | `GRAFANA_TRACES_DRILLDOWN_VERSION` / `GRAFANA_TRACES_DRILLDOWN_SHA256` in `Makefile` | Grafana and the VictoriaTraces Tempo API |
 | `telemetry` subchart | 0.1.0 | `deploy/telemetry/Chart.yaml` | the operator chart pulls it in via `file://../telemetry` |
 
 **Bumping a subchart:**
