@@ -16,6 +16,7 @@ import (
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -118,8 +119,39 @@ type Env struct {
 	Reader client.Reader
 	// Client creates probe pods
 	Client client.Client
-	// Namespace -- same namespace as CR, where the pod runs
-	Namespace string
+	// CR metadata identifies the resource being checked. CRUID prevents a same-name
+	// resource owned by another CR incarnation from being accepted. ConvertedFromV1
+	// permits only the legacy Helm adoption path, without exposing stashed v1 values.
+	CRName          string
+	CRUID           types.UID
+	ConvertedFromV1 bool
+	// LegacyV1ValuesJSON is the raw v1 Helm values annotation. Checks must not
+	// include its values in results because it may contain credentials.
+	LegacyV1ValuesJSON string
+	Namespace          string
+	// LegacyCRTakeoverAcknowledged is supplied by installer-side callers after
+	// the user explicitly accepts immediate conversion and takeover of a v1 CR.
+	// The operator reconciler leaves it false because it does not own install
+	// confirmation.
+	LegacyCRTakeoverAcknowledged bool
+	// HelmApplyMode is supplied by installer-side callers such as wsm. The
+	// operator reconciler leaves it nil because it does not own Helm upgrades.
+	HelmApplyMode *HelmApplyModeContext
+	// FieldPath is the concrete CR field matched for this run. It includes an
+	// instance key where the registry CRField contains a wildcard.
+	FieldPath string
+}
+
+// HelmApplyModeContext describes the installed Helm release and the settings
+// the caller will use for its next upgrade.
+type HelmApplyModeContext struct {
+	ReleaseName          string
+	ReleaseNamespace     string
+	ReleaseFound         bool
+	ReleaseApplyMethod   string
+	UpgradeApplyMode     string
+	ForceConflicts       bool
+	ReleaseLookupFailure string
 }
 
 // ValueResolver turns a ValueOrSecret into its value; callers supply Secret access so checks stay client-agnostic.

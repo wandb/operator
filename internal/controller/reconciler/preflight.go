@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	apiv1 "github.com/wandb/operator/api/v1"
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/internal/controller/infra/external"
@@ -69,8 +70,15 @@ func runPreflightOnce(
 		return external.ResolveValue(ctx, c, wandb.Namespace, v)
 	}
 	result := check.Run(ctx, spec, preflight.Env{
-		Resolve: resolve,
-		Mapper:  c.RESTMapper(),
+		Resolve:            resolve,
+		Mapper:             c.RESTMapper(),
+		Reader:             c,
+		CRName:             wandb.Name,
+		CRUID:              wandb.UID,
+		ConvertedFromV1:    convertedFromV1(wandb),
+		LegacyV1ValuesJSON: wandb.Annotations[apiv1.V1ValuesAnnotation],
+		Namespace:          wandb.Namespace,
+		FieldPath:          fieldPath,
 		Wandb:   &wandb.Spec.Wandb,
 	})
 	logger.Info("Preflight check finished", "outcome", result.Outcome, "message", result.Message)
