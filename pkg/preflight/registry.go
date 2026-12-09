@@ -51,23 +51,25 @@ const (
 	LegacyCRTakeoverCheck                        = "legacyCRTakeoverCheck"
 	MigrationJobHealthCheck                      = "migrationJobHealthCheck"
 	ConvertedSecretDriftCheck                    = "convertedSecretDriftCheck"
-	MysqlBackendSelectionCheck         = "mysqlBackendSelectionCheck"
-	RedisBackendSelectionCheck         = "redisBackendSelectionCheck"
-	ObjectStoreBackendSelectionCheck   = "objectStoreBackendSelectionCheck"
-	ClickHouseBackendSelectionCheck    = "clickHouseBackendSelectionCheck"
-	NetworkingSelectionCheck           = "networkingSelectionCheck"
-	NetworkingTLSSelectionCheck        = "networkingTLSSelectionCheck"
-	EmailSelectionCheck                = "emailSelectionCheck"
-	HostnameConfigurationCheck         = "hostnameConfigurationCheck"
-	OptionalComponentConsistencyCheck = "optionalComponentConsistencyCheck"
-	FeatureAvailabilityNoticeCheck     = "featureAvailabilityNoticeCheck"
+	MysqlBackendSelectionCheck                   = "mysqlBackendSelectionCheck"
+	RedisBackendSelectionCheck                   = "redisBackendSelectionCheck"
+	ObjectStoreBackendSelectionCheck             = "objectStoreBackendSelectionCheck"
+	ClickHouseBackendSelectionCheck              = "clickHouseBackendSelectionCheck"
+	NetworkingSelectionCheck                     = "networkingSelectionCheck"
+	NetworkingTLSSelectionCheck                  = "networkingTLSSelectionCheck"
+	EmailSelectionCheck                          = "emailSelectionCheck"
+	HostnameConfigurationCheck                   = "hostnameConfigurationCheck"
+	OptionalComponentConsistencyCheck            = "optionalComponentConsistencyCheck"
+	FeatureAvailabilityNoticeCheck               = "featureAvailabilityNoticeCheck"
+	ClusterCapacityCheck                         = "clusterCapacityCheck"
+	ExternalMysqlInClusterCheck                  = "externalMysqlInClusterCheck"
+	KubernetesCompatibilityCheck                 = "kubernetesCompatibilityCheck"
+	CertManagerAPIsCheck                         = "certManagerAPIsCheck"
+	GatewayAPIsCheck                             = "gatewayAPIsCheck"
+	ReleaseCompatibilityCheck                    = "releaseCompatibilityCheck"
+	ObjectStoreClientPathCheck                   = "objectStoreClientPathCheck"
 )
 
-	ClusterCapacityCheck         = "clusterCapacityCheck"
-	ExternalMysqlInClusterCheck  = "externalMysqlInClusterCheck"
-	KubernetesCompatibilityCheck = "kubernetesCompatibilityCheck"
-	CertManagerAPIsCheck         = "certManagerAPIsCheck"
-	GatewayAPIsCheck             = "gatewayAPIsCheck"
 const (
 	WandbServiceAccountSelectionCheck             = "wandbServiceAccountSelectionCheck"
 	ManagedClickHouseServiceAccountSelectionCheck = "managedClickHouseServiceAccountSelectionCheck"
@@ -327,6 +329,16 @@ var Checks = map[string]Check{
 			TypeCluster, []ResourceReq{ReqResourceCreate}, RunExternalMysqlInClusterCheck),
 		ExternalMysqlCheck,
 	)),
+	ReleaseCompatibilityCheck: typedCheck(ReleaseCompatibilityCheck, "spec",
+		TypeConnection, []ResourceReq{ReqReadOnly}, RunReleaseCompatibilityCheck),
+	ObjectStoreClientPathCheck: typedCheck(ObjectStoreClientPathCheck, "spec",
+		TypeStatic, []ResourceReq{ReqReadOnly}, RunObjectStoreClientPathCheck),
+	KubernetesCompatibilityCheck: typedCheck(KubernetesCompatibilityCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunKubernetesCompatibilityCheck),
+	CertManagerAPIsCheck: typedCheck(CertManagerAPIsCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunCertManagerAPIsCheck),
+	GatewayAPIsCheck: typedCheck(GatewayAPIsCheck, "spec.networking", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunGatewayAPIsCheck),
 }
 
 func withNamespaceDependency(c Check) Check {
@@ -335,20 +347,6 @@ func withNamespaceDependency(c Check) Check {
 
 func withCRIdentityDependencies(c Check) Check {
 	return withDependsOn(c, NamespaceValidationCheck, CRNameValidationCheck)
-	ReleaseCompatibilityCheck: typedCheck(ReleaseCompatibilityCheck, "spec",
-		TypeConnection, []ResourceReq{ReqReadOnly}, RunReleaseCompatibilityCheck),
-	ObjectStoreClientPathCheck: typedCheck(ObjectStoreClientPathCheck, "spec",
-		TypeStatic, []ResourceReq{ReqReadOnly}, RunObjectStoreClientPathCheck),
-
-	// In Cluster Checks
-	KubernetesCompatibilityCheck: typedCheck(KubernetesCompatibilityCheck, "spec", TypeCluster,
-		[]ResourceReq{ReqReadOnly}, RunKubernetesCompatibilityCheck),
-	CertManagerAPIsCheck: typedCheck(CertManagerAPIsCheck, "spec", TypeCluster,
-		[]ResourceReq{ReqReadOnly}, RunCertManagerAPIsCheck),
-	GatewayAPIsCheck: typedCheck(GatewayAPIsCheck, "spec.networking", TypeCluster,
-		[]ResourceReq{ReqReadOnly}, RunGatewayAPIsCheck),
-	ClusterCapacityCheck:        withDependsOn(typedCheck(ClusterCapacityCheck, "spec", TypeCluster, []ResourceReq{ReqReadOnly}, RunClusterCapacityCheck), ServerManifestCheck),
-	ExternalMysqlInClusterCheck: withCovers(typedCheck(ExternalMysqlInClusterCheck, "spec.mysql.*.externalMysql", TypeCluster, []ResourceReq{ReqResourceCreate}, RunExternalMysqlInClusterCheck), ExternalMysqlCheck),
 }
 
 // withDependsOn makes c report SKIPPED unless every named check passes first on the same run.
