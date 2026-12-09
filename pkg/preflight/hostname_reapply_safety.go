@@ -10,6 +10,7 @@ import (
 
 	apiv2 "github.com/wandb/operator/api/v2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -32,7 +33,8 @@ func RunHostnameAndReapplySafetyCheck(
 	live.SetGroupVersionKind(apiv2.GroupVersion.WithKind("WeightsAndBiases"))
 	key := types.NamespacedName{Namespace: env.Namespace, Name: env.CRName}
 	if err := env.Reader.Get(ctx, key, live); err != nil {
-		if apierrors.IsNotFound(err) {
+		// NoMatch: the v2 API isn't installed yet (fresh install), so no live CR can exist.
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 			return NewResult(HostnameAndReapplySafetyCheck, OutcomePass,
 				fmt.Sprintf("candidate hostname and networking are valid; no live CR exists at %s", key.String()))
 		}

@@ -79,7 +79,7 @@ func runPreflightOnce(
 		LegacyV1ValuesJSON: wandb.Annotations[apiv1.V1ValuesAnnotation],
 		Namespace:          wandb.Namespace,
 		FieldPath:          fieldPath,
-		Wandb:   &wandb.Spec.Wandb,
+		Wandb:              &wandb.Spec.Wandb,
 	})
 	logger.Info("Preflight check finished", "outcome", result.Outcome, "message", result.Message)
 	if wandb.Status.Preflights == nil {

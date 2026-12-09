@@ -11,9 +11,11 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -122,6 +124,13 @@ func TestRunMigrationJobHealthCheckUnavailableInputs(t *testing.T) {
 			name: "forbidden live CR read", spec: migrationHealthSpec("0.86.0"),
 			env:  migrationHealthEnv(migrationHealthErrorReader{getErr: errors.New("forbidden")}),
 			want: OutcomeUnknown, contains: "forbidden",
+		},
+		{
+			name: "v2 API not served", spec: migrationHealthSpec("0.86.0"),
+			env: migrationHealthEnv(migrationHealthErrorReader{getErr: &meta.NoKindMatchError{
+				GroupKind: schema.GroupKind{Group: apiv2.GroupVersion.Group, Kind: "WeightsAndBiases"},
+			}}),
+			want: OutcomePass, contains: "no live CR exists",
 		},
 		{
 			name: "forbidden Job list", spec: migrationHealthSpec("0.86.0"),

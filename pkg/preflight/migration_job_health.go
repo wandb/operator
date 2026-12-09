@@ -10,6 +10,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -41,7 +42,8 @@ func RunMigrationJobHealthCheck(
 	liveResource := &unstructured.Unstructured{}
 	liveResource.SetGroupVersionKind(apiv2.GroupVersion.WithKind("WeightsAndBiases"))
 	if err := env.Reader.Get(ctx, key, liveResource); err != nil {
-		if apierrors.IsNotFound(err) {
+		// NoMatch: the v2 API isn't installed yet (fresh install), so no live CR can exist.
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 			return NewResult(MigrationJobHealthCheck, OutcomePass,
 				fmt.Sprintf("no live CR exists at %s, so there is no existing migration to inspect", key.String()))
 		}

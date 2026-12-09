@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	apiv2 "github.com/wandb/operator/api/v2"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -148,6 +150,15 @@ func TestRunHostnameAndReapplySafetyCheckReadErrorIsUnknown(t *testing.T) {
 		hostnameSafetyEnv(hostnameSafetyErrorReader{err: errors.New("forbidden")}))
 	if result.Outcome != OutcomeUnknown || !strings.Contains(result.Message, "forbidden") {
 		t.Fatalf("result = %s %q, want unknown read error", result.Outcome, result.Message)
+	}
+}
+
+func TestRunHostnameAndReapplySafetyCheckPassesWhenV2APIIsNotServed(t *testing.T) {
+	noMatch := &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: apiv2.GroupVersion.Group, Kind: "WeightsAndBiases"}}
+	result := RunHostnameAndReapplySafetyCheck(context.Background(), hostnameSafetySpec("https://wandb.example.com"),
+		hostnameSafetyEnv(hostnameSafetyErrorReader{err: noMatch}))
+	if result.Outcome != OutcomePass || !strings.Contains(result.Message, "no live CR exists") {
+		t.Fatalf("result = %s %q, want pass for a cluster without the v2 API", result.Outcome, result.Message)
 	}
 }
 
