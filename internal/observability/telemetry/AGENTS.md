@@ -201,7 +201,7 @@ Each version is pinned in one place, and several of them must move **together**.
 | VLSingle | `v1.51.0` | `telemetry-victoria-core.yaml` | |
 | VTSingle | `v0.12.1` | `telemetry-victoria-core.yaml` | |
 | config-reloader | `config-reloader-v0.73.1` | `telemetry.configReloaderImage` in `deploy/telemetry/templates/_helpers.tpl` | **must** match the VM operator version |
-| `grafana-operator` chart | 5.21.4 | `deploy/operator/Chart.yaml` | the Grafana image and the embedded Grafana CRDs |
+| `grafana-operator` chart | 5.26.0 | `deploy/operator/Chart.yaml` | the Grafana image and the embedded Grafana CRDs |
 | Grafana | `12.3.0` | `telemetry.grafana` in `_helpers.tpl` (`spec.version`) | the grafana-operator chart |
 | OTel collector (gateway + log agent) | `otel/opentelemetry-collector-contrib:0.102.1` | `telemetry.otelImage` in `_helpers.tpl` | nothing. Check that the gateway config (datadog receiver, spanmetrics exemplars, statsd histogram mapping) still parses before bumping it. |
 | VictoriaLogs Grafana plugin | `0.34.0` + sha256 | `GRAFANA_PLUGIN_VERSION` / `GRAFANA_PLUGIN_SHA256` in `Makefile` | Grafana |
