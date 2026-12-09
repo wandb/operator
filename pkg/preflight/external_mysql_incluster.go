@@ -28,7 +28,8 @@ func RunExternalMysqlInClusterCheck(ctx context.Context, conn *apiv2.MysqlConnec
 	}
 
 	// Values go through env vars, never into the shell string, so a crafted host can't inject commands.
-	pod := newProbePod(env.Namespace, ExternalMysqlInClusterCheck, []string{"sh", "-c", `nc -z -w 5 "$HOST" "$PORT"`}, []corev1.EnvVar{{Name: "HOST", Value: v["host"]}, {Name: "PORT", Value: v["port"]}})
+	pod := newProbePod(env.Namespace, ExternalMysqlInClusterCheck, []string{"sh", "-c", `nc -z -w 5 "$HOST" "$PORT"`},
+		[]corev1.EnvVar{probeEnvVar("HOST", conn.Host, v["host"]), probeEnvVar("PORT", conn.Port, v["port"])})
 	phase, msg, err := runProbePod(ctx, env.Client, pod)
 	target := fmt.Sprintf("%s:%s", v["host"], v["port"])
 	switch {
@@ -39,4 +40,13 @@ func RunExternalMysqlInClusterCheck(ctx context.Context, conn *apiv2.MysqlConnec
 	default:
 		return res(OutcomeFail, fmt.Sprintf("%s not reachable from a pod in namespace %q: %s", target, env.Namespace, strings.TrimSpace(msg)))
 	}
+}
+
+// probeEnvVar keeps a Secret-backed value out of the pod spec, which anyone with pod get can read: the pod runs in
+// the CR's namespace, so it references the same Secret key instead. A literal value is copied as-is.
+func probeEnvVar(name string, v apiv2.ValueOrSecret, resolved string) corev1.EnvVar {
+	if ref := v.SecretKeyRef(); v.Value == "" && ref != nil {
+		return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: ref.DeepCopy()}}
+	}
+	return corev1.EnvVar{Name: name, Value: resolved}
 }

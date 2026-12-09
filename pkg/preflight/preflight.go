@@ -57,9 +57,23 @@ const (
 type FailureKind string
 
 const (
-	FailureUnreachable FailureKind = "unreachable" // DNS, dial, timeout, untrusted cert: depends on the vantage point
+	FailureUnreachable FailureKind = "unreachable" // DNS or dial failed: depends on the vantage point; a TCP probe can vouch for it
 	FailureRejected    FailureKind = "rejected"    // reached the service and it refused: wrong wherever it runs
+	// FailureHandshake: the port answered but TLS or protocol setup failed (untrusted cert, wrong CA, a
+	// TLS-intercepting proxy). It may depend on the vantage point, but a TCP-only probe can't vouch for it.
+	FailureHandshake FailureKind = "handshake"
 )
+
+// connectFailureKind classifies a connection error that isn't the service's own error reply. Only a failure to
+// reach the port (DNS, dial) is FailureUnreachable; anything after the dial succeeded is FailureHandshake.
+func connectFailureKind(err error) FailureKind {
+	var dnsErr *net.DNSError
+	var opErr *net.OpError
+	if errors.As(err, &dnsErr) || (errors.As(err, &opErr) && opErr.Op == "dial") {
+		return FailureUnreachable
+	}
+	return FailureHandshake
+}
 
 type Result struct {
 	Check     string

@@ -368,6 +368,11 @@ type RegistryAuth struct {
 	Credential orasauth.CredentialFunc
 	// PlainHTTP allows pulling over HTTP for insecure/in-cluster registries.
 	PlainHTTP bool
+	// Revalidate resolves the version tag against the registry even when it is
+	// cached, refreshing the cache if the tag moved and failing if it was deleted.
+	// Preflight sets it: a cached tag must not vouch for a version the registry
+	// no longer serves, or hide a manifest re-pushed under the same tag.
+	Revalidate bool
 }
 
 // IsFileRepository reports whether repository is a local file:// manifest, which
@@ -689,37 +694,62 @@ func DownloadServerManifest(ctx context.Context, repository string, version stri
 		return manifest, err
 	}
 
-	var descriptor ocispec.Descriptor
-	descriptor, err = localRepo.Resolve(ctx, version)
-	if err != nil {
-		logger.Info("image not found in local", "repository", repository, "version", version, "error", err)
-		remoteRepo, err := remote.NewRepository(repository)
-		if err != nil {
-			logger.Error("failed to create repository", "repository", repository, "version", version, "error", err)
-			return manifest, err
-		}
-		if auth != nil {
-			remoteRepo.PlainHTTP = auth.PlainHTTP
-			if auth.Credential != nil {
-				remoteRepo.Client = &orasauth.Client{
-					Client:     retry.DefaultClient,
-					Header:     http.Header{"User-Agent": []string{"wandb-operator"}},
-					Cache:      orasauth.NewCache(),
-					Credential: auth.Credential,
-				}
-			}
-		}
-		descriptor, err = oras.Copy(ctx, remoteRepo, version, localRepo, version, oras.DefaultCopyOptions)
-		if err != nil {
-			logger.Error("failed to fetch image from remote", "repository", repository, "version", version, "error", err)
-			return manifest, err
-		}
-		logger.Info("successfully fetched image from remote", "repository", repository, "version", version, "desc", descriptor)
-	} else {
+	descriptor, localErr := localRepo.Resolve(ctx, version)
+	if localErr == nil && (auth == nil || !auth.Revalidate) {
 		logger.Debug("successfully fetched image from local", "repository", repository, "version", version)
+		return processManifest(ctx, localRepo, descriptor, logger)
 	}
 
+	remoteRepo, err := newRemoteManifestRepository(repository, auth)
+	if err != nil {
+		logger.Error("failed to create repository", "repository", repository, "version", version, "error", err)
+		return manifest, err
+	}
+	if localErr == nil {
+		// Revalidate: the tag may have been deleted or re-pushed since it was cached. A missing tag fails here
+		// with the registry's not-found error, so a stale cache can't report a version as published.
+		remoteDesc, err := remoteRepo.Resolve(ctx, version)
+		if err != nil {
+			logger.Error("failed to resolve image in remote", "repository", repository, "version", version, "error", err)
+			return manifest, err
+		}
+		if remoteDesc.Digest == descriptor.Digest {
+			logger.Debug("cached image matches remote", "repository", repository, "version", version)
+			return processManifest(ctx, localRepo, descriptor, logger)
+		}
+		logger.Info("cached image is stale", "repository", repository, "version", version,
+			"cached", descriptor.Digest, "remote", remoteDesc.Digest)
+	} else {
+		logger.Info("image not found in local", "repository", repository, "version", version, "error", localErr)
+	}
+
+	descriptor, err = oras.Copy(ctx, remoteRepo, version, localRepo, version, oras.DefaultCopyOptions)
+	if err != nil {
+		logger.Error("failed to fetch image from remote", "repository", repository, "version", version, "error", err)
+		return manifest, err
+	}
+	logger.Info("successfully fetched image from remote", "repository", repository, "version", version, "desc", descriptor)
+
 	return processManifest(ctx, localRepo, descriptor, logger)
+}
+
+func newRemoteManifestRepository(repository string, auth *RegistryAuth) (*remote.Repository, error) {
+	remoteRepo, err := remote.NewRepository(repository)
+	if err != nil {
+		return nil, err
+	}
+	if auth != nil {
+		remoteRepo.PlainHTTP = auth.PlainHTTP
+		if auth.Credential != nil {
+			remoteRepo.Client = &orasauth.Client{
+				Client:     retry.DefaultClient,
+				Header:     http.Header{"User-Agent": []string{"wandb-operator"}},
+				Cache:      orasauth.NewCache(),
+				Credential: auth.Credential,
+			}
+		}
+	}
+	return remoteRepo, nil
 }
 
 // repositoryCacheKey derives a filesystem-safe, collision-resistant directory
