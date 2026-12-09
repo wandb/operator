@@ -9,6 +9,8 @@ forwarding:
       insecure: false
 retentionPeriod: 1d
 grafana:
+  # Grafana Server image tag used for both public and private registries
+  version: "13.2.8"
   # Operator image that carries the bundled Grafana plugins
   pluginImage: ""
 otlpGateway:
