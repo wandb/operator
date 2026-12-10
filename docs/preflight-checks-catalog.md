@@ -67,6 +67,7 @@ connection to a registry or service endpoint.
 | `defaultStorageClassCheck` | `spec` when managed infrastructure is configured | cluster | A cluster default StorageClass exists, so PVCs for managed services can select a class. Multiple defaults produce a warning, and `WaitForFirstConsumer` is reported as deferred binding rather than a failure. | ✅ |
 | `managedInfraNamespaceCheck` | `spec` when managed infrastructure uses a custom namespace | cluster | Every custom managed-infrastructure namespace exists. If `--isolation-namespaces` restricts the operator cache, every custom namespace is included in that watch scope. | ✅ |
 | `clusterCapacityCheck` | `spec` | cluster | Some nodes are ready, schedulable, and tolerated by `spec.tolerations`. Together they have enough allocatable CPU and memory for the manifest's requests at `spec.size`, and every pod fits on at least one node. Pods already running are ignored, so a pass is necessary but not sufficient. | 🚧 `feat/Read-only-K8s-access-preflight` |
+| `migrationCapacityCheck` | `spec` when legacy v1 application Deployments remain | cluster | Ready cluster capacity covers the manifest-derived v2 profile plus the active or desired legacy v1 application footprint during migration overlap. Failures call out a discovered Cluster Autoscaler `--max-nodes-total` limit when applicable. | ✅ |
 
 ## Networking
 

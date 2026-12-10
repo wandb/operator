@@ -12,75 +12,122 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// RunClusterCapacityCheck compares the manifest's requests for spec.size against the  allocatable of the nodes
+type capacityTotals struct {
+	cpuMilli   int64
+	memoryByte int64
+	pods       int32
+	misfits    []string
+}
+
+type clusterCapacitySnapshot struct {
+	totalNodes   int
+	readyNodes   []corev1.Node
+	usableNodes  []corev1.Node
+	readyCPU     int64
+	readyMemory  int64
+	usableCPU    int64
+	usableMemory int64
+}
+
+// RunClusterCapacityCheck compares the manifest's requests for spec.size against the allocatable of the nodes
 // the CR can schedule on. It ignores pods already running, so a pass is necessary, not sufficient.
 func RunClusterCapacityCheck(ctx context.Context, spec *apiv2.WeightsAndBiasesSpec, env Env) Result {
-	res := func(o Outcome, msg string) Result {
-		return Result{Check: ClusterCapacityCheck, Outcome: o, Message: msg}
-	}
 	if env.Reader == nil {
-		return res(OutcomeSkipped, "cluster reads are not available")
+		return NewResult(ClusterCapacityCheck, OutcomeSkipped, "cluster reads are not available")
 	}
 
+	demand, err := loadV2CapacityDemand(ctx, spec, env)
+	if err != nil {
+		// serverManifestCheck reports why; this check just can't be evaluated.
+		return NewResult(ClusterCapacityCheck, OutcomeSkipped,
+			"server manifest not loaded; see serverManifestCheck")
+	}
+
+	snapshot, err := readClusterCapacitySnapshot(ctx, spec, env)
+	if err != nil {
+		// Namespace-scoped users get forbidden on Nodes: that's unverified, not missing capacity.
+		return NewResult(ClusterCapacityCheck, OutcomeUnknown, fmt.Sprintf("list nodes: %v", err))
+	}
+	if len(snapshot.usableNodes) == 0 {
+		return NewResult(ClusterCapacityCheck, OutcomeFail,
+			fmt.Sprintf("none of %d nodes is ready, schedulable and tolerated by spec.tolerations",
+				snapshot.totalNodes))
+	}
+
+	need := summarizeCapacityDemand(demand, snapshot.usableNodes)
+
+	size := spec.Size
+	if size == "" {
+		size = "default"
+	}
+	summary := fmt.Sprintf("size %q needs %.1f CPU / %.1fGi across %d pods; %d nodes allocate %.1f CPU / %.1fGi",
+		size, float64(need.cpuMilli)/1000, gib(need.memoryByte), need.pods, len(snapshot.usableNodes),
+		float64(snapshot.usableCPU)/1000, gib(snapshot.usableMemory))
+	switch {
+	case len(need.misfits) > 0:
+		return NewResult(ClusterCapacityCheck, OutcomeFail,
+			summary+"; no single node fits: "+strings.Join(need.misfits, ", "))
+	case need.cpuMilli > snapshot.usableCPU || need.memoryByte > snapshot.usableMemory:
+		return NewResult(ClusterCapacityCheck, OutcomeFail,
+			summary+"; add nodes or choose a smaller spec.size")
+	default:
+		return NewResult(ClusterCapacityCheck, OutcomePass, summary)
+	}
+}
+
+func loadV2CapacityDemand(ctx context.Context, spec *apiv2.WeightsAndBiasesSpec, env Env) ([]sizing.PodDemand, error) {
 	mctx, cancel := context.WithTimeout(ctx, serverManifestTimeout)
 	defer cancel()
 	mfst, err := manifest.GetServerManifest(mctx, effectiveManifestRepository(spec),
 		strings.TrimSpace(spec.Wandb.Version), env.RegistryAuth)
 	if err != nil {
-		// serverManifestCheck reports why; this check just can't be evaluated.
-		return res(OutcomeSkipped, "server manifest not loaded; see serverManifestCheck")
+		return nil, err
 	}
-	demand := sizing.EstimateDemand(&apiv2.WeightsAndBiases{Spec: *spec}, mfst)
+	return sizing.EstimateDemand(&apiv2.WeightsAndBiases{Spec: *spec}, mfst), nil
+}
 
+func readClusterCapacitySnapshot(
+	ctx context.Context,
+	spec *apiv2.WeightsAndBiasesSpec,
+	env Env,
+) (clusterCapacitySnapshot, error) {
 	nodes := &corev1.NodeList{}
 	if err := env.Reader.List(ctx, nodes); err != nil {
-		// Namespace-scoped users get forbidden on Nodes: that's unverified, not missing capacity.
-		return res(OutcomeUnknown, fmt.Sprintf("list nodes: %v", err))
+		return clusterCapacitySnapshot{}, err
 	}
 
 	var tolerations []corev1.Toleration
 	if spec.Tolerations != nil {
 		tolerations = *spec.Tolerations
 	}
-	var usable []corev1.Node
-	var haveCPU, haveMem int64
-	for _, n := range nodes.Items {
-		if schedulableFor(n, tolerations) {
-			usable = append(usable, n)
-			haveCPU += n.Status.Allocatable.Cpu().MilliValue()
-			haveMem += n.Status.Allocatable.Memory().Value()
+	snapshot := clusterCapacitySnapshot{totalNodes: len(nodes.Items)}
+	for _, node := range nodes.Items {
+		if readyAndSchedulable(node) {
+			snapshot.readyNodes = append(snapshot.readyNodes, node)
+			snapshot.readyCPU += node.Status.Allocatable.Cpu().MilliValue()
+			snapshot.readyMemory += node.Status.Allocatable.Memory().Value()
+		}
+		if schedulableFor(node, tolerations) {
+			snapshot.usableNodes = append(snapshot.usableNodes, node)
+			snapshot.usableCPU += node.Status.Allocatable.Cpu().MilliValue()
+			snapshot.usableMemory += node.Status.Allocatable.Memory().Value()
 		}
 	}
-	if len(usable) == 0 {
-		return res(OutcomeFail, fmt.Sprintf("none of %d nodes is ready, schedulable and tolerated by spec.tolerations", len(nodes.Items)))
-	}
+	return snapshot, nil
+}
 
-	var needCPU, needMem int64
-	var pods int32
-	var misfits []string
-	for _, d := range demand {
-		needCPU += d.CPU.MilliValue() * int64(d.Replicas)
-		needMem += d.Memory.Value() * int64(d.Replicas)
-		pods += d.Replicas
-		if !fitsSomeNode(d, usable) {
-			misfits = append(misfits, fmt.Sprintf("%s (%s CPU, %s)",
-				d.Component, d.CPU.String(), d.Memory.String()))
+func summarizeCapacityDemand(demand []sizing.PodDemand, nodes []corev1.Node) capacityTotals {
+	var total capacityTotals
+	for _, item := range demand {
+		total.cpuMilli += item.CPU.MilliValue() * int64(item.Replicas)
+		total.memoryByte += item.Memory.Value() * int64(item.Replicas)
+		total.pods += item.Replicas
+		if item.Replicas > 0 && !fitsSomeNode(item, nodes) {
+			total.misfits = append(total.misfits, fmt.Sprintf("%s (%s CPU, %s)",
+				item.Component, item.CPU.String(), item.Memory.String()))
 		}
 	}
-
-	size := spec.Size
-	if size == "" {
-		size = "default"
-	}
-	summary := fmt.Sprintf("size %q needs %.1f CPU / %.1fGi across %d pods; %d nodes  allocate %.1f CPU / %.1fGi", size, float64(needCPU)/1000, gib(needMem), pods, len(usable), float64(haveCPU)/1000, gib(haveMem))
-	switch {
-	case len(misfits) > 0:
-		return res(OutcomeFail, summary+"; no single node fits: "+strings.Join(misfits, ", "))
-	case needCPU > haveCPU || needMem > haveMem:
-		return res(OutcomeFail, summary+"; add nodes or choose a smaller spec.size")
-	default:
-		return res(OutcomePass, summary)
-	}
+	return total
 }
 
 func fitsSomeNode(d sizing.PodDemand, nodes []corev1.Node) bool {
@@ -91,13 +138,7 @@ func fitsSomeNode(d sizing.PodDemand, nodes []corev1.Node) bool {
 }
 
 func schedulableFor(n corev1.Node, tolerations []corev1.Toleration) bool {
-	if n.Spec.Unschedulable {
-		return false
-	}
-	ready := slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
-		return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
-	})
-	if !ready {
+	if !readyAndSchedulable(n) {
 		return false
 	}
 	for _, t := range n.Spec.Taints {
@@ -111,6 +152,12 @@ func schedulableFor(n corev1.Node, tolerations []corev1.Toleration) bool {
 		}
 	}
 	return true
+}
+
+func readyAndSchedulable(n corev1.Node) bool {
+	return !n.Spec.Unschedulable && slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
+		return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
+	})
 }
 
 func tolerates(tol corev1.Toleration, t corev1.Taint) bool {

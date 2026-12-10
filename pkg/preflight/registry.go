@@ -64,6 +64,7 @@ const (
 	DefaultStorageClassCheck                     = "defaultStorageClassCheck"
 	ManagedInfraNamespaceCheck                   = "managedInfraNamespaceCheck"
 	ClusterCapacityCheck                         = "clusterCapacityCheck"
+	MigrationCapacityCheck                       = "migrationCapacityCheck"
 	ExternalMysqlInClusterCheck                  = "externalMysqlInClusterCheck"
 	KubernetesCompatibilityCheck                 = "kubernetesCompatibilityCheck"
 	CertManagerAPIsCheck                         = "certManagerAPIsCheck"
@@ -330,6 +331,8 @@ var Checks = map[string]Check{
 		typedCheck(ClusterCapacityCheck, "spec", TypeCluster, []ResourceReq{ReqReadOnly}, RunClusterCapacityCheck),
 		ServerManifestCheck,
 	),
+	MigrationCapacityCheck: typedCheck(MigrationCapacityCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunMigrationCapacityCheck),
 	ExternalMysqlInClusterCheck: withNamespaceDependency(withCovers(
 		typedCheck(ExternalMysqlInClusterCheck, "spec.mysql.*.externalMysql",
 			TypeCluster, []ResourceReq{ReqResourceCreate}, RunExternalMysqlInClusterCheck),
