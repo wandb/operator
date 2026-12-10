@@ -1,0 +1,72 @@
+name: Prepare operator release
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      image_version:
+        type: string
+        required: true
+      chart_version:
+        type: string
+      baseline_chart:
+        type: string
+      update_watchtower:
+        type: boolean
+        default: false
+concurrency:
+  group: operator-release-prepare
+  queue: max
+  cancel-in-progress: false
+jobs:
+  prepare:
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a fresh request from a branch
+        run: |
+          [[ "$GITHUB_REF_TYPE" == branch ]] || { echo "Select a branch under Use workflow from."; exit 1; }
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || { echo "Start a new preparation request."; exit 1; }
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Helm
+        uses: azure/setup-helm@bf6a7d304bc2fdb57e0331155b7ebf2c504acf0a # v4
+        with:
+          version: v3.19.0
+      - name: Mint a token to read wandb/watchtower releases
+        id: watchtower-token
+        if: inputs.update_watchtower
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: ${{ secrets.WESTEST_APP_ID }}
+          private-key: ${{ secrets.WESTEST_APP_PRIVATE_KEY }}
+          owner: wandb
+          repositories: watchtower
+      - id: pin
+        if: inputs.update_watchtower
+        env:
+          GH_TOKEN: ${{ steps.watchtower-token.outputs.token }}
+        run: |
+          pin=$(gh api repos/wandb/watchtower/releases/latest --jq .tag_name)
+          echo "version=$pin" >> "$GITHUB_OUTPUT"
+      - name: Open release PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+          IMAGE_VERSION: ${{ inputs.image_version }}
+          CHART_VERSION: ${{ inputs.chart_version }}
+          BASELINE_CHART: ${{ inputs.baseline_chart }}
+          WATCHTOWER_PIN: ${{ steps.pin.outputs.version }}
+        run: python3 hack/scripts/release/request.py prepare
+      - name: Upload release request
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: request-${{ github.run_id }}-1
+          path: request.json
+          if-no-files-found: error
