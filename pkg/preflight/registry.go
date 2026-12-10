@@ -66,6 +66,7 @@ const (
 	ClusterCapacityCheck                         = "clusterCapacityCheck"
 	MigrationCapacityCheck                       = "migrationCapacityCheck"
 	CRDOwnershipConflictCheck                    = "crdOwnershipConflictCheck"
+	NetworkingControllerReadinessCheck           = "networkingControllerReadinessCheck"
 	ExternalMysqlInClusterCheck                  = "externalMysqlInClusterCheck"
 	KubernetesCompatibilityCheck                 = "kubernetesCompatibilityCheck"
 	CertManagerAPIsCheck                         = "certManagerAPIsCheck"
@@ -336,6 +337,8 @@ var Checks = map[string]Check{
 		[]ResourceReq{ReqReadOnly}, RunMigrationCapacityCheck),
 	CRDOwnershipConflictCheck: typedCheck(CRDOwnershipConflictCheck, "spec", TypeCluster,
 		[]ResourceReq{ReqReadOnly}, RunCRDOwnershipConflictCheck),
+	NetworkingControllerReadinessCheck: typedCheck(NetworkingControllerReadinessCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunNetworkingControllerReadinessCheck),
 	ExternalMysqlInClusterCheck: withNamespaceDependency(withCovers(
 		typedCheck(ExternalMysqlInClusterCheck, "spec.mysql.*.externalMysql",
 			TypeCluster, []ResourceReq{ReqResourceCreate}, RunExternalMysqlInClusterCheck),

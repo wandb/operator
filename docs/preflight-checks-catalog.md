@@ -69,6 +69,7 @@ connection to a registry or service endpoint.
 | `clusterCapacityCheck` | `spec` | cluster | Some nodes are ready, schedulable, and tolerated by `spec.tolerations`. Together they have enough allocatable CPU and memory for the manifest's requests at `spec.size`, and every pod fits on at least one node. Pods already running are ignored, so a pass is necessary but not sufficient. | 🚧 `feat/Read-only-K8s-access-preflight` |
 | `migrationCapacityCheck` | `spec` when legacy v1 application Deployments remain | cluster | Ready cluster capacity covers the manifest-derived v2 profile plus the active or desired legacy v1 application footprint during migration overlap. Failures call out a discovered Cluster Autoscaler `--max-nodes-total` limit when applicable. | ✅ |
 | `crdOwnershipConflictCheck` | `spec` plus effective bundled-operator Helm settings | cluster | Pre-existing MOCO, Redis, SeaweedFS, and Altinity CRDs are either owned by the selected operator Helm release or by `wandb-crd-installer`, with no competing field manager owning their specs. Disabled bundled operators are ignored. | ✅ |
+| `networkingControllerReadinessCheck` | `spec.networking` | cluster | The selected Ingress controller has a ready Deployment or Pod, or the selected GatewayClass has been accepted by its controller. AWS Load Balancer Controller configurations also report actionable warnings for unsafe target type and missing per-Service health-check paths. | ✅ |
 
 ## Networking
 
