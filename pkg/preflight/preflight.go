@@ -117,6 +117,10 @@ type Env struct {
 	RegistryAuth *manifest.RegistryAuth
 	// Reader reads cluster objects; nil (e.g. wsm offline) makes checks that need it report skipped.
 	Reader client.Reader
+	// IsolationNamespaces mirrors the operator's --isolation-namespaces setting.
+	// Empty means the operator cache watches every namespace; a non-empty list
+	// restricts the cache to exactly those namespaces.
+	IsolationNamespaces []string
 	// Client creates probe pods
 	Client client.Client
 	// CR metadata identifies the resource being checked. CRUID prevents a same-name
