@@ -123,15 +123,14 @@ flags, and shared env-var/volume groups (see `Manifest` in
 Full runbook: [docs/releasing.md](docs/releasing.md). What to keep in mind when
 changing code or the chart:
 
-- **One version, three places, one artifact pair.** A release is an annotated
-  `v2.x.y` (or `v2.x.y-beta.N` / `-rc.N`) tag on a commit already on `main`.
-  - `.github/workflows/release.yaml` refuses the tag unless all three of these
-    equal the tag without the `v`: `version` and `appVersion` in
-    `deploy/operator/Chart.yaml`, and `wandb-operator.image.tag` in
-    `deploy/operator/values.yaml`.
-  - It then pushes the image to `us-docker.pkg.dev/wandb-production/public/wandb/operator:<ver>`
-    and the chart to `oci://us-docker.pkg.dev/wandb-production/public/wandb/charts/operator`,
-    and creates a GitHub Release with auto-generated notes.
+- **The chart and image have independent versions.** Operator Git tags use
+  `v<version>`. Chart tags use `operator-<version>`. The chart's `appVersion`
+  and default image tag identify the tested operator. Both pipelines run Nightly
+  WESTest on the merged release commit before independent publication approval.
+  Enter explicit versions. Each version advances within its own minor series.
+  Image-only releases use the chart version pinned on the selected branch as
+  their published baseline. Use Chart + Image when installation changes are
+  required.
 
 - **Code vs. chart.** The image is the Go code. It holds `/manager` (operator),
   `/crd-installer` (CRDs embedded at build time), `/watchtower` (binary pulled
@@ -152,7 +151,7 @@ changing code or the chart:
   - CRD/API changes reach users only through a new image. The chart doesn't
     template CRDs; the hook Job installs whatever is embedded in the image.
   - Chart-only changes (RBAC, values, dashboards, subchart bumps) still ship
-    as a full release, because chart version and image tag must match.
+    as a full release, through the Chart + Image pipeline.
   - New Go code that needs new RBAC, args, or env must land with the matching
     chart change in the same PR.
 - **Code vs. CRD vs. CR changes.** These reach a cluster in different ways:
@@ -162,7 +161,7 @@ changing code or the chart:
   | **Code only** (reconcilers, `pkg/`; no `api/` or chart change) | New image. The existing chart works as is, so for dev/testing you can pin a dev image with `--set wandb-operator.image.tag=<tag>` on `helm upgrade`. | Yes for users (only tagged releases go to users), but it's low risk: no schema change, and rolling back is just the old image. |
   | **CRD** (`api/**/*_types.go`, kubebuilder markers, `config/crd/patches/`) | Only through `helm install/upgrade`: the `crd-installer` hook Job server-side-applies the CRDs embedded in that image *before* the new manager starts. | Yes. It must also go through Helm, never by swapping the Deployment image. |
   | **CR** (a `WeightsAndBiases`/`Application` object, e.g. `hack/testing-manifests/wandb/*.yaml`) | `kubectl apply`. The webhooks default/validate it and the running operator reconciles it. | No. It's user data, not shipped code. |
-  | **Chart** (templates, values, RBAC, subcharts, dashboards) | `helm upgrade` | Yes (chart version must equal image tag). |
+  | **Chart** (templates, values, RBAC, subcharts, dashboards) | `helm upgrade` | Yes (Chart + Image). |
 
   CRD rules, because CRDs are cluster-scoped and outlive any one release:
   - **Swapping only the image skips the CRD update.** Running new code against
