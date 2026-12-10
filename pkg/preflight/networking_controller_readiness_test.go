@@ -235,17 +235,22 @@ func ingressClass(name, controller string) *networkingv1.IngressClass {
 
 func controllerDeployment(namespace, name string, ready bool) *appsv1.Deployment {
 	status := corev1.ConditionFalse
+	availableReplicas := int32(0)
 	if ready {
 		status = corev1.ConditionTrue
+		availableReplicas = 1
 	}
 	return &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 			Containers: []corev1.Container{{Name: "controller", Image: name + ":latest"}},
 		}}},
-		Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{{
-			Type: appsv1.DeploymentAvailable, Status: status,
-		}}},
+		Status: appsv1.DeploymentStatus{
+			AvailableReplicas: availableReplicas,
+			Conditions: []appsv1.DeploymentCondition{{
+				Type: appsv1.DeploymentAvailable, Status: status,
+			}},
+		},
 	}
 }
 

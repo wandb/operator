@@ -236,49 +236,75 @@ func ingressControllerWorkloadReady(
 	reader client.Reader,
 	controllerName string,
 ) (bool, string, error) {
-	deployments := &appsv1.DeploymentList{}
-	if err := reader.List(ctx, deployments); err != nil {
-		return false, "", fmt.Errorf("list ingress-controller Deployments: %w", err)
-	}
 	identifiers, known := controllerWorkloadIdentifiers(controllerName)
-	candidates := make([]string, 0)
-	for index := range deployments.Items {
-		deployment := &deployments.Items[index]
-		if !controllerWorkloadMatches(deployment.Name, deployment.Labels,
-			deployment.Spec.Template.Spec.Containers, controllerName, identifiers) {
-			continue
-		}
-		candidates = append(candidates, deployment.Namespace+"/"+deployment.Name)
-		if deploymentAvailable(deployment) {
-			return true, "", nil
-		}
+	status, err := findControllerWorkload(ctx, reader, controllerName, identifiers, "ingress-controller")
+	if err != nil {
+		return false, "", err
 	}
-
-	pods := &corev1.PodList{}
-	if err := reader.List(ctx, pods); err != nil {
-		return false, "", fmt.Errorf("list ingress-controller Pods: %w", err)
+	if status.readyWorkload != "" {
+		return true, "", nil
 	}
-	for index := range pods.Items {
-		pod := &pods.Items[index]
-		if !controllerWorkloadMatches(pod.Name, pod.Labels, pod.Spec.Containers, controllerName, identifiers) {
-			continue
-		}
-		candidates = append(candidates, pod.Namespace+"/"+pod.Name)
-		if podReady(pod) {
-			return true, "", nil
-		}
-	}
-
-	sort.Strings(candidates)
-	if len(candidates) > 0 {
+	if len(status.candidates) > 0 {
 		return false, fmt.Sprintf("controller %q has no ready workload; found %s",
-			controllerName, strings.Join(candidates, ", ")), nil
+			controllerName, strings.Join(status.candidates, ", ")), nil
 	}
 	if known {
 		return false, fmt.Sprintf("no Deployment or Pod was found for ingress controller %q", controllerName), nil
 	}
 	return true, fmt.Sprintf("controller workload discovery is not defined for %q; verify that the Ingress controller is running",
 		controllerName), nil
+}
+
+type controllerWorkloadStatus struct {
+	readyWorkload string
+	candidates    []string
+}
+
+func findControllerWorkload(
+	ctx context.Context,
+	reader client.Reader,
+	controllerName string,
+	identifiers []string,
+	description string,
+) (controllerWorkloadStatus, error) {
+	status := controllerWorkloadStatus{}
+	deployments := &appsv1.DeploymentList{}
+	if err := reader.List(ctx, deployments); err != nil {
+		return status, fmt.Errorf("list %s Deployments: %w", description, err)
+	}
+	for index := range deployments.Items {
+		deployment := &deployments.Items[index]
+		if !controllerWorkloadMatches(deployment.Name, deployment.Labels,
+			deployment.Spec.Template.Spec.Containers, controllerName, identifiers) {
+			continue
+		}
+		name := "Deployment " + deployment.Namespace + "/" + deployment.Name
+		status.candidates = append(status.candidates, name)
+		if deploymentAvailable(deployment) {
+			status.readyWorkload = name
+			return status, nil
+		}
+	}
+
+	pods := &corev1.PodList{}
+	if err := reader.List(ctx, pods); err != nil {
+		return status, fmt.Errorf("list %s Pods: %w", description, err)
+	}
+	for index := range pods.Items {
+		pod := &pods.Items[index]
+		if !controllerWorkloadMatches(pod.Name, pod.Labels, pod.Spec.Containers, controllerName, identifiers) {
+			continue
+		}
+		name := "Pod " + pod.Namespace + "/" + pod.Name
+		status.candidates = append(status.candidates, name)
+		if podReady(pod) {
+			status.readyWorkload = name
+			return status, nil
+		}
+	}
+
+	sort.Strings(status.candidates)
+	return status, nil
 }
 
 func controllerWorkloadIdentifiers(controllerName string) ([]string, bool) {
@@ -327,11 +353,6 @@ func controllerWorkloadMatches(
 }
 
 func deploymentAvailable(deployment *appsv1.Deployment) bool {
-	for _, condition := range deployment.Status.Conditions {
-		if condition.Type == appsv1.DeploymentAvailable && condition.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
 	return deployment.Status.AvailableReplicas > 0
 }
 

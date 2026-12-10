@@ -82,6 +82,7 @@ connection to a registry or service endpoint.
 | `existingTLSSecretCheck` | `spec.networking.tls.secretName` | cluster | The existing TLS Secret contains a valid, unexpired certificate and private key covering the configured hostname. | ✅ |
 | `certManagerIssuerCheck` | `spec.networking.tls.certManager.issuer` | cluster | The selected namespaced cert-manager Issuer exists and is `Ready`. | ✅ |
 | `certManagerClusterIssuerCheck` | `spec.networking.tls.certManager.clusterIssuer` | cluster | The selected cluster-scoped cert-manager ClusterIssuer exists, is not terminating, and is `Ready`. | ✅ |
+| `certManagerControllerCheck` | `spec.networking.tls.certManager` | cluster | The cert-manager controller itself has an available Deployment or ready Pod; the presence of only CRDs, webhook or CA injector components is insufficient. | ✅ |
 
 ## Global settings
 

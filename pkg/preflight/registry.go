@@ -42,6 +42,7 @@ const (
 	ExistingTLSSecretCheck                       = "existingTLSSecretCheck"
 	CertManagerIssuerCheck                       = "certManagerIssuerCheck"
 	CertManagerClusterIssuerCheck                = "certManagerClusterIssuerCheck"
+	CertManagerControllerCheck                   = "certManagerControllerCheck"
 	ManagedIngressResourceCheck                  = "managedIngressResourceCheck"
 	ExistingIngressResourceCheck                 = "existingIngressResourceCheck"
 	ExistingGatewayResourceCheck                 = "existingGatewayResourceCheck"
@@ -250,6 +251,13 @@ var Checks = map[string]Check{
 				spec.Networking.TLS.CertManager.Issuer == ""
 		},
 		RunCertManagerClusterIssuerCheck,
+	),
+	CertManagerControllerCheck: typedCheck(
+		CertManagerControllerCheck,
+		"spec.networking",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		RunCertManagerControllerCheck,
 	),
 	ManagedIngressResourceCheck: withCRIdentityDependencies(typedVariantCheck(
 		ManagedIngressResourceCheck,
