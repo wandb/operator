@@ -1,0 +1,39 @@
+name: Dispatch publication
+on:
+  workflow_run:
+    workflows: [Release Test]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      test_run:
+        description: Successful Release Test run ID
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: write
+  pull-requests: read
+jobs:
+  dispatch:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - id: send
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEST_RUN: ${{ inputs.test_run || github.event.workflow_run.id }}
+        run: python3 hack/scripts/release/evidence.py dispatch
+      - name: Upload publication run ID
+        if: steps.send.outputs.dispatched == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dispatch-${{ github.run_id }}-${{ github.run_attempt }}
+          path: receipt.json
+          if-no-files-found: error

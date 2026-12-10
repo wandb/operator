@@ -1,203 +1,77 @@
-name: Release v2
-
+name: Publish operator release
 on:
-  push:
-    tags:
-      - "v2.*.*"
-
+  workflow_dispatch:
+    inputs:
+      dispatcher_run:
+        description: Dispatch publication run ID
+        required: true
+        type: string
+      test_run:
+        description: Release Test run ID
+        required: true
+        type: string
 permissions:
-  contents: write
-  id-token: write
-
-concurrency:
-  group: release-v2
-  cancel-in-progress: false
-
+  contents: read
+  actions: read
+  pull-requests: read
 env:
-  CHART_REPOSITORY: us-docker.pkg.dev/wandb-production/public/wandb/charts
-  IMAGE_REPOSITORY: us-docker.pkg.dev/wandb-production/public/wandb/operator
-
+  DISPATCHER_RUN: ${{ inputs.dispatcher_run }}
+  TEST_RUN: ${{ inputs.test_run }}
 jobs:
-  release:
-    name: Release v2
+  inspect:
     if: github.repository_owner == 'wandb'
     runs-on: ubuntu-latest
+    outputs:
+      prepare_id: ${{ steps.inspect.outputs.prepare_id }}
     steps:
-      - name: Checkout release tag
+      - name: Require a fresh dispatcher run
+        run: |
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || { echo 'Start a new publishing run.'; exit 1; }
+          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_ACTOR" == 'github-actions[bot]' ]]
+      - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0
-          fetch-tags: true
           persist-credentials: false
-
-      - name: Validate tag and release versions
-        id: release
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          tag="${GITHUB_REF_NAME}"
-
-          if [[ ! "${tag}" =~ ^v2\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
-            echo "Expected v2.x.y or v2.x.y-<prerelease>; got ${tag}" >&2
-            exit 1
-          fi
-          if [[ "${tag}" == *-dev || "${tag}" == *-dev.* ]]; then
-            echo "Development versions are published by Internal Chart Publish, not the tagged release workflow" >&2
-            exit 1
-          fi
-
-          git fetch  --no-tags --force origin "refs/tags/${tag}:refs/tags/${tag}"
-
-          if [[ "$(git cat-file -t "refs/tags/${tag}")" != "tag" ]]; then
-            echo "Release tag ${tag} must be annotated" >&2
-            exit 1
-          fi
-
-          git fetch --no-tags --force origin refs/heads/main:refs/remotes/origin/main
-
-          tagged_commit="$(git rev-list -n 1 "${tag}")"
-          if ! git merge-base --is-ancestor "${tagged_commit}" refs/remotes/origin/main; then
-            echo "Tagged commit ${tagged_commit} is not reachable from origin/main" >&2
-            exit 1
-          fi
-
-          version="${tag#v}"
-          prerelease=false
-          if [[ "${version}" == *-* ]]; then
-            prerelease=true
-          fi
-          chart_version="$(awk '$1 == "version:" { print $2; exit }' deploy/operator/Chart.yaml | tr -d '\"')"
-          app_version="$(awk '$1 == "appVersion:" { print $2; exit }' deploy/operator/Chart.yaml | tr -d '\"')"
-          image_tag="$(awk '
-            $0 == "wandb-operator:" { in_operator = 1; next }
-            in_operator && $0 == "  image:" { in_image = 1; next }
-            in_image && $1 == "tag:" { print $2; exit }
-          ' deploy/operator/values.yaml | tr -d '\"')"
-
-          for value in "${chart_version}" "${app_version}" "${image_tag}"; do
-            if [[ "${value}" != "${version}" ]]; then
-              echo "Chart version, appVersion, and operator image tag must all equal ${version}" >&2
-              echo "Found chart=${chart_version}, appVersion=${app_version}, image=${image_tag}" >&2
-              exit 1
-            fi
-          done
-
-          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
-          echo "tagged_commit=${tagged_commit}" >> "${GITHUB_OUTPUT}"
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-          echo "prerelease=${prerelease}" >> "${GITHUB_OUTPUT}"
-
-      - name: Install Helm
-        uses: azure/setup-helm@bf6a7d304bc2fdb57e0331155b7ebf2c504acf0a # v4
-        with:
-          version: v3.19.0
-
-      - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
-
-      - id: auth
-        name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
-        with:
-          create_credentials_file: 'true'
-          token_format: access_token
-          project_id: wandb-production
-          workload_identity_provider: ${{ secrets.CI_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.CI_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
-
-      - name: Authorize Docker for Artifact Registry
-        run: gcloud auth configure-docker us-docker.pkg.dev --quiet
-
-      #      - name: Reject existing production artifacts
-      #        env:
-      #          VERSION: ${{ steps.release.outputs.version }}
-      #        shell: bash
-      #        run: |
-      #          set -euo pipefail
-      #
-      #          assert_absent() {
-      #            local artifact=$1
-      #            local output
-      #            local status
-      #
-      #            set +e
-      #            output="$(gcloud artifacts docker images describe "${artifact}" --format='value(image_summary.digest)' 2>&1)"
-      #            status=$?
-      #            set -e
-      #
-      #            if [[ ${status} -eq 0 ]]; then
-      #              echo "Refusing to overwrite existing artifact ${artifact}" >&2
-      #              exit 1
-      #            fi
-      #            if ! grep -Eqi 'NOT_FOUND|not found' <<< "${output}"; then
-      #              echo "Could not safely determine whether ${artifact} exists:" >&2
-      #              echo "${output}" >&2
-      #              exit 1
-      #            fi
-      #          }
-      #
-      #          assert_absent "${IMAGE_REPOSITORY}:${VERSION}"
-      #          assert_absent "${CHART_REPOSITORY}/operator:${VERSION}"
-
-      - name: Mint a token to read wandb/watchtower releases
-        id: watchtower-token
-        # The image build downloads the Watchtower binary from that private repo;
-        # this repo's GITHUB_TOKEN can't reach it.
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          app-id: ${{ secrets.WESTEST_APP_ID }}
-          private-key: ${{ secrets.WESTEST_APP_PRIVATE_KEY }}
-          owner: wandb
-          repositories: watchtower
-
-      - name: Download the Watchtower binary
-        env:
-          GH_TOKEN: ${{ steps.watchtower-token.outputs.token }}
-        run: make download-watchtower
-
-      - name: Download Grafana plugins
-        run: make download-grafana-plugins
-
-      - name: Build and publish image
-        env:
-          VERSION: ${{ steps.release.outputs.version }}
-        run: make docker-build docker-push IMG="${IMAGE_REPOSITORY}:${VERSION}"
-
-      - name: Install chart-testing
-        uses: helm/chart-testing-action@e6669bcd63d7cb57cb4380c33043eebe5d111992 # v2.6.1
-        with:
-          version: v3.14.0
-
-      - name: Lint charts
-        run: ct lint --all --config deploy/ct.yaml
-
-      - name: Package and publish chart
-        env:
-          VERSION: ${{ steps.release.outputs.version }}
-        run: |
-          set -euo pipefail
-          helm dependency build deploy/operator
-          mkdir -p dist
-          helm package deploy/operator --destination dist
-          helm push "dist/operator-${VERSION}.tgz" "oci://${CHART_REPOSITORY}"
-
-      - name: Create GitHub release
+      - id: inspect
         env:
           GH_TOKEN: ${{ github.token }}
-          PRERELEASE: ${{ steps.release.outputs.prerelease }}
-          TAG: ${{ steps.release.outputs.tag }}
-          TAGGED_COMMIT: ${{ steps.release.outputs.tagged_commit }}
-        run: |
-          set -euo pipefail
-          release_args=()
-          if [[ "${PRERELEASE}" == "true" ]]; then
-            release_args+=(--prerelease)
-          fi
-          gh release create "${TAG}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --target "${TAGGED_COMMIT}" \
-            --verify-tag \
-            --generate-notes \
-            --title "${TAG}" \
-            "${release_args[@]}"
+        run: python3 hack/scripts/release/evidence.py inspect
+  approve:
+    needs: inspect
+    environment:
+      name: operator-release
+      url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PREPARE_RUN: ${{ needs.inspect.outputs.prepare_id }}
+        run: python3 hack/scripts/release/evidence.py approve
+  publish:
+    needs: approve
+    environment: operator-release-publish
+    concurrency:
+      group: operator-release-publish
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pull-requests: read
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Recheck request, candidate and independent approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 hack/scripts/release/evidence.py authorize
