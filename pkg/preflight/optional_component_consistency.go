@@ -16,6 +16,8 @@ type OptionalComponentConfig struct {
 	RedisOperatorEnabled bool
 	// SeaweedFSOperatorEnabled is the effective seaweedfs-operator.enabled value.
 	SeaweedFSOperatorEnabled bool
+	// AltinityClickHouseOperatorEnabled is the effective altinity-clickhouse-operator.enabled value.
+	AltinityClickHouseOperatorEnabled bool
 }
 
 func RunOptionalComponentConsistencyCheck(
@@ -39,6 +41,8 @@ func RunOptionalComponentConsistencyCheck(
 		hasManagedRedis(spec))
 	notices = appendOptionalComponentNotice(notices, "seaweedfs-operator", components.SeaweedFSOperatorEnabled,
 		hasManagedObjectStore(spec))
+	notices = appendOptionalComponentNotice(notices, "altinity-clickhouse-operator",
+		components.AltinityClickHouseOperatorEnabled, hasManagedClickHouse(spec))
 	if spec.Wandb.Features["weaveTrace"] {
 		notices = append(notices, "weaveTrace is enabled and will deploy optional Weave workloads")
 	}
@@ -98,6 +102,18 @@ func hasManagedObjectStore(spec *apiv2.WeightsAndBiasesSpec) bool {
 	}
 	for _, instance := range spec.ObjectStore {
 		if instance.ExternalObjectStore == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func hasManagedClickHouse(spec *apiv2.WeightsAndBiasesSpec) bool {
+	if len(spec.ClickHouse) == 0 {
+		return true
+	}
+	for _, instance := range spec.ClickHouse {
+		if instance.ExternalClickHouse == nil {
 			return true
 		}
 	}

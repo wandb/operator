@@ -64,19 +64,25 @@ connection to a registry or service endpoint.
 
 | Check | CR field | Type | A pass confirms | Implemented |
 |---|---|---|---|---|
-| — | managed components (`spec.<component>.*.managed*`) | cluster | Exactly one default StorageClass exists, so PVCs for managed services can bind. | |
-| — | managed components with a custom namespace | cluster | The custom namespace exists and the operator watches it. | |
+| `defaultStorageClassCheck` | `spec` when managed infrastructure is configured | cluster | A cluster default StorageClass exists, so PVCs for managed services can select a class. Multiple defaults produce a warning, and `WaitForFirstConsumer` is reported as deferred binding rather than a failure. | ✅ |
+| `managedInfraNamespaceCheck` | `spec` when managed infrastructure uses a custom namespace | cluster | Every custom managed-infrastructure namespace exists. If `--isolation-namespaces` restricts the operator cache, every custom namespace is included in that watch scope. | ✅ |
 | `clusterCapacityCheck` | `spec` | cluster | Some nodes are ready, schedulable, and tolerated by `spec.tolerations`. Together they have enough allocatable CPU and memory for the manifest's requests at `spec.size`, and every pod fits on at least one node. Pods already running are ignored, so a pass is necessary but not sufficient. | 🚧 `feat/Read-only-K8s-access-preflight` |
+| `migrationCapacityCheck` | `spec` when legacy v1 application Deployments remain | cluster | Ready cluster capacity covers the manifest-derived v2 profile plus the active or desired legacy v1 application footprint during migration overlap. Failures call out a discovered Cluster Autoscaler `--max-nodes-total` limit when applicable. | ✅ |
+| `crdOwnershipConflictCheck` | `spec` plus effective bundled-operator Helm settings | cluster | Pre-existing MOCO, Redis, SeaweedFS, and Altinity CRDs are either owned by the selected operator Helm release or by `wandb-crd-installer`, with no competing field manager owning their specs. Disabled bundled operators are ignored. | ✅ |
+| `networkingControllerReadinessCheck` | `spec.networking` | cluster | The selected Ingress controller has a ready Deployment or Pod, or the selected GatewayClass has been accepted by its controller. AWS Load Balancer Controller configurations also report actionable warnings for unsafe target type and missing per-Service health-check paths. | ✅ |
 
 ## Networking
 
 | Check | CR field | Type | A pass confirms | Implemented |
 |---|---|---|---|---|
-| — | `spec.networking` (`mode: ingress`) | cluster | The named IngressClass exists, or, if none is named, a default IngressClass exists. | |
+| `ingressClassValidationCheck` | `spec.networking` (`mode: ingress`) | cluster | The named IngressClass exists and identifies a controller, or, if none is named, exactly one non-terminating default IngressClass exists. | ✅ |
 | — | `spec.networking` (`mode: gateway`) | cluster | The Gateway API is served. | |
-| — | `spec.networking` (`mode: gateway`, managed Gateway) | cluster | The GatewayClass exists and is `Accepted`. | |
+| `gatewayClassValidationCheck` | `spec.networking` (`mode: gateway`) | cluster | The managed class, or the class selected by an existing Gateway, exists and is `Accepted`. A managed `nginx` class also has the ClientSettingsPolicy API the operator creates. | ✅ |
 | — | `spec.networking` (`mode: gateway`, existing Gateway) | cluster | The Gateway and listener exist, and the listener admits routes from the W&B namespace. | |
-| — | `spec.networking.tls` | cluster | Either the TLS Secret exists, is a valid certificate, isn't expired, and covers the hostname; or the cert-manager Issuer/ClusterIssuer exists and is `Ready`. | |
+| `existingTLSSecretCheck` | `spec.networking.tls.secretName` | cluster | The existing TLS Secret contains a valid, unexpired certificate and private key covering the configured hostname. | ✅ |
+| `certManagerIssuerCheck` | `spec.networking.tls.certManager.issuer` | cluster | The selected namespaced cert-manager Issuer exists and is `Ready`. | ✅ |
+| `certManagerClusterIssuerCheck` | `spec.networking.tls.certManager.clusterIssuer` | cluster | The selected cluster-scoped cert-manager ClusterIssuer exists, is not terminating, and is `Ready`. | ✅ |
+| `certManagerControllerCheck` | `spec.networking.tls.certManager` | cluster | The cert-manager controller itself has an available Deployment or ready Pod; the presence of only CRDs, webhook or CA injector components is insufficient. | ✅ |
 
 ## Global settings
 

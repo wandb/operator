@@ -41,6 +41,8 @@ const (
 	ManagedKafkaExistingServiceAccountCheck      = "managedKafkaExistingServiceAccountCheck"
 	ExistingTLSSecretCheck                       = "existingTLSSecretCheck"
 	CertManagerIssuerCheck                       = "certManagerIssuerCheck"
+	CertManagerClusterIssuerCheck                = "certManagerClusterIssuerCheck"
+	CertManagerControllerCheck                   = "certManagerControllerCheck"
 	ManagedIngressResourceCheck                  = "managedIngressResourceCheck"
 	ExistingIngressResourceCheck                 = "existingIngressResourceCheck"
 	ExistingGatewayResourceCheck                 = "existingGatewayResourceCheck"
@@ -61,7 +63,14 @@ const (
 	HostnameConfigurationCheck                   = "hostnameConfigurationCheck"
 	OptionalComponentConsistencyCheck            = "optionalComponentConsistencyCheck"
 	FeatureAvailabilityNoticeCheck               = "featureAvailabilityNoticeCheck"
+	DefaultStorageClassCheck                     = "defaultStorageClassCheck"
+	ManagedInfraNamespaceCheck                   = "managedInfraNamespaceCheck"
 	ClusterCapacityCheck                         = "clusterCapacityCheck"
+	MigrationCapacityCheck                       = "migrationCapacityCheck"
+	CRDOwnershipConflictCheck                    = "crdOwnershipConflictCheck"
+	NetworkingControllerReadinessCheck           = "networkingControllerReadinessCheck"
+	IngressClassValidationCheck                  = "ingressClassValidationCheck"
+	GatewayClassValidationCheck                  = "gatewayClassValidationCheck"
 	ExternalMysqlInClusterCheck                  = "externalMysqlInClusterCheck"
 	KubernetesCompatibilityCheck                 = "kubernetesCompatibilityCheck"
 	CertManagerAPIsCheck                         = "certManagerAPIsCheck"
@@ -229,6 +238,27 @@ var Checks = map[string]Check{
 		},
 		RunCertManagerIssuerCheck,
 	)),
+	CertManagerClusterIssuerCheck: typedVariantCheck(
+		CertManagerClusterIssuerCheck,
+		"spec",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		CheckVariant{Group: VariantGroupNetworkingTLS, Name: VariantNetworkingTLSCertManagerClusterIssuer},
+		func(spec *apiv2.WeightsAndBiasesSpec) bool {
+			return spec.Networking.TLS != nil &&
+				spec.Networking.TLS.CertManager != nil &&
+				spec.Networking.TLS.CertManager.ClusterIssuer != "" &&
+				spec.Networking.TLS.CertManager.Issuer == ""
+		},
+		RunCertManagerClusterIssuerCheck,
+	),
+	CertManagerControllerCheck: typedCheck(
+		CertManagerControllerCheck,
+		"spec.networking",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		RunCertManagerControllerCheck,
+	),
 	ManagedIngressResourceCheck: withCRIdentityDependencies(typedVariantCheck(
 		ManagedIngressResourceCheck,
 		"spec",
@@ -320,10 +350,24 @@ var Checks = map[string]Check{
 	)),
 
 	// In Cluster Checks
+	DefaultStorageClassCheck: typedCheck(DefaultStorageClassCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunDefaultStorageClassCheck),
+	ManagedInfraNamespaceCheck: typedCheck(ManagedInfraNamespaceCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunManagedInfraNamespaceCheck),
 	ClusterCapacityCheck: withDependsOn(
 		typedCheck(ClusterCapacityCheck, "spec", TypeCluster, []ResourceReq{ReqReadOnly}, RunClusterCapacityCheck),
 		ServerManifestCheck,
 	),
+	MigrationCapacityCheck: typedCheck(MigrationCapacityCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunMigrationCapacityCheck),
+	CRDOwnershipConflictCheck: typedCheck(CRDOwnershipConflictCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunCRDOwnershipConflictCheck),
+	NetworkingControllerReadinessCheck: typedCheck(NetworkingControllerReadinessCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunNetworkingControllerReadinessCheck),
+	IngressClassValidationCheck: typedCheck(IngressClassValidationCheck, "spec.networking", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunIngressClassValidationCheck),
+	GatewayClassValidationCheck: typedCheck(GatewayClassValidationCheck, "spec.networking", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunGatewayClassValidationCheck),
 	ExternalMysqlInClusterCheck: withNamespaceDependency(withCovers(
 		typedCheck(ExternalMysqlInClusterCheck, "spec.mysql.*.externalMysql",
 			TypeCluster, []ResourceReq{ReqResourceCreate}, RunExternalMysqlInClusterCheck),

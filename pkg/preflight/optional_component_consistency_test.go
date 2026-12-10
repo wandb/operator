@@ -10,6 +10,7 @@ import (
 func TestRunOptionalComponentConsistencyCheck(t *testing.T) {
 	allEnabled := &OptionalComponentConfig{
 		MOCOEnabled: true, RedisOperatorEnabled: true, SeaweedFSOperatorEnabled: true,
+		AltinityClickHouseOperatorEnabled: true,
 	}
 	allDisabled := &OptionalComponentConfig{}
 	tests := []struct {
@@ -34,8 +35,12 @@ func TestRunOptionalComponentConsistencyCheck(t *testing.T) {
 			spec: apiv2.WeightsAndBiasesSpec{ObjectStore: map[string]apiv2.ObjectStoreSpec{
 				"default": {ExternalObjectStore: &apiv2.ObjectStoreConnection{}},
 			}}, want: OutcomePass, wantMessage: "seaweedfs-operator is enabled"},
+		{name: "external ClickHouse does not need Altinity operator", components: allEnabled,
+			spec: apiv2.WeightsAndBiasesSpec{ClickHouse: map[string]apiv2.ClickHouseSpec{
+				"default": {ExternalClickHouse: &apiv2.ClickHouseConnection{}},
+			}}, want: OutcomePass, wantMessage: "altinity-clickhouse-operator is enabled"},
 		{name: "mixed MySQL needs moco", components: &OptionalComponentConfig{
-			RedisOperatorEnabled: true, SeaweedFSOperatorEnabled: true,
+			RedisOperatorEnabled: true, SeaweedFSOperatorEnabled: true, AltinityClickHouseOperatorEnabled: true,
 		}, spec: apiv2.WeightsAndBiasesSpec{MySQL: map[string]apiv2.MySQLSpec{
 			"managed": {}, "external": {ExternalMysql: &apiv2.MysqlConnection{}},
 		}}, want: OutcomePass, wantMessage: "moco is disabled"},
