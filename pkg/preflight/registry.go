@@ -61,6 +61,7 @@ const (
 	HostnameConfigurationCheck                   = "hostnameConfigurationCheck"
 	OptionalComponentConsistencyCheck            = "optionalComponentConsistencyCheck"
 	FeatureAvailabilityNoticeCheck               = "featureAvailabilityNoticeCheck"
+	DefaultStorageClassCheck                     = "defaultStorageClassCheck"
 	ClusterCapacityCheck                         = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck                  = "externalMysqlInClusterCheck"
 	KubernetesCompatibilityCheck                 = "kubernetesCompatibilityCheck"
@@ -320,6 +321,8 @@ var Checks = map[string]Check{
 	)),
 
 	// In Cluster Checks
+	DefaultStorageClassCheck: typedCheck(DefaultStorageClassCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqReadOnly}, RunDefaultStorageClassCheck),
 	ClusterCapacityCheck: withDependsOn(
 		typedCheck(ClusterCapacityCheck, "spec", TypeCluster, []ResourceReq{ReqReadOnly}, RunClusterCapacityCheck),
 		ServerManifestCheck,
