@@ -41,6 +41,7 @@ const (
 	ManagedKafkaExistingServiceAccountCheck      = "managedKafkaExistingServiceAccountCheck"
 	ExistingTLSSecretCheck                       = "existingTLSSecretCheck"
 	CertManagerIssuerCheck                       = "certManagerIssuerCheck"
+	CertManagerClusterIssuerCheck                = "certManagerClusterIssuerCheck"
 	ManagedIngressResourceCheck                  = "managedIngressResourceCheck"
 	ExistingIngressResourceCheck                 = "existingIngressResourceCheck"
 	ExistingGatewayResourceCheck                 = "existingGatewayResourceCheck"
@@ -236,6 +237,20 @@ var Checks = map[string]Check{
 		},
 		RunCertManagerIssuerCheck,
 	)),
+	CertManagerClusterIssuerCheck: typedVariantCheck(
+		CertManagerClusterIssuerCheck,
+		"spec",
+		TypeCluster,
+		[]ResourceReq{ReqReadOnly},
+		CheckVariant{Group: VariantGroupNetworkingTLS, Name: VariantNetworkingTLSCertManagerClusterIssuer},
+		func(spec *apiv2.WeightsAndBiasesSpec) bool {
+			return spec.Networking.TLS != nil &&
+				spec.Networking.TLS.CertManager != nil &&
+				spec.Networking.TLS.CertManager.ClusterIssuer != "" &&
+				spec.Networking.TLS.CertManager.Issuer == ""
+		},
+		RunCertManagerClusterIssuerCheck,
+	),
 	ManagedIngressResourceCheck: withCRIdentityDependencies(typedVariantCheck(
 		ManagedIngressResourceCheck,
 		"spec",

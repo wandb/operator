@@ -79,7 +79,9 @@ connection to a registry or service endpoint.
 | — | `spec.networking` (`mode: gateway`) | cluster | The Gateway API is served. | |
 | `gatewayClassValidationCheck` | `spec.networking` (`mode: gateway`) | cluster | The managed class, or the class selected by an existing Gateway, exists and is `Accepted`. A managed `nginx` class also has the ClientSettingsPolicy API the operator creates. | ✅ |
 | — | `spec.networking` (`mode: gateway`, existing Gateway) | cluster | The Gateway and listener exist, and the listener admits routes from the W&B namespace. | |
-| — | `spec.networking.tls` | cluster | Either the TLS Secret exists, is a valid certificate, isn't expired, and covers the hostname; or the cert-manager Issuer/ClusterIssuer exists and is `Ready`. | |
+| `existingTLSSecretCheck` | `spec.networking.tls.secretName` | cluster | The existing TLS Secret contains a valid, unexpired certificate and private key covering the configured hostname. | ✅ |
+| `certManagerIssuerCheck` | `spec.networking.tls.certManager.issuer` | cluster | The selected namespaced cert-manager Issuer exists and is `Ready`. | ✅ |
+| `certManagerClusterIssuerCheck` | `spec.networking.tls.certManager.clusterIssuer` | cluster | The selected cluster-scoped cert-manager ClusterIssuer exists, is not terminating, and is `Ready`. | ✅ |
 
 ## Global settings
 
