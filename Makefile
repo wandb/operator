@@ -10,8 +10,15 @@ WATCHTOWER_ARCH ?= amd64
 WATCHTOWER_BINARY ?= watchtower
 
 # Grafana plugins baked into the operator image so Grafana never downloads them at runtime.
-GRAFANA_PLUGIN_VERSION ?= 0.35.0
-GRAFANA_PLUGIN_SHA256 ?= 9b172d73c1df0e5c6b2859244f072315f22a0144f9c41fc2cd3bea4e18b6b44d
+# https://github.com/VictoriaMetrics/victorialogs-datasource/releases
+GRAFANA_VICTORIALOGS_DATASOURCE_VERSION ?= 0.35.0
+GRAFANA_VICTORIALOGS_DATASOURCE_SHA256 ?= 9b172d73c1df0e5c6b2859244f072315f22a0144f9c41fc2cd3bea4e18b6b44d
+# https://github.com/grafana/metrics-drilldown/releases
+GRAFANA_METRICS_DRILLDOWN_VERSION ?= 3.0.0
+GRAFANA_METRICS_DRILLDOWN_SHA256 ?= 413f162e141b3eefce04511300b0cc1b60da51069a5517f6c02b7a36b87d3667
+# https://github.com/grafana/traces-drilldown/releases
+GRAFANA_TRACES_DRILLDOWN_VERSION ?= 3.2.1
+GRAFANA_TRACES_DRILLDOWN_SHA256 ?= 27dc3ea1a683e674b517cfe4528461e22d1442d042be727c5f298078af7792d6
 GRAFANA_PLUGINS_DIR ?= grafana-plugins
 
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
@@ -270,23 +277,11 @@ download-watchtower: ## Download the Watchtower binary into the repo root. Requi
 	echo "Wrote $(WATCHTOWER_BINARY) (linux/$(WATCHTOWER_ARCH))"
 
 .PHONY: download-grafana-plugins
-download-grafana-plugins: ## Download the pinned VictoriaLogs Grafana plugin into GRAFANA_PLUGINS_DIR.
-	@command -v curl >/dev/null 2>&1 || { echo "curl is required but was not found." >&2; exit 1; }
-	@set -eu; \
-	plugin="victoriametrics-logs-datasource"; \
-	asset="$$plugin-v$(GRAFANA_PLUGIN_VERSION).tar.gz"; \
-	tmp="$$(mktemp -d)"; \
-	trap 'rm -rf "$$tmp"' EXIT; \
-	echo "Fetching $$asset"; \
-	curl -fsSL -o "$$tmp/$$asset" \
-		"https://github.com/VictoriaMetrics/victorialogs-datasource/releases/download/v$(GRAFANA_PLUGIN_VERSION)/$$asset"; \
-	if command -v sha256sum >/dev/null 2>&1; then sha="sha256sum"; else sha="shasum -a 256"; fi; \
-	(cd "$$tmp" && echo "$(GRAFANA_PLUGIN_SHA256)  $$asset" | $$sha -c -); \
-	tar -xzf "$$tmp/$$asset" -C "$$tmp"; \
-	rm -rf "$(GRAFANA_PLUGINS_DIR)"; \
-	mkdir -p "$(GRAFANA_PLUGINS_DIR)"; \
-	mv "$$tmp/$$plugin" "$(GRAFANA_PLUGINS_DIR)/$$plugin"; \
-	echo "Wrote $(GRAFANA_PLUGINS_DIR)/$$plugin $(GRAFANA_PLUGIN_VERSION)"
+download-grafana-plugins: ## Prepare the verified Grafana plugin bundle for offline installation.
+	@bash hack/scripts/download-grafana-plugins.sh "$(GRAFANA_PLUGINS_DIR)" \
+		"$(GRAFANA_VICTORIALOGS_DATASOURCE_VERSION)" "$(GRAFANA_VICTORIALOGS_DATASOURCE_SHA256)" \
+		"$(GRAFANA_METRICS_DRILLDOWN_VERSION)" "$(GRAFANA_METRICS_DRILLDOWN_SHA256)" \
+		"$(GRAFANA_TRACES_DRILLDOWN_VERSION)" "$(GRAFANA_TRACES_DRILLDOWN_SHA256)"
 
 # If you wish to build the manager image targeting other platforms you can use the --platform flag.
 # (i.e. docker build --platform linux/arm64). However, you must enable docker buildKit for it.
@@ -297,10 +292,11 @@ docker-build: ## Build controller docker image. Run download-watchtower and down
 		echo "$(WATCHTOWER_BINARY) not found: run 'GH_TOKEN=\$$(gh auth token) make download-watchtower' first." >&2; \
 		exit 1; \
 	fi
-	@if [ ! -d "$(GRAFANA_PLUGINS_DIR)" ]; then \
-		echo "$(GRAFANA_PLUGINS_DIR) not found: run 'make download-grafana-plugins' first." >&2; \
-		exit 1; \
-	fi
+	@for plugin in victoriametrics-logs-datasource grafana-metricsdrilldown-app grafana-exploretraces-app; do \
+		if [ ! -s "grafana-plugins/$$plugin/MANIFEST.txt" ]; then \
+			echo "Missing grafana-plugins/$$plugin: run 'make download-grafana-plugins' first." >&2; exit 1; \
+		fi; \
+	done
 	$(CONTAINER_TOOL) build --platform linux/$(WATCHTOWER_ARCH) \
 		-t ${IMG} -f Dockerfile .
 

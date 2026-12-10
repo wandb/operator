@@ -639,7 +639,7 @@ if GRAFANA_PLUGINS_ENABLED:
     local_resource(
         "Grafana-Plugins-Download",
         cmd="make download-grafana-plugins GRAFANA_PLUGINS_DIR=tilt_bin/grafana-plugins",
-        deps=["Makefile"],
+        deps=["Makefile", "hack/scripts/download-grafana-plugins.sh"],
         labels=[GROUP_WANDB_OPERATOR],
     )
 
