@@ -114,7 +114,7 @@ func runGatewayControllerReadinessCheck(
 	spec *apiv2.WeightsAndBiasesSpec,
 	env Env,
 ) Result {
-	className, result := selectedGatewayClassName(ctx, spec, env)
+	className, result := selectedGatewayClassName(ctx, &spec.Networking, env, NetworkingControllerReadinessCheck)
 	if result != nil {
 		return *result
 	}
@@ -166,25 +166,26 @@ func runGatewayControllerReadinessCheck(
 
 func selectedGatewayClassName(
 	ctx context.Context,
-	spec *apiv2.WeightsAndBiasesSpec,
+	networking *apiv2.NetworkingSpec,
 	env Env,
+	checkName string,
 ) (string, *Result) {
-	if spec.Networking.GatewayAPI == nil {
-		result := NewResult(NetworkingControllerReadinessCheck, OutcomeFail,
+	if networking == nil || networking.GatewayAPI == nil {
+		result := NewResult(checkName, OutcomeFail,
 			"spec.networking.gatewayAPI is required when mode is gateway")
 		return "", &result
 	}
-	config := spec.Networking.GatewayAPI.Gateway
+	config := networking.GatewayAPI.Gateway
 	if config.Managed {
 		if config.GatewayClassName == nil || strings.TrimSpace(*config.GatewayClassName) == "" {
-			result := NewResult(NetworkingControllerReadinessCheck, OutcomeFail,
+			result := NewResult(checkName, OutcomeFail,
 				"spec.networking.gatewayAPI.gateway.gatewayClassName is required for a managed Gateway")
 			return "", &result
 		}
 		return strings.TrimSpace(*config.GatewayClassName), nil
 	}
 	if config.GatewayRef == nil || strings.TrimSpace(config.GatewayRef.Name) == "" {
-		result := NewResult(NetworkingControllerReadinessCheck, OutcomeFail,
+		result := NewResult(checkName, OutcomeFail,
 			"spec.networking.gatewayAPI.gateway.gatewayRef is required for an existing Gateway")
 		return "", &result
 	}
@@ -193,7 +194,7 @@ func selectedGatewayClassName(
 		namespace = env.Namespace
 	}
 	if namespace == "" {
-		result := NewResult(NetworkingControllerReadinessCheck, OutcomeSkipped,
+		result := NewResult(checkName, OutcomeSkipped,
 			"the target namespace is required to resolve the existing Gateway")
 		return "", &result
 	}
@@ -203,27 +204,27 @@ func selectedGatewayClassName(
 	if err := env.Reader.Get(ctx, key, resource); err != nil {
 		switch {
 		case apierrors.IsNotFound(err):
-			result := NewResult(NetworkingControllerReadinessCheck, OutcomeFail,
-				fmt.Sprintf("existing Gateway %s does not exist, so its controller cannot be verified", key.String()))
+			result := NewResult(checkName, OutcomeFail,
+				fmt.Sprintf("existing Gateway %s does not exist, so its GatewayClass cannot be resolved", key.String()))
 			return "", &result
 		case meta.IsNoMatchError(err):
-			result := NewResult(NetworkingControllerReadinessCheck, OutcomeFail,
+			result := NewResult(checkName, OutcomeFail,
 				gatewayAPIGroupVersion+" Gateway API is not served")
 			return "", &result
 		default:
-			result := NewResult(NetworkingControllerReadinessCheck, OutcomeUnknown,
+			result := NewResult(checkName, OutcomeUnknown,
 				fmt.Sprintf("read existing Gateway %s: %v", key.String(), err))
 			return "", &result
 		}
 	}
 	className, found, err := unstructured.NestedString(resource.Object, "spec", "gatewayClassName")
 	if err != nil {
-		result := NewResult(NetworkingControllerReadinessCheck, OutcomeUnknown,
+		result := NewResult(checkName, OutcomeUnknown,
 			fmt.Sprintf("read spec.gatewayClassName from existing Gateway %s: %v", key.String(), err))
 		return "", &result
 	}
 	if !found || strings.TrimSpace(className) == "" {
-		result := NewResult(NetworkingControllerReadinessCheck, OutcomeFail,
+		result := NewResult(checkName, OutcomeFail,
 			fmt.Sprintf("existing Gateway %s has no spec.gatewayClassName", key.String()))
 		return "", &result
 	}

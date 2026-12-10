@@ -75,9 +75,9 @@ connection to a registry or service endpoint.
 
 | Check | CR field | Type | A pass confirms | Implemented |
 |---|---|---|---|---|
-| — | `spec.networking` (`mode: ingress`) | cluster | The named IngressClass exists, or, if none is named, a default IngressClass exists. | |
+| `ingressClassValidationCheck` | `spec.networking` (`mode: ingress`) | cluster | The named IngressClass exists and identifies a controller, or, if none is named, exactly one non-terminating default IngressClass exists. | ✅ |
 | — | `spec.networking` (`mode: gateway`) | cluster | The Gateway API is served. | |
-| — | `spec.networking` (`mode: gateway`, managed Gateway) | cluster | The GatewayClass exists and is `Accepted`. | |
+| `gatewayClassValidationCheck` | `spec.networking` (`mode: gateway`) | cluster | The managed class, or the class selected by an existing Gateway, exists and is `Accepted`. A managed `nginx` class also has the ClientSettingsPolicy API the operator creates. | ✅ |
 | — | `spec.networking` (`mode: gateway`, existing Gateway) | cluster | The Gateway and listener exist, and the listener admits routes from the W&B namespace. | |
 | — | `spec.networking.tls` | cluster | Either the TLS Secret exists, is a valid certificate, isn't expired, and covers the hostname; or the cert-manager Issuer/ClusterIssuer exists and is `Ready`. | |
 
