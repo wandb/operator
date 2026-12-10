@@ -295,3 +295,18 @@ Offline wrapper and matrix checks run in the regular PR test workflow:
 ```bash
 python3 -B -m unittest discover -s hack/scripts -p test_nightly_westest.py
 ```
+
+## Release tests
+
+A merged release request runs Release Test from `main` and builds the exact
+commit merged into the selected branch. It calls Nightly WESTest with a staged
+chart and the published chart version to upgrade from. Image-only requests use
+a test copy of that published chart with the candidate image. Both release modes
+require all local and GCP scenarios. The test workflow records the server
+manifest digest, candidate chart and source commit.
+
+Release Test queues calls to Nightly WESTest in the `release-westest` group
+so only one release matrix runs at a time. Ordinary nightlies run separately.
+For each ref, the active nightly finishes and only the latest pending nightly
+waits. Failed release scenarios can be retried against the same candidate.
+Scenario summaries include the run ID and attempt.

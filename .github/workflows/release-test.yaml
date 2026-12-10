@@ -1,0 +1,105 @@
+name: Release Test
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [closed]
+    branches-ignore: [main]
+  workflow_dispatch:
+    inputs:
+      release_pr:
+        description: Merged release PR number
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+jobs:
+  forward:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.merged &&
+      github.event.pull_request.user.login == 'github-actions[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'release/operator-image-')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start Release Test on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PR: ${{ github.event.pull_request.number }}
+        run: gh workflow run release-test.yaml --repo "$GITHUB_REPOSITORY" --ref main -f "release_pr=$RELEASE_PR"
+  request:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.request.outputs.mode }}
+      baseline: ${{ steps.request.outputs.baseline }}
+      image: ${{ steps.request.outputs.image }}
+      chart: ${{ steps.request.outputs.chart }}
+      request: ${{ steps.request.outputs.request }}
+      sha: ${{ steps.request.outputs.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PR: ${{ inputs.release_pr }}
+        run: python3 hack/scripts/release/request.py merged
+  stage:
+    needs: request
+    if: needs.request.outputs.mode != ''
+    uses: ./.github/workflows/nightly-build.yaml
+    permissions:
+      contents: read
+      id-token: write
+    secrets: inherit
+    with:
+      ref: ${{ needs.request.outputs.sha }}
+      channel: dev
+      dev_tag: release-${{ github.run_id }}-${{ github.run_attempt }}
+      release_mode: ${{ needs.request.outputs.mode }}
+      baseline: ${{ needs.request.outputs.baseline }}
+      image_version: ${{ needs.request.outputs.image }}
+      final_chart: ${{ needs.request.outputs.chart }}
+  westest:
+    concurrency:
+      group: release-westest
+      queue: max
+      cancel-in-progress: false
+    needs: [request, stage]
+    uses: ./.github/workflows/nightly.yaml
+    permissions:
+      contents: read
+      id-token: write
+    secrets: inherit
+    with:
+      operator_version: ${{ needs.stage.outputs.chart_version }}
+      upgrade_from_version: ${{ needs.request.outputs.baseline }}
+  evidence:
+    needs: [request, stage, westest]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          REQUEST: ${{ needs.request.outputs.request }}
+          TEST_CHART: ${{ needs.stage.outputs.chart_version }}
+          APP_VERSION: ${{ needs.westest.outputs.app_version }}
+          MANIFEST: ${{ needs.westest.outputs.app_manifest_digest }}
+          MERGED_SHA: ${{ needs.request.outputs.sha }}
+        run: |
+          jq -n --argjson request "$REQUEST" --arg test_chart "$TEST_CHART" \
+            --arg app "$APP_VERSION" --arg manifest "$MANIFEST" --arg sha "$MERGED_SHA" \
+            '{request:$request,test_chart:$test_chart,app:$app,manifest:$manifest,sha:$sha}' > evidence.json
+      - name: Upload WESTest release record
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence.json
+          if-no-files-found: error

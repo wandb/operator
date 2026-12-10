@@ -14,6 +14,19 @@ name: Nightly WESTest
 # docs/nightly-westest-testing.md are met and cloud cleanup is validated.
 
 on:
+  workflow_call:
+    inputs:
+      operator_version:
+        type: string
+        required: true
+      upgrade_from_version:
+        type: string
+        required: true
+    outputs:
+      app_version:
+        value: ${{ jobs.setup.outputs.app_version }}
+      app_manifest_digest:
+        value: ${{ jobs.setup.outputs.app_manifest_digest }}
   workflow_dispatch:
     inputs:
       channel:
@@ -55,7 +68,7 @@ on:
 concurrency:
   # Serialize per ref so dev builds on different branches don't block each other;
   # never cancel an in-flight run.
-  group: nightly-westest-${{ github.ref }}
+  group: ${{ github.workflow == 'Release Test' && format('nightly-release-{0}', github.run_id) || format('nightly-westest-{0}', github.ref) }}
   cancel-in-progress: false
 
 env:
@@ -210,6 +223,14 @@ jobs:
         run: |
           echo "build=${{ needs.build.result }} chart=${{ needs.setup.outputs.chart_version }}"
           echo "local=${{ needs.local-test.result }} cloud=${{ needs.cloud-test.result }}"
+      - name: Require full release matrices
+        if: github.event_name == 'push'
+        env:
+          SETUP: ${{ needs.setup.result }}
+          LOCAL: ${{ needs.local-test.result }}
+          CLOUD: ${{ needs.cloud-test.result }}
+        run: test "$SETUP/$LOCAL/$CLOUD" = success/success/success
+
       - name: Notify on failure
         if: ${{ needs.build.result == 'failure' || needs.setup.result == 'failure' || needs.local-test.result == 'failure' || needs.cloud-test.result == 'failure' }}
         env:
