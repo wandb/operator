@@ -1,10 +1,19 @@
 package telemetry
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/yaml"
 )
 
 func TestTelemetryChartFullModeRendersCoreStack(t *testing.T) {
@@ -82,6 +91,106 @@ func TestTelemetryChartForwardModeSkipsGrafanaButAddsForwarding(t *testing.T) {
 	mustContain(t, output, "receivers: [otlp, datadog]")
 	mustContain(t, output, "exporters: [otlphttp/vt, spanmetrics, otlphttp/external]")
 	mustNotContain(t, output, "kind: Grafana")
+}
+
+func TestTelemetryChartGatewayConfigRollout(t *testing.T) {
+	const external = "otlphttp/external"
+	const configMapPrefix = "victoria-otlp-gateway-config-"
+	type gatewayRender struct {
+		configMapName string
+		logAgent      corev1.PodTemplateSpec
+		config        struct {
+			Service struct {
+				Pipelines map[string]struct{ Exporters []string }
+			}
+		}
+	}
+	render := func(mode, token string) gatewayRender {
+		t.Helper()
+		output := runHelmTemplateForChart(t, filepath.Join("..", "..", "..", "deploy", "telemetry"),
+			"--show-only", "templates/telemetry-otlp-gateway.yaml",
+			"--set", "mode="+mode, "--set", "grafana.pluginImage=wandb/operator:test",
+			"--set", "forwarding.otlp.endpoint=https://otel.example.com",
+			"--set-string", "forwarding.otlp.headers.Authorization="+token)
+		var deployment appsv1.Deployment
+		var configMap corev1.ConfigMap
+		var logAgent appsv1.DaemonSet
+		for _, doc := range strings.Split(output, "\n---\n") {
+			var metadata metav1.PartialObjectMetadata
+			if err := yaml.Unmarshal([]byte(doc), &metadata); err != nil {
+				t.Fatal(err)
+			}
+			var resource any
+			switch {
+			case metadata.Kind == "Deployment" && metadata.Name == "victoria-otlp-gateway":
+				resource = &deployment
+			case metadata.Kind == "ConfigMap" && strings.HasPrefix(metadata.Name, configMapPrefix):
+				resource = &configMap
+			case metadata.Kind == "DaemonSet" && metadata.Name == "victoria-log-agent":
+				resource = &logAgent
+			default:
+				continue
+			}
+			if err := yaml.Unmarshal([]byte(doc), resource); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if deployment.Name == "" || configMap.Name == "" || logAgent.Name == "" {
+			t.Fatal("expected the gateway Deployment, gateway ConfigMap, and log-agent DaemonSet")
+		}
+		pod := deployment.Spec.Template
+		const configKey = "collector.yaml"
+		collectorConfig := configMap.Data[configKey]
+		if !slices.ContainsFunc(pod.Spec.Volumes, func(volume corev1.Volume) bool {
+			return volume.ConfigMap != nil && volume.ConfigMap.Name == configMap.Name &&
+				slices.Contains(volume.ConfigMap.Items, corev1.KeyToPath{Key: configKey, Path: configKey})
+		}) || collectorConfig == "" {
+			t.Fatal("expected the gateway pod to use collector.yaml from the gateway ConfigMap")
+		}
+		if configMap.Immutable == nil || !*configMap.Immutable {
+			t.Fatal("expected an immutable gateway ConfigMap")
+		}
+		digest := sha256.Sum256([]byte(collectorConfig))
+		if want := configMapPrefix + hex.EncodeToString(digest[:])[:10]; configMap.Name != want {
+			t.Fatalf("gateway ConfigMap name = %q, want %q", configMap.Name, want)
+		}
+		if _, found := pod.Annotations["checksum/collector-config"]; found {
+			t.Fatal("gateway pod still has a collector config checksum annotation")
+		}
+		for _, value := range pod.Annotations {
+			if strings.Contains(value, token) {
+				t.Fatal("gateway pod annotation contains the forwarding credential")
+			}
+		}
+		result := gatewayRender{configMapName: configMap.Name, logAgent: logAgent.Spec.Template}
+		if err := yaml.Unmarshal([]byte(collectorConfig), &result.config); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+
+	const originalToken, rotatedToken = "Bearer test-original", "Bearer test-rotated"
+	full := render("full", originalToken)
+	forward := render("forward", originalToken)
+	if full.configMapName == forward.configMapName {
+		t.Fatal("switching from full to forward did not change the mounted gateway ConfigMap")
+	}
+	for _, signal := range []string{"metrics", "logs", "traces"} {
+		if slices.Contains(full.config.Service.Pipelines[signal].Exporters, external) ||
+			!slices.Contains(forward.config.Service.Pipelines[signal].Exporters, external) {
+			t.Errorf("expected the %s pipeline to add the external exporter in forward mode", signal)
+		}
+	}
+	if forward.configMapName != render("forward", originalToken).configMapName {
+		t.Error("identical configuration changed the mounted gateway ConfigMap")
+	}
+	rotated := render("forward", rotatedToken)
+	if forward.configMapName == rotated.configMapName {
+		t.Error("rotating the forwarding credential did not change the mounted gateway ConfigMap")
+	}
+	if !reflect.DeepEqual(full.logAgent, forward.logAgent) || !reflect.DeepEqual(forward.logAgent, rotated.logAgent) {
+		t.Error("gateway config changes modified the log-agent pod template")
+	}
 }
 
 func TestTelemetryChartOffModeSkipsManagedStack(t *testing.T) {
