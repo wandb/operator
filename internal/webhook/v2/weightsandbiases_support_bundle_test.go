@@ -16,6 +16,7 @@ import (
 )
 
 var _ = Describe("WeightsAndBiases supportBundle schema", func() {
+	// Envtest teardown removes these fixtures because this webhook suite has no retention reconciler.
 	newWandb := func(name string) *appsv2.WeightsAndBiases {
 		wandb := &appsv2.WeightsAndBiases{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
 		wandb.Spec.Wandb.Hostname = "https://wandb.example.com"
@@ -27,7 +28,6 @@ var _ = Describe("WeightsAndBiases supportBundle schema", func() {
 		ctx := context.Background()
 		wandb := newWandb("support-bundle-defaults")
 		Expect(k8sClient.Create(ctx, wandb)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, wandb)
 
 		stored := &appsv2.WeightsAndBiases{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(wandb), stored)).To(Succeed())
@@ -61,7 +61,6 @@ var _ = Describe("WeightsAndBiases supportBundle schema", func() {
 		wandb := newWandb("support-bundle-explicit-off")
 		wandb.Spec.SupportBundle.Enabled = ptr.To(false)
 		Expect(k8sClient.Create(ctx, wandb)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, wandb)
 
 		stored := &appsv2.WeightsAndBiases{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(wandb), stored)).To(Succeed())
@@ -78,7 +77,6 @@ var _ = Describe("WeightsAndBiases supportBundle schema", func() {
 		obj := &unstructured.Unstructured{Object: raw}
 		obj.SetGroupVersionKind(appsv2.GroupVersion.WithKind("WeightsAndBiases"))
 		Expect(k8sClient.Create(ctx, obj)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, wandb)
 
 		stored := &appsv2.WeightsAndBiases{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(wandb), stored)).To(Succeed())
@@ -97,7 +95,6 @@ var _ = Describe("WeightsAndBiases supportBundle schema", func() {
 		selectors := []appsv2.SupportBundleResourceSelector{{Kind: "WeightsAndBiases", Resource: "weightsandbiases.apps.wandb.com", LabelSelector: "app=wandb"}}
 		wandb.Spec.SupportBundle.SelectedResources.Selectors = selectors
 		Expect(k8sClient.Create(ctx, wandb)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, wandb)
 
 		stored := &appsv2.WeightsAndBiases{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(wandb), stored)).To(Succeed())
@@ -150,7 +147,6 @@ var _ = Describe("WeightsAndBiases supportBundle schema", func() {
 			{Resource: "mysqlclusters.moco.cybozu.com", Namespace: "mysql"},
 		}
 		Expect(k8sClient.Create(context.Background(), wandb)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, context.Background(), wandb)
 
 		errs, warnings := validateSupportBundleSpec(wandb, nil)
 		Expect(errs).To(BeEmpty())
