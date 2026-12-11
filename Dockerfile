@@ -7,7 +7,7 @@ FROM --platform=$BUILDPLATFORM golang:1.27.4 AS build-base
 
 FROM build-base AS watchtower
 ARG TARGETARCH
-ARG WATCHTOWER_VERSION=v0.15.0
+ARG WATCHTOWER_VERSION=v0.15.5
 WORKDIR /release
 RUN set -eu; \
     files="https://artifactregistry.googleapis.com/download/v1/projects/wandb-production/locations/us/repositories/watchtower-releases/files"; \
