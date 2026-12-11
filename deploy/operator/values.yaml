@@ -8,7 +8,7 @@ openshift:
 wandb-operator:
   image:
     repository: us-docker.pkg.dev/wandb-production/public/wandb/operator
-    tag: 2.0.0-beta.9
+    tag: 2.0.0-beta.10
   containers:
     operator:
       command:
@@ -221,6 +221,9 @@ victoria-metrics-operator:
   podSecurityContext:
     seccompProfile:
       type: RuntimeDefault
+  # Its webhook isn't serving yet when Helm creates the telemetry CRs on first install
+  admissionWebhooks:
+    policy: Ignore
   crds:
     # Install Victoria CRDs through Helm's CRD phase so telemetry resources
     # in this chart can be created in the same release.
@@ -276,6 +279,7 @@ telemetry:
   scrape:
     enabled: true
     kubeletCadvisor: true
+    kubeletVolumeStats: true
     operators: true
     wandbApi: true
     infrastructure: true

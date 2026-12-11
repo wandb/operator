@@ -260,15 +260,19 @@ os.putenv("PATH", "./bin:" + os.getenv("PATH"))
 load("ext://helm_resource", "helm_repo", "helm_resource")
 
 def operator_dockerfile():
-    lines = [
+    lines = []
+    if ADMIN_CONSOLE_ENABLED:
+        # BuildKit reuses the release download stage and skips the production image.
+        lines.append(str(read_file("Dockerfile")))
+    lines.extend([
         "FROM registry.access.redhat.com/ubi9/ubi",
         "",
         "ADD tilt_bin/manager /manager",
         "ADD tilt_bin/crd-installer /crd-installer",
-    ]
+    ])
 
     if ADMIN_CONSOLE_ENABLED:
-        lines.append("COPY tilt_bin/watchtower /watchtower")
+        lines.append("COPY --from=watchtower /release/watchtower /watchtower")
 
     if GRAFANA_PLUGINS_ENABLED:
         lines.append("COPY tilt_bin/grafana-plugins /opt/wandb/grafana-plugins")
@@ -293,7 +297,7 @@ def binary():
     return "CGO_ENABLED=0 GOOS=linux GO111MODULE=on go build -o tilt_bin/manager ./cmd/manager && CGO_ENABLED=0 GOOS=linux GO111MODULE=on go build -o tilt_bin/crd-installer ./cmd/crd-installer"
 
 
-def managed_endpoint_resource(name, anchor_object, deps, local_port, remote_port, link_name, pod_selector, labels, local_host="localhost"):
+def managed_endpoint_resource(name, anchor_object, deps, local_port, remote_port, link_name, pod_selector, labels, local_host="localhost", link_path="", links=[]):
     k8s_resource(
         new_name=name,
         objects=[anchor_object],
@@ -301,8 +305,9 @@ def managed_endpoint_resource(name, anchor_object, deps, local_port, remote_port
         extra_pod_selectors=[pod_selector],
         resource_deps=deps,
         port_forwards=[
-            port_forward(local_port, remote_port, name=link_name, host=local_host),
+            port_forward(local_port, remote_port, name=link_name, link_path=link_path, host=local_host),
         ],
+        links=links,
         labels=labels,
     )
 
@@ -625,20 +630,11 @@ local_resource(
     labels=[GROUP_WANDB_OPERATOR],
 )
 
-if ADMIN_CONSOLE_ENABLED:
-    local_resource(
-        "Watchtower-Download",
-        # Match the architecture used by binary(), including any GOARCH override.
-        cmd='mkdir -p tilt_bin && GH_TOKEN=$(gh auth token) make download-watchtower WATCHTOWER_ARCH="$(go env GOARCH)" WATCHTOWER_BINARY=tilt_bin/watchtower',
-        deps=["Makefile"],
-        labels=[GROUP_WANDB_OPERATOR],
-    )
-
 if GRAFANA_PLUGINS_ENABLED:
     local_resource(
         "Grafana-Plugins-Download",
         cmd="make download-grafana-plugins GRAFANA_PLUGINS_DIR=tilt_bin/grafana-plugins",
-        deps=["Makefile"],
+        deps=["Makefile", "hack/scripts/download-grafana-plugins.sh"],
         labels=[GROUP_WANDB_OPERATOR],
     )
 
@@ -860,8 +856,6 @@ helm_resource(
 )
 
 operator_deps = ["Operator-Chart-Deps", "Operator-Build"]
-if ADMIN_CONSOLE_ENABLED:
-    operator_deps.append("Watchtower-Download")
 if GRAFANA_PLUGINS_ENABLED:
     operator_deps.append("Grafana-Plugins-Download")
 operator_deps.append("cert-manager")
@@ -1025,6 +1019,21 @@ if as_bool(settings.get("includeCR")):
             labels=[GROUP_WANDB_APP],
         )
 
+    wandb_endpoint_links = []
+    if ADMIN_CONSOLE_ENABLED:
+        wandb_endpoint_links.append(link(url_origin(WANDB_HOSTNAME) + "/console/", "Console"))
+        local_resource(
+            "Console-Password",
+            ("pw=$(kubectl get secret -n %s -l %s -o jsonpath='{.items[*].data.password}') || exit 1; " +
+             "[ -n \"$pw\" ] || { echo 'Console password Secret not found yet; retry once the operator has reconciled.' >&2; exit 1; }; " +
+             "printf '%%s' \"$pw\" | base64 -d && echo") % (
+                shell_quote(WANDB_NAMESPACE),
+                shell_quote("weightsandbiases.apps.wandb.com/name=%s,weightsandbiases.apps.wandb.com/component=watchtower" % WANDB_NAME),
+            ),
+            auto_init=False,
+            labels=[GROUP_WANDB_APP],
+        )
+
     if LOCAL_NETWORKING_MODE == "gateway":
         managed_endpoint_resource(
             name="Wandb-Endpoint",
@@ -1034,6 +1043,7 @@ if as_bool(settings.get("includeCR")):
             remote_port=WANDB_ENDPOINT_PORT,
             link_name="W&B gateway",
             local_host=WANDB_ENDPOINT_HOST,
+            links=wandb_endpoint_links,
             pod_selector={
                 "app.kubernetes.io/instance": "nginx-gateway-fabric",
                 "app.kubernetes.io/managed-by": "nginx-gateway-fabric-nginx",
@@ -1050,6 +1060,7 @@ if as_bool(settings.get("includeCR")):
             remote_port=80,
             link_name="W&B ingress",
             local_host=WANDB_ENDPOINT_HOST,
+            links=wandb_endpoint_links,
             pod_selector={
                 "app.kubernetes.io/component": "controller",
                 "app.kubernetes.io/instance": "ingress-nginx",
@@ -1066,6 +1077,7 @@ if settings.get("observabilityMode") == "full":
         local_port=3000,
         remote_port=3000,
         link_name="Grafana",
+        link_path="/console/grafana/",
         pod_selector={"app": "grafana"},
         labels=[GROUP_TELEMETRY],
     )
@@ -1076,6 +1088,7 @@ if settings.get("observabilityMode") == "full":
         local_port=8428,
         remote_port=8429,
         link_name="VictoriaMetrics UI",
+        link_path="/vmui/",
         pod_selector={
             "app.kubernetes.io/name": "vmsingle",
             "app.kubernetes.io/instance": "victoria-instance",
@@ -1088,7 +1101,8 @@ if settings.get("observabilityMode") == "full":
         deps=["wandb-operator"],
         local_port=9428,
         remote_port=9428,
-        link_name="VictoriaLogs",
+        link_name="VictoriaLogs UI",
+        link_path="/select/vmui/",
         pod_selector={
             "app.kubernetes.io/name": "vlsingle",
             "app.kubernetes.io/instance": "victoria-logs",
@@ -1101,7 +1115,8 @@ if settings.get("observabilityMode") == "full":
         deps=["wandb-operator"],
         local_port=10428,
         remote_port=10428,
-        link_name="VictoriaTraces",
+        link_name="VictoriaTraces UI",
+        link_path="/select/vmui/",
         pod_selector={
             "app.kubernetes.io/name": "vtsingle",
             "app.kubernetes.io/instance": "victoria-traces",
@@ -1109,9 +1124,52 @@ if settings.get("observabilityMode") == "full":
         labels=[GROUP_TELEMETRY],
     )
 
+if as_bool(settings.get("includeCR")) and ((WANDB_CR_CONTENT.get("spec") or {}).get("supportBundle") or {}).get("enabled", True) != False:
+    support_bundle_kubectl = "command -v kubectl >/dev/null || { echo 'kubectl is required' >&2; exit 1; }; kubectl() { command kubectl --context %s --request-timeout=30s \"$@\"; }; " % shell_quote(currentContext)
+    support_bundle_cr = "-n %s weightsandbiases.apps.wandb.com/%s" % (shell_quote(WANDB_NAMESPACE), shell_quote(WANDB_NAME))
+    # Victoria runs in both forward and full mode, but only full mode has the Telemetry-Endpoint-* resources
+    support_bundle_victoria_wait = ""
+    if settings.get("observabilityMode") != "off":
+        support_bundle_victoria_wait = (
+            "n=0; until [ \"$(kubectl -n %s get pods -l 'app.kubernetes.io/name in (vmsingle,vlsingle,vtsingle)' " % shell_quote(WANDB_NAMESPACE) +
+            "-o jsonpath='{range .items[*]}{.status.conditions[?(@.type==\"Ready\")].status}{\"\\n\"}{end}' | grep -c True)\" -ge 3 ]; " +
+            "do [ $((n+=1)) -le 360 ] || { echo 'timed out waiting for Victoria' >&2; exit 1; }; echo 'waiting for VictoriaMetrics, VictoriaLogs and VictoriaTraces...'; sleep 5; done; "
+        )
+    # status.supportBundle.ready only means the CronJob exists; a run also needs the bucket to upload to
+    local_resource(
+        "Support-Bundle-Ready",
+        cmd=(
+            support_bundle_kubectl + support_bundle_victoria_wait +
+            "n=0; until [ \"$(kubectl get %s -o jsonpath='{.status.supportBundle.ready}/{.status.objectStoreStatus.default.ready}')\" = true/true ]; " % support_bundle_cr +
+            "do [ $((n+=1)) -le 360 ] || { echo 'timed out waiting for the support-bundle CronJob and object store' >&2; exit 1; }; echo 'waiting for the support-bundle CronJob and object store...'; sleep 5; done; " +
+            "kubectl get %s -o jsonpath='{.status.supportBundle}' && echo; " % support_bundle_cr +
+            "blocked=$(kubectl get %s -o jsonpath='{.status.supportBundle.blockedReason}'); " % support_bundle_cr +
+            "[ -z \"$blocked\" ] || { echo \"blocked: $blocked\" >&2; exit 1; }"
+        ),
+        resource_deps=["Wandb"],
+        allow_parallel=True,
+        labels=[GROUP_WANDB_APP],
+    )
+    local_resource(
+        "Support-Bundle-Run",
+        cmd=(
+            support_bundle_kubectl +
+            "cronjob=$(kubectl get %s -o jsonpath='{.status.supportBundle.cronJob}') && " % support_bundle_cr +
+            "job=support-bundle-tilt-$(date +%s) && " +
+            "kubectl -n %s create job --from=cronjob/$cronjob $job && { " % shell_quote(WANDB_NAMESPACE) +
+            "n=0; until [ -n \"$(kubectl -n %s get job $job -o jsonpath='{.status.succeeded}{.status.failed}')\" ]; " % shell_quote(WANDB_NAMESPACE) +
+            "do [ $((n+=1)) -le 780 ] || { echo 'timed out waiting for the Job' >&2; exit 1; }; sleep 5; done; } && " +
+            "kubectl -n %s logs job/$job --tail=40; " % shell_quote(WANDB_NAMESPACE) +
+            "[ \"$(kubectl -n %s get job $job -o jsonpath='{.status.succeeded}')\" = 1 ]" % shell_quote(WANDB_NAMESPACE)
+        ),
+        auto_init=False,
+        trigger_mode=TRIGGER_MODE_MANUAL,
+        resource_deps=["Support-Bundle-Ready"],
+        allow_parallel=True,
+        labels=[GROUP_WANDB_APP],
+    )
+
 docker_only = ["./tilt_bin/manager", "./tilt_bin/crd-installer"]
-if ADMIN_CONSOLE_ENABLED:
-    docker_only.append("./tilt_bin/watchtower")
 if GRAFANA_PLUGINS_ENABLED:
     docker_only.append("./tilt_bin/grafana-plugins")
 

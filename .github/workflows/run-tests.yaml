@@ -11,7 +11,10 @@ on:
 jobs:
   westest-workflow:
     name: WESTest workflow checks
-    runs-on: ubuntu-latest
+    # Temporarily paused while AWS nightly scenarios are disabled.
+    # TODO: Remove this guard when AWS scenarios are re-enabled later this week.
+    if: ${{ false }}
+    runs-on: ${{ vars.RUNNER_LIGHT || 'ubuntu-latest' }}
     permissions:
       contents: read
     steps:
@@ -21,13 +24,13 @@ jobs:
 
   test:
     name: Test
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LIGHT || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Setup Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: 1.27.2
+          go-version: 1.27.4
       - name: Install dependencies
         run: go mod download
       - name: Install Ginkgo
@@ -53,25 +56,25 @@ jobs:
 
   build:
     name: Build
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LIGHT || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Setup Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: 1.27.2
+          go-version: 1.27.4
       - name: Build
         run: make build
 
   dependency-check:
     name: Dependency Check
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LIGHT || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Setup Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: 1.27.2
+          go-version: 1.27.4
       - name: Install dependencies
         run: go mod download
       - name: Check for changes in go.mod or go.sum
