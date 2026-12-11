@@ -34,7 +34,7 @@ connection to a registry or service endpoint.
 | — (extends `externalMysqlCheck`) | `spec.mysql.*.externalMysql` | connection | The server is MySQL 8.0.0 or newer. | ✅ |
 | — (extends `externalMysqlCheck`) | `spec.mysql.*.externalMysql` | connection | The user has the schema-level DDL and DML privileges that W&B migrations need. | ✅ |
 | — (extends `externalMysqlCheck`) | `spec.mysql.*.externalMysql` | connection | The database uses `utf8mb4`/`utf8mb4_general_ci`; other values produce a passing advisory. Server defaults are also reported. | ✅ |
-| `externalMysqlInClusterCheck` | `spec.mysql.*.externalMysql` | cluster (creates a probe pod) | A probe pod in the CR's namespace opens a TCP connection to `host:port`. This means the app's network path works: cluster DNS, VPC-only hosts, and egress policies. No credentials are sent. | 🚧 `feat/Read-only-K8s-access-preflight` |
+| `externalMysqlInClusterCheck` | `spec.mysql.*.externalMysql` | cluster (creates a probe pod) | A probe pod in the CR's namespace opens a TCP connection to `host:port`. This means the app's network path works: cluster DNS, VPC-only hosts, and egress policies. No credentials are sent. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
 | `managedMysqlApisCheck` | `spec.mysql.*.managedMysql` | cluster | The MOCO `MySQLCluster` API (`moco.cybozu.com/v1beta2`) is served, so the MOCO operator is installed. | ✅ |
 
 ## Redis
