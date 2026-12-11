@@ -70,7 +70,7 @@ The arguments to `typedCheck` are:
 | name | The constant above. Users also pass it in the `skipPreflights` annotation. |
 | CR field | Dotted path that triggers the check when present. Use `*` for instance-map keys (`spec.mysql.*.externalMysql`); `spec.kafka` is not a map, so it needs no `*`. The value at this path is decoded into your function's spec type, so the two must match. |
 | type | `TypeStatic` (inspects the CR only), `TypeCluster` (queries the Kubernetes API), or `TypeConnection` (dials a service from wherever the check runs). |
-| resource reqs | `ReqReadOnly`, `ReqReadWrite`, or `ReqResourceCreate`. `wsm` asks the user before running any `ReqResourceCreate` check. A check that creates a preflight pod in the cluster must declare it. |
+| resource reqs | `ReqReadOnly`, `ReqReadWrite`, `ReqAuthorizationReview`, or `ReqResourceCreate`. `ReqAuthorizationReview` creates only non-persistent `SelfSubjectAccessReview` evaluation requests. `wsm` asks the user before running any `ReqResourceCreate` check. A check that creates a preflight pod in the cluster must declare it. |
 | run func | Your `Run...` function. `typedCheck` adapts it to the registry's untyped signature. |
 
 ### Mutually exclusive setup options: `typedVariantCheck`

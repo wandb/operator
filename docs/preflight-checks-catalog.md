@@ -68,6 +68,12 @@ connection to a registry or service endpoint.
 | — | managed components with a custom namespace | cluster | The custom namespace exists and the operator watches it. | |
 | `clusterCapacityCheck` | `spec` | cluster | Some nodes are ready, schedulable, and tolerated by `spec.tolerations`. Together they have enough allocatable CPU and memory for the manifest's requests at `spec.size`, and every pod fits on at least one node. Pods already running are ignored, so a pass is necessary but not sufficient. | 🚧 `feat/Read-only-K8s-access-preflight` |
 
+## Installer authorization
+
+| Check | CR field | Type | A pass confirms | Implemented |
+|---|---|---|---|---|
+| `installerPermissionsCheck` | `spec` | cluster (authorization review) | The kube context, API server, and OpenAPI endpoint respond, and the current installer identity may create or update the operator chart's required namespaces, CRDs, RBAC, admission resources, namespaced resources, and W&B CR. Existing ServiceAccounts selected by the CR are readable. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
+
 ## Networking
 
 | Check | CR field | Type | A pass confirms | Implemented |

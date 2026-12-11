@@ -62,12 +62,13 @@ func TestRegistryConsistency(t *testing.T) {
 		}
 		for _, req := range check.ResourceReqs {
 			switch req {
-			case ReqReadOnly, ReqReadWrite, ReqResourceCreate:
+			case ReqReadOnly, ReqReadWrite, ReqAuthorizationReview, ReqResourceCreate:
 			default:
 				t.Errorf("Checks[%q] has unknown ResourceReq %q", name, req)
 			}
 		}
-		if check.Requires(ReqReadOnly) && (check.Requires(ReqReadWrite) || check.Requires(ReqResourceCreate)) {
+		if check.Requires(ReqReadOnly) && (check.Requires(ReqReadWrite) ||
+			check.Requires(ReqAuthorizationReview) || check.Requires(ReqResourceCreate)) {
 			t.Errorf("Checks[%q] is readOnly but also declares %v", name, check.ResourceReqs)
 		}
 	}

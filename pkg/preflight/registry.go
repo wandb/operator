@@ -66,6 +66,7 @@ const (
 	KubernetesCompatibilityCheck                 = "kubernetesCompatibilityCheck"
 	CertManagerAPIsCheck                         = "certManagerAPIsCheck"
 	GatewayAPIsCheck                             = "gatewayAPIsCheck"
+	InstallerPermissionsCheck                    = "installerPermissionsCheck"
 	ReleaseCompatibilityCheck                    = "releaseCompatibilityCheck"
 	ObjectStoreClientPathCheck                   = "objectStoreClientPathCheck"
 )
@@ -339,6 +340,8 @@ var Checks = map[string]Check{
 		[]ResourceReq{ReqReadOnly}, RunCertManagerAPIsCheck),
 	GatewayAPIsCheck: typedCheck(GatewayAPIsCheck, "spec.networking", TypeCluster,
 		[]ResourceReq{ReqReadOnly}, RunGatewayAPIsCheck),
+	InstallerPermissionsCheck: typedCheck(InstallerPermissionsCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqAuthorizationReview}, RunInstallerPermissionsCheck),
 }
 
 func withNamespaceDependency(c Check) Check {

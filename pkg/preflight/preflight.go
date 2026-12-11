@@ -48,9 +48,10 @@ const (
 type ResourceReq string
 
 const (
-	ReqReadOnly       ResourceReq = "readOnly"
-	ReqReadWrite      ResourceReq = "readWrite"
-	ReqResourceCreate ResourceReq = "resourceCreate"
+	ReqReadOnly            ResourceReq = "readOnly"
+	ReqReadWrite           ResourceReq = "readWrite"
+	ReqAuthorizationReview ResourceReq = "authorizationReview"
+	ReqResourceCreate      ResourceReq = "resourceCreate"
 )
 
 // FailureKind says whether a FAIL depends on where the check ran.
@@ -89,6 +90,15 @@ type Env struct {
 	// Discovery reads the Kubernetes server version and served API resources.
 	// Nil makes checks that require discovery report unknown.
 	Discovery KubernetesDiscovery
+	// OpenAPIProbe verifies that the API server's OpenAPI endpoint responds.
+	// Installer-side callers provide it; the operator reconciler leaves it nil.
+	OpenAPIProbe OpenAPIProbe
+	// AuthorizationReviews evaluates the current caller's Kubernetes permissions.
+	// It creates SelfSubjectAccessReview requests, which do not persist cluster resources.
+	AuthorizationReviews SelfSubjectAccessReviewer
+	// InstallerPermissions identifies an installer-side run. Nil makes installer-only
+	// checks skip when invoked by the operator reconciler.
+	InstallerPermissions *InstallerPermissionsContext
 	// Wandb is the application configuration shared by field-level checks that need to compare a service with the
 	// target server release or feature flags. Nil means the caller only supplied the matched CR field.
 	Wandb *apiv2.WandbAppSpec
