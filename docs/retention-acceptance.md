@@ -26,18 +26,15 @@ or replace the executable inside its container.
 
 CI rollout prerequisites:
 
-- Merge operator PR #438 before the retention PR; the latter is stacked on it.
 - Merge [WESTest PR #67](https://github.com/wandb/westest/pull/67), publish a
   WESTest container containing the scenarios, and set the operator repository
   variable `WESTEST_RETENTION_IMAGE_TAG` to that published tag. Manual and
   reusable invocations can override it with `westest_image_tag`. Setup fails
   clearly if no tag is configured; a missing scenario is also a hard failure.
   WESTest 0.5.2 predates the retention scenarios and cannot run this gate.
-- The existing `WESTEST_APP_ID` / `WESTEST_APP_PRIVATE_KEY` app needs read access
-  to `wandb/watchtower` for local operator image assets.
-- Use the existing eight-core runner pool. Fork PRs keep unit/envtest coverage;
-  draft and Dependabot PR runs also skip provisioning, matching PR WESTest's
-  credential requirements. Maintainers can dispatch acceptance explicitly.
+- Checkout builds fetch Watchtower from the public release registry. Retention
+  scenarios use the same heavy runner pool as PR WESTest. Draft, fork, and
+  Dependabot PRs skip provisioning. Maintainers can dispatch acceptance explicitly.
 
 Only the existing public-safe summary is uploaded. Inventory digests, cluster
 state, logs and kubeconfigs stay in the private run artifacts. The operator

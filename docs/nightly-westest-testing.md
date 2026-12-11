@@ -33,10 +33,12 @@ and attempts to select a cloud scenario on another ref fail during setup. There
 is no pull-request trigger for these provisioning tests.
 
 The separate [PR WESTest workflow](pr-westest-testing.md) runs seven local
-Kind scenarios against the PR's operator checkout without publishing an operator
-image or chart.
+Kind scenarios against the PR's operator checkout. Its airgap scenarios are
+temporarily excluded because dependency mirroring hits Docker Hub's anonymous
+pull limits. The external datastore scenario is also excluded from PR runs
+pending a separate investigation into its provisioning failure.
 
-The local matrix covers external datastores, authenticated proxy egress, and
+The nightly local matrix covers external datastores, authenticated proxy egress, and
 TLS-intercepting proxy CA trust alongside the baseline routing and OIDC checks.
 `local-kind-app-test-data` is not yet enabled for nightly use.
 
@@ -197,14 +199,16 @@ Docker action copies it to a private, read-only mount and sets both
 `GOOGLE_APPLICATION_CREDENTIALS` and `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` to
 the container path. This supports Terraform, gcloud and GKE authentication
 throughout provisioning and teardown without passing a short-lived standalone
-access token. Tests target `playground-111` in `us-central1` with
+access token. Tests target `playground-111` in `us-west1` with
 `WESTEST_CLOUD_OPT_IN=1`.
 
 The managed-certificate Ingress and both managed-certificate Gateway scenarios
 use WESTest's default Cloud DNS zone `westest-gcp` (`westest-gcp.wandb.ml`) in
 `playground-111`. That zone must be publicly delegated. The CI identity needs
-the existing DNS and Certificate Manager permissions, and the provider-services
-scenario also needs Cloud SQL and Memorystore permissions. These are declared in
+the existing DNS and Certificate Manager permissions. The Gateway scenarios also
+need project IAM read access and permission to grant ExternalDNS `roles/dns.reader`.
+The provider-services scenario needs Cloud SQL and Memorystore permissions.
+These are declared in
 [core's WESTest provisioning permissions](https://github.com/wandb/core/blob/master/terraform/terraform-workspaces/modules/westest-ci/provisioning-permissions.md).
 No additional workflow secrets or DNS inputs are required for the default zone.
 
@@ -221,9 +225,7 @@ adds no required repository secret for cleanup recovery.
    `westest-gcp`, restrict deployments to main, and add any desired reviewers.
    Merely naming an environment in YAML does not configure these protections.
 3. Confirm `ubuntu-latest-8-cores` is available. For build mode, retain
-   `CI_WORKLOAD_IDENTITY_PROVIDER`, `CI_WORKLOAD_IDENTITY_SERVICE_ACCOUNT`,
-   `WESTEST_APP_ID`, and `WESTEST_APP_PRIVATE_KEY`. The App credentials are used
-   by the build to fetch watchtower; setup and scenario jobs do not need them.
+   `CI_WORKLOAD_IDENTITY_PROVIDER` and `CI_WORKLOAD_IDENTITY_SERVICE_ACCOUNT`.
 4. Merge the workflow, then dispatch the GCP scenarios on main against a known
    published chart. Confirm OIDC login, provisioning, validators and teardown,
    including Cloud SQL/Memorystore and all three managed-certificate paths.

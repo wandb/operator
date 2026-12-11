@@ -54,6 +54,7 @@ rules:
   - pods/exec
   verbs:
   - create
+  - get
 - apiGroups:
   - admissionregistration.k8s.io
   resources:
@@ -482,6 +483,7 @@ rules:
   - storage.k8s.io
   resources:
   - storageclasses
+  - volumeattachments
   verbs:
   - get
   - list

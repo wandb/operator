@@ -28,9 +28,23 @@ def write_private(path, content):
 
 
 def docker_args(root, provider, env, operator_repo=None):
+    work = root / "work"
+    airgap = provider == "local" and env.get("SCENARIO") in {
+        "local-kind-airgap", "local-kind-airgap-enforce",
+    }
+    if airgap:
+        work = work.resolve()
+    container_work = work if airgap else Path("/work")
     args = ["docker", "run", "--rm", "--init", "--mount",
-            f"type=bind,src={root / 'work'},dst=/work",
-            "--env", "WESTEST_ARTIFACT_ROOT=/work/artifacts"]
+            f"type=bind,src={work},dst={container_work}",
+            "--env", f"WESTEST_ARTIFACT_ROOT={container_work / 'artifacts'}"]
+    if airgap:
+        # The sibling registry bind-mounts TLS files through Terraform module
+        # symlinks into WESTest's asset cache. Keep both the artifacts and cache
+        # at the same absolute paths for the host Docker daemon and container.
+        args += ["--workdir", str(container_work),
+                 "--env", f"WESTEST_WSM_REPO={container_work}",
+                 "--env", f"XDG_CACHE_HOME={container_work / 'cache'}"]
     if provider == "local":
         args += ["--network", "host", "--mount",
                  "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock"]
@@ -63,7 +77,7 @@ def docker_args(root, provider, env, operator_repo=None):
                  "--env", "GOOGLE_APPLICATION_CREDENTIALS=/credentials/google.json",
                  "--env", "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=/credentials/google.json",
                  "--env", "WESTEST_GCP_PROJECT_ID=playground-111",
-                 "--env", "WESTEST_GCP_REGION=us-central1"]
+                 "--env", "WESTEST_GCP_REGION=us-west1"]
     else:
         raise ValueError(f"Unsupported provider: {provider!r}")
     if provider != "local":

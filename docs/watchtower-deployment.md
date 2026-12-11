@@ -7,31 +7,20 @@ separately.
 
 ## Packaging: one image, two entrypoints
 
-Watchtower is **not** a separate image to pull, mirror and version. Its binary is
-copied into the operator image at build time and sits next to `/manager`:
+The operator Dockerfile downloads the Linux archive for the image architecture
+from the public `watchtower-releases` repository in Google Artifact Registry,
+verifies its SHA-256 checksum, and copies the executable into the image at
+`/watchtower`. The released binary includes the Watchtower frontend.
 
-```dockerfile
-ARG WATCHTOWER_IMAGE=us-docker.pkg.dev/wandb-production/public/wandb/watchtower
-ARG WATCHTOWER_VERSION=0.11.0
-...
-FROM ${WATCHTOWER_IMAGE}:${WATCHTOWER_VERSION} AS watchtower
-...
-COPY --from=watchtower /watchtower .
-```
-
-The binary is lifted from the published Watchtower image rather than rebuilt from
-Go source, because it embeds a Next.js static export — building it here would mean
-carrying the Watchtower frontend, a Node toolchain and a circular module
-dependency (Watchtower already depends on `github.com/wandb/operator`).
-
-Pin a different release with:
+The `WATCHTOWER_VERSION` build argument defaults to the tag pinned in the
+Dockerfile. To build with another published tag, run:
 
 ```bash
-make docker-build WATCHTOWER_VERSION=0.12.0
+make docker-build WATCHTOWER_VERSION=v0.15.1
 ```
 
 The Application the operator synthesizes selects the second entrypoint with
-`command: ["/console"]` and `args: ["--port", "8080"]` — the binary's own
+`command: ["/watchtower"]` and `args: ["--port", "8080"]` — the binary's own
 default port is 9090, which would not match the Service or the probes.
 
 ### How the operator knows its own image

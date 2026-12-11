@@ -39,11 +39,6 @@ on:
       app_version:
         type: string
         default: ''
-    secrets:
-      WESTEST_APP_ID:
-        required: true
-      WESTEST_APP_PRIVATE_KEY:
-        required: true
 
 permissions:
   contents: read
@@ -54,13 +49,12 @@ concurrency:
 
 jobs:
   setup:
-    # Match PR WESTest's private Watchtower access requirements.
     if: >-
       ${{ github.event_name != 'pull_request' ||
           (!github.event.pull_request.draft &&
            github.event.pull_request.head.repo.full_name == github.repository &&
            github.actor != 'dependabot[bot]') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LIGHT || 'ubuntu-latest' }}
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       app_version: ${{ steps.application.outputs.app_version }}
@@ -91,7 +85,7 @@ jobs:
 
   scenario:
     needs: setup
-    runs-on: ubuntu-latest-8-cores
+    runs-on: ${{ vars.RUNNER_HEAVY || 'ubuntu-latest-8-cores' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -101,23 +95,9 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
-      - name: Mint a token to read Watchtower releases
-        id: token
+      - name: Download Grafana plugins
         if: inputs.operator_version == ''
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
-        with:
-          app-id: ${{ secrets.WESTEST_APP_ID }}
-          private-key: ${{ secrets.WESTEST_APP_PRIVATE_KEY }}
-          owner: wandb
-          repositories: watchtower
-          permission-contents: read
-      - name: Prepare local operator image assets
-        if: inputs.operator_version == ''
-        env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
-        run: |
-          make download-watchtower WATCHTOWER_ARCH=amd64
-          make download-grafana-plugins
+        run: make download-grafana-plugins
       - name: Run the isolated Kind scenario
         uses: ./.github/actions/westest-run
         with:

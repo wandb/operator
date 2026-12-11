@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	v1 "github.com/wandb/operator/api/v1"
 	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity"
 	"github.com/wandb/operator/internal/controller/infra/managed/kafka/bufstream"
@@ -30,9 +31,12 @@ import (
 	"github.com/wandb/operator/internal/controller/infra/managed/redis/opstree"
 	"github.com/wandb/operator/internal/controller/retention"
 	"github.com/wandb/operator/internal/logx"
+	"github.com/wandb/operator/pkg/observability/supportbundle"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -84,6 +88,7 @@ func (d *WeightsAndBiasesCustomDefaulter) Default(ctx context.Context, obj runti
 	if wandb.Spec.Size == "" {
 		wandb.Spec.Size = appsv2.SizeDev
 	}
+	wandb.Spec.Size = wandb.Spec.Size.Canonical()
 
 	if wandb.Spec.RetentionPolicy.OnDelete == "" {
 		wandb.Spec.RetentionPolicy.OnDelete = appsv2.DetachOnDelete
@@ -392,6 +397,9 @@ func validateSpec(_ context.Context, newWandb, oldWandb *appsv2.WeightsAndBiases
 	allErrors = append(allErrors, networkingErrors...)
 	warnings = append(warnings, networkingWarnings...)
 	allErrors = append(allErrors, validateProxySpec(newWandb)...)
+	supportBundleErrors, supportBundleWarnings := validateSupportBundleSpec(newWandb, oldWandb)
+	allErrors = append(allErrors, supportBundleErrors...)
+	warnings = append(warnings, supportBundleWarnings...)
 
 	if len(allErrors) == 0 {
 		return warnings, nil
@@ -402,6 +410,43 @@ func validateSpec(_ context.Context, newWandb, oldWandb *appsv2.WeightsAndBiases
 		newWandb.Name,
 		allErrors,
 	)
+}
+
+// validateSupportBundleSpec catches selector typos at apply time instead of in a failed collector Job
+func validateSupportBundleSpec(wandb, oldWandb *appsv2.WeightsAndBiases) (field.ErrorList, admission.Warnings) {
+	var errors field.ErrorList
+	var warnings admission.Warnings
+	if version := wandb.Spec.SupportBundle.Version; version != "" && ptr.Deref(wandb.Spec.SupportBundle.Enabled, false) && (oldWandb == nil ||
+		oldWandb.Spec.SupportBundle.Version != version || !ptr.Deref(oldWandb.Spec.SupportBundle.Enabled, false)) {
+		versionPath := field.NewPath("spec", "supportBundle", "version")
+		parsed, err := semver.NewVersion(version)
+		switch {
+		case err != nil:
+			warnings = append(warnings, fmt.Sprintf("%s: can't check %q is at least %s, which the collector needs",
+				versionPath, version, supportbundle.MinSupportBundleVersion))
+		case parsed.LessThan(semver.MustParse(supportbundle.MinSupportBundleVersion)):
+			errors = append(errors, field.Invalid(versionPath, version,
+				fmt.Sprintf("must be at least %s to accept the operator's collector flags", supportbundle.MinSupportBundleVersion)))
+		}
+	}
+	path := field.NewPath("spec", "supportBundle", "selectedResources", "selectors")
+	for i, selector := range wandb.Spec.SupportBundle.SelectedResources.Selectors {
+		if selector.Kind != "CustomResourceDefinition" && strings.EqualFold(selector.Kind, "CustomResourceDefinition") {
+			errors = append(errors, field.Invalid(path.Index(i).Child("kind"), selector.Kind, "must be spelled CustomResourceDefinition"))
+		}
+		if selector.Namespace != "" && selector.Namespace != wandb.Namespace &&
+			selector.Namespace != wandb.Status.TelemetryStatus.Connection.ManagedNamespace {
+			warnings = append(warnings, fmt.Sprintf("%s: the in-cluster collector can only read the install namespace %q and the telemetry namespace",
+				path.Index(i).Child("namespace"), wandb.Namespace))
+		}
+		if _, err := labels.Parse(selector.LabelSelector); err != nil {
+			errors = append(errors, field.Invalid(path.Index(i).Child("labelSelector"), selector.LabelSelector, err.Error()))
+		}
+		if _, err := fields.ParseSelector(selector.FieldSelector); err != nil {
+			errors = append(errors, field.Invalid(path.Index(i).Child("fieldSelector"), selector.FieldSelector, err.Error()))
+		}
+	}
+	return errors, warnings
 }
 
 func validateNotificationSpec(wandb *appsv2.WeightsAndBiases) field.ErrorList {

@@ -1,17 +1,16 @@
 # Image URL to use all building/pushing image targets
 IMG ?= controller:latest
 
-# Watchtower release whose binary is copied into the operator image as its second
-# entrypoint. Tag verbatim, leading "v" included. `make download-watchtower`
-# fetches it into WATCHTOWER_BINARY; the image build only copies that file.
-WATCHTOWER_VERSION ?= v0.14.0
-# The binary is arch-specific, so this also drives the image platform below.
-WATCHTOWER_ARCH ?= amd64
-WATCHTOWER_BINARY ?= watchtower
-
 # Grafana plugins baked into the operator image so Grafana never downloads them at runtime.
-GRAFANA_PLUGIN_VERSION ?= 0.33.1
-GRAFANA_PLUGIN_SHA256 ?= 849edf4d86a6555bbf3fdbe1c53ed719a6c51c3d69965dcc0384e2c129ad991a
+# https://github.com/VictoriaMetrics/victorialogs-datasource/releases
+GRAFANA_VICTORIALOGS_DATASOURCE_VERSION ?= 0.35.0
+GRAFANA_VICTORIALOGS_DATASOURCE_SHA256 ?= 9b172d73c1df0e5c6b2859244f072315f22a0144f9c41fc2cd3bea4e18b6b44d
+# https://github.com/grafana/metrics-drilldown/releases
+GRAFANA_METRICS_DRILLDOWN_VERSION ?= 3.0.0
+GRAFANA_METRICS_DRILLDOWN_SHA256 ?= 413f162e141b3eefce04511300b0cc1b60da51069a5517f6c02b7a36b87d3667
+# https://github.com/grafana/traces-drilldown/releases
+GRAFANA_TRACES_DRILLDOWN_VERSION ?= 3.2.1
+GRAFANA_TRACES_DRILLDOWN_SHA256 ?= 27dc3ea1a683e674b517cfe4528461e22d1442d042be727c5f298078af7792d6
 GRAFANA_PLUGINS_DIR ?= grafana-plugins
 
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
@@ -230,78 +229,25 @@ build-crd-installer: ## Build the crd-installer binary.
 run: manifests generate fmt vet ## Run the manager from your host.
 	go run ./cmd/manager
 
-# wandb/watchtower is private and no longer publishes a container image, so the
-# binary comes from its GitHub Release. A private repo's assets are not reachable
-# by their browser download URL — that 404s even with a token — so the release API
-# has to resolve the asset id first, then serve the bytes with
-# Accept: application/octet-stream.
-.PHONY: download-watchtower
-download-watchtower: ## Download the Watchtower binary into the repo root. Requires GH_TOKEN with read access to wandb/watchtower.
-	@command -v curl >/dev/null 2>&1 || { echo "curl is required but was not found." >&2; exit 1; }
-	@command -v jq >/dev/null 2>&1 || { echo "jq is required but was not found." >&2; exit 1; }
-	@if [ -z "$${GH_TOKEN:-}" ]; then \
-		echo "GH_TOKEN is required: wandb/watchtower is a private repository." >&2; \
-		echo "Locally: GH_TOKEN=\$$(gh auth token) make download-watchtower" >&2; \
-		exit 1; \
-	fi
-	@set -eu; \
-	api="https://api.github.com/repos/wandb/watchtower"; \
-	asset="watchtower-linux-$(WATCHTOWER_ARCH).tar.gz"; \
-	checksums="watchtower-linux-checksums.txt"; \
-	tmp="$$(mktemp -d)"; \
-	trap 'rm -rf "$$tmp"' EXIT; \
-	echo "Fetching $$asset from wandb/watchtower $(WATCHTOWER_VERSION)"; \
-	release="$$(curl -fsSL -H "Authorization: Bearer $$GH_TOKEN" \
-		"$$api/releases/tags/$(WATCHTOWER_VERSION)")"; \
-	for name in "$$asset" "$$checksums"; do \
-		id="$$(printf '%s' "$$release" | jq -r --arg n "$$name" '.assets[] | select(.name == $$n) | .id')"; \
-		if [ -z "$$id" ] || [ "$$id" = "null" ]; then \
-			echo "release $(WATCHTOWER_VERSION) has no asset named $$name" >&2; \
-			exit 1; \
-		fi; \
-		curl -fsSL -H "Authorization: Bearer $$GH_TOKEN" -H "Accept: application/octet-stream" \
-			-o "$$tmp/$$name" "$$api/releases/assets/$$id"; \
-	done; \
-	if command -v sha256sum >/dev/null 2>&1; then sha="sha256sum"; else sha="shasum -a 256"; fi; \
-	(cd "$$tmp" && grep "$$asset" "$$checksums" | $$sha -c -); \
-	tar -xzf "$$tmp/$$asset" -C "$$tmp"; \
-	mv "$$tmp/watchtower" "$(WATCHTOWER_BINARY)"; \
-	chmod 0755 "$(WATCHTOWER_BINARY)"; \
-	echo "Wrote $(WATCHTOWER_BINARY) (linux/$(WATCHTOWER_ARCH))"
-
 .PHONY: download-grafana-plugins
-download-grafana-plugins: ## Download the pinned VictoriaLogs Grafana plugin into GRAFANA_PLUGINS_DIR.
-	@command -v curl >/dev/null 2>&1 || { echo "curl is required but was not found." >&2; exit 1; }
-	@set -eu; \
-	plugin="victoriametrics-logs-datasource"; \
-	asset="$$plugin-v$(GRAFANA_PLUGIN_VERSION).tar.gz"; \
-	tmp="$$(mktemp -d)"; \
-	trap 'rm -rf "$$tmp"' EXIT; \
-	echo "Fetching $$asset"; \
-	curl -fsSL -o "$$tmp/$$asset" \
-		"https://github.com/VictoriaMetrics/victorialogs-datasource/releases/download/v$(GRAFANA_PLUGIN_VERSION)/$$asset"; \
-	if command -v sha256sum >/dev/null 2>&1; then sha="sha256sum"; else sha="shasum -a 256"; fi; \
-	(cd "$$tmp" && echo "$(GRAFANA_PLUGIN_SHA256)  $$asset" | $$sha -c -); \
-	tar -xzf "$$tmp/$$asset" -C "$$tmp"; \
-	rm -rf "$(GRAFANA_PLUGINS_DIR)"; \
-	mkdir -p "$(GRAFANA_PLUGINS_DIR)"; \
-	mv "$$tmp/$$plugin" "$(GRAFANA_PLUGINS_DIR)/$$plugin"; \
-	echo "Wrote $(GRAFANA_PLUGINS_DIR)/$$plugin $(GRAFANA_PLUGIN_VERSION)"
+download-grafana-plugins: ## Prepare the verified Grafana plugin bundle for offline installation.
+	@bash hack/scripts/download-grafana-plugins.sh "$(GRAFANA_PLUGINS_DIR)" \
+		"$(GRAFANA_VICTORIALOGS_DATASOURCE_VERSION)" "$(GRAFANA_VICTORIALOGS_DATASOURCE_SHA256)" \
+		"$(GRAFANA_METRICS_DRILLDOWN_VERSION)" "$(GRAFANA_METRICS_DRILLDOWN_SHA256)" \
+		"$(GRAFANA_TRACES_DRILLDOWN_VERSION)" "$(GRAFANA_TRACES_DRILLDOWN_SHA256)"
 
 # If you wish to build the manager image targeting other platforms you can use the --platform flag.
 # (i.e. docker build --platform linux/arm64). However, you must enable docker buildKit for it.
 # More info: https://docs.docker.com/develop/develop-images/build_enhancements/
+PLATFORM ?= linux/$(or $(WATCHTOWER_ARCH),amd64)
 .PHONY: docker-build
-docker-build: ## Build controller docker image. Run download-watchtower and download-grafana-plugins first.
-	@if [ ! -f "$(WATCHTOWER_BINARY)" ]; then \
-		echo "$(WATCHTOWER_BINARY) not found: run 'GH_TOKEN=\$$(gh auth token) make download-watchtower' first." >&2; \
-		exit 1; \
-	fi
-	@if [ ! -d "$(GRAFANA_PLUGINS_DIR)" ]; then \
-		echo "$(GRAFANA_PLUGINS_DIR) not found: run 'make download-grafana-plugins' first." >&2; \
-		exit 1; \
-	fi
-	$(CONTAINER_TOOL) build --platform linux/$(WATCHTOWER_ARCH) \
+docker-build: ## Build controller docker image. Run download-grafana-plugins first.
+	@for plugin in victoriametrics-logs-datasource grafana-metricsdrilldown-app grafana-exploretraces-app; do \
+		if [ ! -s "grafana-plugins/$$plugin/MANIFEST.txt" ]; then \
+			echo "Missing grafana-plugins/$$plugin: run 'make download-grafana-plugins' first." >&2; exit 1; \
+		fi; \
+	done
+	$(CONTAINER_TOOL) build --platform $(PLATFORM) $(if $(WATCHTOWER_VERSION),--build-arg WATCHTOWER_VERSION=$(WATCHTOWER_VERSION)) \
 		-t ${IMG} -f Dockerfile .
 
 .PHONY: docker-push
@@ -314,16 +260,13 @@ docker-push:
 # - have enabled BuildKit. More info: https://docs.docker.com/develop/develop-images/build_enhancements/
 # - be able to push the image to your registry (i.e. if you do not set a valid value via IMG=<myregistry/image:<tag>> then the export will fail)
 # To adequately provide solutions that are compatible with multiple platforms, you should consider using this option.
-PLATFORMS ?= linux/arm64,linux/amd64,linux/s390x,linux/ppc64le
+PLATFORMS ?= linux/arm64,linux/amd64
 .PHONY: docker-buildx
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
-	# copy existing Dockerfile and insert --platform=${BUILDPLATFORM} into Dockerfile.cross, and preserve the original Dockerfile
-	sed -e '1 s/\(^FROM\)/FROM --platform=\$$\{BUILDPLATFORM\}/; t' -e ' 1,// s//FROM --platform=\$$\{BUILDPLATFORM\}/' Dockerfile > Dockerfile.cross
 	- $(CONTAINER_TOOL) buildx create --name operator-builder
 	$(CONTAINER_TOOL) buildx use operator-builder
-	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --tag ${IMG} -f Dockerfile.cross .
+	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(if $(WATCHTOWER_VERSION),--build-arg WATCHTOWER_VERSION=$(WATCHTOWER_VERSION)) --tag ${IMG} .
 	- $(CONTAINER_TOOL) buildx rm operator-builder
-	rm Dockerfile.cross
 
 .PHONY: docker-buildx-push
 docker-buildx-push:
