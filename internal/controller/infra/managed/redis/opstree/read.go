@@ -141,7 +141,18 @@ func ReadState(
 				},
 			}, nil
 		}
-		conditions = append(conditions, computeStandaloneReportedReadyCondition(ctx, standalonePodsRunning)...)
+		blocker, err := rolloutBlocker(ctx, client, nsnBuilder.Namespace(), statefulSetTarget{
+			name:      nsnBuilder.StandaloneName(),
+			resources: standaloneActual.Spec.KubernetesConfig.Resources,
+		})
+		if err != nil {
+			return []metav1.Condition{ctrlcommon.ApiErrorCondition(RedisReportedReadyType)}, nil
+		}
+		if blocker != "" {
+			conditions = append(conditions, ctrlcommon.RolloutInProgressCondition(RedisReportedReadyType, blocker))
+		} else {
+			conditions = append(conditions, computeStandaloneReportedReadyCondition(ctx, standalonePodsRunning)...)
+		}
 
 	} else if sentinelActual != nil && replicationActual != nil {
 		connInfo := readSentinelConnectionDetails(sentinelActual)
@@ -192,7 +203,26 @@ func ReadState(
 				},
 			}, nil
 		}
-		conditions = append(conditions, computeSentinelReportedReadyCondition(ctx, sentinelPodsRunning, replicationPodsRunning)...)
+		blocker, err := rolloutBlocker(ctx, client, nsnBuilder.Namespace(),
+			statefulSetTarget{
+				name:      nsnBuilder.ReplicationName(),
+				replicas:  replicationActual.Spec.Size,
+				resources: replicationActual.Spec.KubernetesConfig.Resources,
+			},
+			statefulSetTarget{
+				name:      nsnBuilder.SentinelStatefulSetName(),
+				replicas:  sentinelActual.Spec.Size,
+				resources: sentinelActual.Spec.KubernetesConfig.Resources,
+			},
+		)
+		if err != nil {
+			return []metav1.Condition{ctrlcommon.ApiErrorCondition(RedisReportedReadyType)}, nil
+		}
+		if blocker != "" {
+			conditions = append(conditions, ctrlcommon.RolloutInProgressCondition(RedisReportedReadyType, blocker))
+		} else {
+			conditions = append(conditions, computeSentinelReportedReadyCondition(ctx, sentinelPodsRunning, replicationPodsRunning)...)
+		}
 	}
 
 	return conditions, connection
@@ -321,7 +351,7 @@ func sentinelPodsRunningStatus(
 			return result, err
 		}
 		if found {
-			result[podName] = pod.Status.Phase == corev1.PodRunning
+			result[podName] = ctrlcommon.PodReady(pod)
 		} else {
 			result[podName] = false
 		}
@@ -360,7 +390,7 @@ func replicationPodsRunningStatus(
 			return result, err
 		}
 		if found {
-			result[podName] = pod.Status.Phase == corev1.PodRunning
+			result[podName] = ctrlcommon.PodReady(pod)
 		} else {
 			result[podName] = false
 		}
@@ -396,7 +426,7 @@ func standalonePodsRunningStatus(
 			return result, err
 		}
 		if found {
-			result[podName] = pod.Status.Phase == corev1.PodRunning
+			result[podName] = ctrlcommon.PodReady(pod)
 		} else {
 			result[podName] = false
 		}

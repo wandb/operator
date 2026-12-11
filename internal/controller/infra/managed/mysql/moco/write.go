@@ -142,32 +142,7 @@ func WriteState(
 		})
 	}
 
-	switch action {
-	case common.CreateAction:
-		result = append(result, metav1.Condition{
-			Type:   MySQLCustomResourceType,
-			Status: metav1.ConditionFalse,
-			Reason: common.PendingCreateReason,
-		})
-	case common.DeleteAction:
-		result = append(result, metav1.Condition{
-			Type:   MySQLCustomResourceType,
-			Status: metav1.ConditionFalse,
-			Reason: common.PendingDeleteReason,
-		})
-	case common.UpdateAction, common.UnchangedAction:
-		result = append(result, metav1.Condition{
-			Type:   MySQLCustomResourceType,
-			Status: metav1.ConditionTrue,
-			Reason: common.ResourceExistsReason,
-		})
-	case common.NoAction:
-		result = append(result, metav1.Condition{
-			Type:   MySQLCustomResourceType,
-			Status: metav1.ConditionFalse,
-			Reason: common.NoResourceReason,
-		})
-	}
+	result = append(result, common.CrudActionCondition(MySQLCustomResourceType, action))
 
 	if len(wandbLabels) > 0 {
 		if err := ensurePVCLabels(ctx, cl, specNamespacedName.Namespace, nsnBuilder.ClusterName(), wandbLabels); err != nil {
