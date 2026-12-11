@@ -61,6 +61,9 @@ connection to a registry or service endpoint.
 |---|---|---|---|---|
 | `externalObjectStoreCheck` | `spec.objectStore.*.externalObjectStore` | connection | The bucket or container exists and the credentials can access it. **S3/S3-compatible:** a signed `HeadBucket` succeeds and the region matches. **GCS:** the service account gets a token and can list objects. **Azure:** the account key is accepted and the container exists. Ambient credentials (IAM role, workload identity) report `SKIPPED`. | ✅ |
 | — (extends `externalObjectStoreCheck`) | `spec.objectStore.*.externalObjectStore` | connection | Optional: a write/read/delete probe object succeeds, which proves the credentials can do more than read. | |
+| `externalObjectStoreS3InClusterCheck` | `spec.objectStore.*.externalObjectStore` | cluster (creates a probe pod) | The effective AWS S3 or S3-compatible endpoint is reachable from the CR namespace. Access keys and signed requests are not placed in the Pod. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
+| `externalObjectStoreGCSInClusterCheck` | `spec.objectStore.*.externalObjectStore` | cluster (creates probe pods) | The GCS Storage API is reachable from the CR namespace; the OAuth token endpoint is also checked for explicit service-account credentials. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
+| `externalObjectStoreAzureInClusterCheck` | `spec.objectStore.*.externalObjectStore` | cluster (creates a probe pod) | The selected storage account's Azure Blob endpoint is reachable from the CR namespace. The storage account key is not placed in the Pod. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
 | `managedObjectStoreApisCheck` | `spec.objectStore.*.managedObjectStore` | cluster | The SeaweedFS `Seaweed` API is served. | ✅ |
 
 ## Managed infrastructure

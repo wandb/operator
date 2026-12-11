@@ -76,6 +76,9 @@ const (
 const (
 	ExternalClickHouseNonReplicatedInClusterCheck = "externalClickHouseNonReplicatedInClusterCheck"
 	ExternalClickHouseReplicatedInClusterCheck    = "externalClickHouseReplicatedInClusterCheck"
+	ExternalObjectStoreS3InClusterCheck           = "externalObjectStoreS3InClusterCheck"
+	ExternalObjectStoreGCSInClusterCheck          = "externalObjectStoreGCSInClusterCheck"
+	ExternalObjectStoreAzureInClusterCheck        = "externalObjectStoreAzureInClusterCheck"
 )
 
 const (
@@ -353,6 +356,24 @@ var Checks = map[string]Check{
 		ExternalClickHouseReplicatedCheck,
 		VariantClickHouseExternalReplicated,
 		RunExternalClickHouseReplicatedInClusterCheck,
+	),
+	ExternalObjectStoreS3InClusterCheck: objectStoreInClusterVariantCheck(
+		ExternalObjectStoreS3InClusterCheck,
+		ExternalObjectStoreS3Check,
+		VariantObjectStoreExternalS3,
+		RunExternalObjectStoreS3InClusterCheck,
+	),
+	ExternalObjectStoreGCSInClusterCheck: objectStoreInClusterVariantCheck(
+		ExternalObjectStoreGCSInClusterCheck,
+		ExternalObjectStoreGCSCheck,
+		VariantObjectStoreExternalGCS,
+		RunExternalObjectStoreGCSInClusterCheck,
+	),
+	ExternalObjectStoreAzureInClusterCheck: objectStoreInClusterVariantCheck(
+		ExternalObjectStoreAzureInClusterCheck,
+		ExternalObjectStoreAzureCheck,
+		VariantObjectStoreExternalAzure,
+		RunExternalObjectStoreAzureInClusterCheck,
 	),
 	ReleaseCompatibilityCheck: typedCheck(ReleaseCompatibilityCheck, "spec",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunReleaseCompatibilityCheck),

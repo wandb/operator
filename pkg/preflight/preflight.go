@@ -241,6 +241,14 @@ func ParseSkipList(annotation string) map[string]bool {
 		skip[ExternalClickHouseNonReplicatedInClusterCheck] = true
 		skip[ExternalClickHouseReplicatedInClusterCheck] = true
 	}
+	if skip[ExternalObjectStoreCheck] {
+		skip[ExternalObjectStoreS3Check] = true
+		skip[ExternalObjectStoreGCSCheck] = true
+		skip[ExternalObjectStoreAzureCheck] = true
+		skip[ExternalObjectStoreS3InClusterCheck] = true
+		skip[ExternalObjectStoreGCSInClusterCheck] = true
+		skip[ExternalObjectStoreAzureInClusterCheck] = true
+	}
 	return skip
 }
 

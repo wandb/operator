@@ -34,6 +34,19 @@ func TestParseSkipList(t *testing.T) {
 				ExternalClickHouseReplicatedInClusterCheck:    true,
 			},
 		},
+		{
+			name:       "retired object-store name skips every replacement variant",
+			annotation: ExternalObjectStoreCheck,
+			want: map[string]bool{
+				ExternalObjectStoreCheck:               true,
+				ExternalObjectStoreS3Check:             true,
+				ExternalObjectStoreGCSCheck:            true,
+				ExternalObjectStoreAzureCheck:          true,
+				ExternalObjectStoreS3InClusterCheck:    true,
+				ExternalObjectStoreGCSInClusterCheck:   true,
+				ExternalObjectStoreAzureInClusterCheck: true,
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
