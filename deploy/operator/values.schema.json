@@ -25,6 +25,19 @@
         "namespace": {
           "type": "string"
         },
+        "grafana": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$"
+            },
+            "pluginImage": {
+              "type": "string"
+            }
+          }
+        },
         "otel": {
           "type": "object",
           "additionalProperties": false,
@@ -95,6 +108,28 @@
             }
           }
         },
+        "logAgent": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "extraNamespaces": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "tolerations": {
+              "type": "array"
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        },
         "scrape": {
           "type": "object",
           "additionalProperties": false,
@@ -103,6 +138,9 @@
               "type": "boolean"
             },
             "kubeletCadvisor": {
+              "type": "boolean"
+            },
+            "kubeletVolumeStats": {
               "type": "boolean"
             },
             "operators": {

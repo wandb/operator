@@ -2,8 +2,8 @@ apiVersion: v2
 name: operator
 description: A Helm chart for Weights & Biases operator
 type: application
-version: 2.0.0-beta.7
-appVersion: "2.0.0-beta.7"
+version: 2.0.0-beta.10
+appVersion: "2.0.0-beta.10"
 maintainers:
   - name: wandb
     email: support@wandb.com
@@ -40,7 +40,7 @@ dependencies:
     repository: https://victoriametrics.github.io/helm-charts/
     condition: victoria-metrics-operator.enabled
   - name: grafana-operator
-    version: 5.21.4
+    version: 5.26.0
     repository: https://grafana.github.io/helm-charts
     condition: grafana-operator.enabled
   - name: telemetry

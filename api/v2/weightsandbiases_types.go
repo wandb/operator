@@ -35,6 +35,7 @@ import (
 //+kubebuilder:printcolumn:name="ObjectStore",type=string,JSONPath=`.status.objectStoreStatus.default.state`
 //+kubebuilder:printcolumn:name="ClickHouse",type=string,JSONPath=`.status.clickhouseStatus.default.state`
 //+kubebuilder:printcolumn:name="Migration",type=string,JSONPath=`.status.wandb.migration.phase`
+//+kubebuilder:printcolumn:name="SupportBundle",type=string,JSONPath=`.status.supportBundle.version`,priority=1
 
 // WeightsAndBiases is the Schema for the weightsandbiases API.
 type WeightsAndBiases struct {
@@ -90,8 +91,18 @@ const (
 	SizeMedium  Size = "medium"
 	SizeLarge   Size = "large"
 	SizeXLarge  Size = "xlarge"
+	Size2XLarge Size = "2xlarge"
+	// SizeXXLarge is the legacy spelling of Size2XLarge.
 	SizeXXLarge Size = "xxlarge"
 )
+
+// Canonical returns the canonical spelling used by server-manifest sizing keys.
+func (s Size) Canonical() Size {
+	if s == SizeXXLarge {
+		return Size2XLarge
+	}
+	return s
+}
 
 type OnDeletePolicy string
 
@@ -110,7 +121,7 @@ type RetentionPolicy struct {
 // WeightsAndBiasesSpec defines the desired state of WeightsAndBiases.
 type WeightsAndBiasesSpec struct {
 	// Size is akin to high-level environment info
-	// +kubebuilder:validation:Enum=dev;micro;small;medium;large;xlarge;xxlarge
+	// +kubebuilder:validation:Enum=dev;micro;small;medium;large;xlarge;"2xlarge";xxlarge
 	Size Size `json:"size,omitempty"`
 	// RequireLimits By default, only resource requests are set for deployments, set to true to also set resource limits
 	RequireLimits bool `json:"requireLimits,omitempty"`
@@ -140,6 +151,124 @@ type WeightsAndBiasesSpec struct {
 	Networking NetworkingSpec `json:"networking,omitempty"`
 
 	AdminConsoleEnabled *bool `json:"adminConsoleEnabled,omitempty"`
+
+	// SupportBundle installs a suspended support-bundle CronJob template; enabled by default.
+	// +kubebuilder:default={enabled: true}
+	// +optional
+	SupportBundle SupportBundleSpec `json:"supportBundle,omitempty"`
+}
+
+type SupportBundleSpec struct {
+	// Enabled installs the support-bundle template; set false to opt out.
+	// +kubebuilder:default=true
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Version overrides the collector image tag, or defaults to the operator's pinned version
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`
+	// +optional
+	Version string `json:"version,omitempty"`
+
+	// VictoriaStack picks and bounds the Victoria exports
+	// +kubebuilder:default={}
+	// +optional
+	VictoriaStack SupportBundleVictoriaStack `json:"victoriaStack,omitempty"`
+
+	// SelectedResources picks which custom resources to collect
+	// +kubebuilder:default={enabled: true}
+	// +optional
+	SelectedResources SupportBundleSelectedResources `json:"selectedResources,omitempty"`
+}
+
+// SupportBundleVictoriaStack bounds the Victoria exports
+type SupportBundleVictoriaStack struct {
+	// LookbackDuration is how far back every export reaches, e.g. 24h.
+	// A long window with maxRecords 0 (unlimited) can fill the collector's 30Gi staging volume.
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be a positive duration, e.g. 30m or 24h"
+	// +optional
+	LookbackDuration string `json:"lookbackDuration,omitempty"`
+
+	// Timeout bounds each Victoria step, e.g. 5m; the whole Victoria collection gets 3x this.
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be a positive duration, e.g. 30m or 24h"
+	// +kubebuilder:validation:XValidation:rule="duration(self) <= duration('8m')",message="must be at most 8m so Victoria (3x timeout) finishes before the Job's 60m deadline"
+	// +optional
+	Timeout string `json:"timeout,omitempty"`
+
+	// +kubebuilder:default={enabled: true}
+	// +optional
+	Metrics SupportBundleVictoriaExport `json:"metrics,omitempty"`
+
+	// +kubebuilder:default={enabled: true}
+	// +optional
+	Logs SupportBundleVictoriaExport `json:"logs,omitempty"`
+
+	// +kubebuilder:default={enabled: true}
+	// +optional
+	Traces SupportBundleVictoriaExport `json:"traces,omitempty"`
+}
+
+// SupportBundleVictoriaExport picks and bounds one of the metrics, logs, or traces exports.
+type SupportBundleVictoriaExport struct {
+	// +kubebuilder:default=true
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// LookbackDuration overrides the stack lookbackDuration for this export.
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be a positive duration, e.g. 30m or 24h"
+	// +optional
+	LookbackDuration string `json:"lookbackDuration,omitempty"`
+
+	// MaxRecords caps the exported lines or spans
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:XValidation:rule="self <= 9223372036854775806",message="must be at most 9223372036854775806"
+	// +optional
+	MaxRecords *int64 `json:"maxRecords,omitempty"`
+}
+
+type SupportBundleSelectedResources struct {
+	// +kubebuilder:default=true
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Selectors replace the operator's defaults when set
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	Selectors []SupportBundleResourceSelector `json:"selectors,omitempty"`
+}
+
+// SupportBundleResourceSelector picks custom resources (or, with kind CustomResourceDefinition, their CRDs); fields are ANDed.
+// +kubebuilder:validation:XValidation:rule="has(self.kind) || has(self.resource)",message="set kind or resource"
+// +kubebuilder:validation:XValidation:rule="!(has(self.kind) && self.kind == 'CustomResourceDefinition' && has(self.namespace))",message="CustomResourceDefinitions are cluster-scoped; remove namespace"
+type SupportBundleResourceSelector struct {
+	// Kind is a case-sensitive kind such as WeightsAndBiases
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[A-Za-z]([-A-Za-z0-9]*[A-Za-z0-9])?$`
+	// +optional
+	Kind string `json:"kind,omitempty"`
+
+	// Resource is a fully qualified type such as weightsandbiases.apps.wandb.com; set it with kind when another group shares the kind
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?){2,}$`
+	// +optional
+	Resource string `json:"resource,omitempty"`
+
+	// Namespace defaults to the install's
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	LabelSelector string `json:"labelSelector,omitempty"`
+
+	// FieldSelector such as metadata.name=wandb picks objects by name
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	FieldSelector string `json:"fieldSelector,omitempty"`
 }
 
 const (
@@ -492,6 +621,11 @@ type WandbAppSpec struct {
 
 	ServiceAccount ServiceAccountSpec `json:"serviceAccount,omitempty"`
 
+	// SecurityProfile overrides server-manifest security settings for all W&B
+	// applications and migration Jobs. Per-workload CR settings take precedence.
+	// +optional
+	SecurityProfile WorkloadSecurityProfile `json:"securityProfile,omitempty"`
+
 	// Probes configures default health probes for W&B application workload
 	// containers generated by the operator. The full Kubernetes Probe shape is
 	// exposed so operators can tune timings and handlers for their environment.
@@ -526,15 +660,30 @@ type WandbAppSpec struct {
 	// +optional
 	LegacyOverrides map[string]LegacyOverrides `json:"legacyOverrides,omitempty"`
 
-	// Applications overlays sizing-derived per-application config, keyed by
+	// Applications overlays per-application config, keyed by
 	// manifest application name. Unknown keys are logged and ignored.
 	// +optional
 	Applications map[string]WandbApplicationOverride `json:"applications,omitempty"`
+
+	// Migrations overrides security settings for newly created migration Jobs,
+	// keyed by server-manifest migration name. Existing Jobs are not restarted.
+	// +optional
+	Migrations map[string]WandbMigrationOverride `json:"migrations,omitempty"`
 }
 
 type WandbApplicationOverride struct {
+	// SecurityProfile overrides manifest and shared CR security settings.
+	// +optional
+	SecurityProfile WorkloadSecurityProfile `json:"securityProfile,omitempty"`
+
 	// +optional
 	Autoscaling *ApplicationAutoscalingOverride `json:"autoscaling,omitempty"`
+}
+
+type WandbMigrationOverride struct {
+	// SecurityProfile overrides manifest and shared CR security settings.
+	// +optional
+	SecurityProfile WorkloadSecurityProfile `json:"securityProfile,omitempty"`
 }
 
 // +kubebuilder:validation:XValidation:rule="!has(self.minReplicas) || !has(self.maxReplicas) || self.minReplicas <= self.maxReplicas",message="minReplicas must be <= maxReplicas"
@@ -1129,8 +1278,20 @@ type WeightsAndBiasesStatus struct {
 	// +optional
 	GatewayStatus *GatewayStatusSummary `json:"gatewayStatus,omitempty"`
 	// +optional
-	IngressStatus    *IngressStatusSummary    `json:"ingressStatus,omitempty"`
-	WatchtowerStatus *WatchtowerStatusSummary `json:"watchtowerStatus,omitempty"`
+	IngressStatus    *IngressStatusSummary       `json:"ingressStatus,omitempty"`
+	WatchtowerStatus *WatchtowerStatusSummary    `json:"watchtowerStatus,omitempty"`
+	SupportBundle    *SupportBundleStatusSummary `json:"supportBundle,omitempty"`
+}
+
+type SupportBundleStatusSummary struct {
+	Ready              bool         `json:"ready"`
+	Image              string       `json:"image,omitempty"`
+	CronJob            string       `json:"cronJob,omitempty"`
+	Version            string       `json:"version,omitempty"`
+	Running            bool         `json:"running,omitempty"`
+	LastSuccessfulTime *metav1.Time `json:"lastSuccessfulTime,omitempty"`
+	// BlockedReason says why a collection would gather nothing; the template stays installed
+	BlockedReason string `json:"blockedReason,omitempty"`
 }
 
 type WatchtowerStatusSummary struct {

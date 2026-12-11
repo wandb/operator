@@ -105,6 +105,10 @@ func Reconcile(
 	if isFlaggedForDeletion && !wandb.GetDeletionTimestamp().IsZero() {
 		if ctrlqueue.ContainsString(wandb.GetFinalizers(), CleanupFinalizer) {
 
+			if err := finalizeManifestSecrets(ctx, client, wandb); err != nil {
+				return ctrl.Result{}, err
+			}
+
 			// Multi-instance infra: the per-type retention dispatcher applies the
 			// configured policy to each managed or external instance.
 			for key, spec := range wandb.Spec.ObjectStore {
@@ -139,6 +143,9 @@ func Reconcile(
 			if err = deleteWatchtower(ctx, client, wandb); err != nil {
 				return ctrl.Result{}, err
 			}
+			if _, err = deleteSupportBundle(ctx, client, wandb, false); err != nil {
+				return ctrl.Result{}, err
+			}
 			if wandb.Spec.Networking.Mode == apiv2.NetworkingModeIngress {
 				if err = deleteConsolidatedIngress(ctx, client, wandb); err != nil {
 					return ctrl.Result{}, err
@@ -162,6 +169,9 @@ func Reconcile(
 		// continue post-finalizer logic in a future pass of the reconciliation loop
 		return ctrl.Result{}, nil
 	}
+
+	// Run before installation checks so diagnosis and cleanup can proceed even if the install cannot.
+	ctrlResults := []ctrl.Result{reconcileSupportBundle(ctx, client, wandb, telemetryConfig)}
 
 	/////////////////////////
 	// Migrate legacy v1 conversion annotations into typed spec fields
@@ -225,7 +235,6 @@ func Reconcile(
 	/////////////////////////
 	// WandB Status Inference
 	var res ctrl.Result
-	var ctrlResults []ctrl.Result
 
 	if res, err = redisInferStatus(ctx, client, recorder, wandb, redisConditions, redisInfraConn); err != nil {
 		errorCount++
@@ -425,7 +434,7 @@ func ReconcileWandbManifest(
 
 	validateLegacyOverrides(ctx, wandb, manifest)
 
-	result, err = generateSecrets(ctx, client, wandb, manifest)
+	result, err = reconcileManifestSecrets(ctx, client, wandb, manifest)
 	if err != nil {
 		return result, err
 	}
@@ -610,6 +619,8 @@ func reconcileApplications(
 		// Applied last so legacy overrides beat manifest and injected env, as in v1.
 		envVars = applyLegacyOverrideEnv(ctx, wandb, app.Name, envVars)
 
+		app.SecurityProfile = resolveWorkloadSecurityProfile(app.SecurityProfile,
+			wandb.Spec.Wandb.SecurityProfile, wandb.Spec.Wandb.Applications[app.Name].SecurityProfile)
 		containers := resolveContainers(app, wandb, envVars, volumeMounts)
 
 		initContainers := resolveInitContainers(app, wandb, envVars, volumeMounts)

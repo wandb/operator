@@ -19,8 +19,7 @@ SETTINGS = {
     "retentionPolicy": "detach",
     "licenseFile": "",
 
-    # Download Watchtower and enable Console v2 at /console. Uses gh auth token;
-    # authenticate gh with read access to wandb/watchtower.
+    # Download Watchtower and enable Console v2 at /console.
     "adminConsoleEnabled": False,
 
     # Creates/reuses ONE W&B user for both human login and Launch. Credentials
@@ -43,6 +42,9 @@ SETTINGS = {
     "launchRelease": "wandb-launch-test",
     "launchQueue": "operator-test",
     "launchProject": "launch-test",
+
+    # Install the suspended support-bundle CronJob template
+    "supportBundleEnabled": True,
 
     # Default to the published server manifest repository. Use
     # local mode only when developing against repo-local manifest definitions.

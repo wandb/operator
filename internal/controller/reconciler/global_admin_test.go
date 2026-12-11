@@ -12,6 +12,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
@@ -39,6 +40,7 @@ func adminFixture(t *testing.T) (*apiv2.WeightsAndBiases, serverManifest.Manifes
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, batchv1.AddToScheme(scheme))
 	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, rbacv1.AddToScheme(scheme))
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(w, &batchv1.Job{}).WithObjects(w).Build()
 	return w, m, c
 }
@@ -51,7 +53,7 @@ func TestGeneratedAdminSecretLifecycle(t *testing.T) {
 		require.NoError(t, c.Update(ctx, w))
 		m, err := resolveManifestFeatures(w, source)
 		require.NoError(t, err)
-		_, err = generateSecrets(ctx, c, w, m)
+		_, err = reconcileManifestSecrets(ctx, c, w, m)
 		require.NoError(t, err)
 	}
 	reconcile(false)
@@ -65,6 +67,12 @@ func TestGeneratedAdminSecretLifecycle(t *testing.T) {
 	value := string(secret.Data["key"])
 	require.Regexp(t, "^[0-9a-f]{40}$", value)
 	require.True(t, isOwnedBy(&secret, w))
+
+	source.GeneratedSecrets = nil
+	source.Secrets = []serverManifest.Secret{{
+		Name: "global-admin-api-key", Features: []string{"admin"},
+		Generated: &serverManifest.SecretGeneration{Length: 40, CharacterType: "hex"},
+	}}
 	reconcile(false)
 	require.Empty(t, w.Status.GeneratedSecrets)
 	reconcile(true)
@@ -74,16 +82,17 @@ func TestGeneratedAdminSecretLifecycle(t *testing.T) {
 	require.NoError(t, c.Update(ctx, &secret))
 	m, err := resolveManifestFeatures(w, source)
 	require.NoError(t, err)
-	_, err = generateSecrets(ctx, c, w, m)
+	_, err = reconcileManifestSecrets(ctx, c, w, m)
 	require.ErrorContains(t, err, "refusing to rotate")
 	secret.Data["key"] = []byte(value)
 	secret.OwnerReferences = nil
 	require.NoError(t, c.Update(ctx, &secret))
-	_, err = generateSecrets(ctx, c, w, m)
+	_, err = reconcileManifestSecrets(ctx, c, w, m)
 	require.ErrorContains(t, err, "not owned")
 	for _, length := range []int{-1, 0, 39} {
-		_, err := generateSecretValue(serverManifest.GeneratedSecret{CharacterType: "hex", Length: length})
-		require.Error(t, err)
+		m.Secrets[0].Generated.Length = length
+		_, err := reconcileManifestSecrets(ctx, c, w, m)
+		require.ErrorContains(t, err, "positive even hex length")
 	}
 }
 
@@ -104,7 +113,7 @@ func TestAdminMigrationTransitionsAndRotation(t *testing.T) {
 		require.NoError(t, c.Update(ctx, w))
 		m, err := resolveManifestFeatures(w, source)
 		require.NoError(t, err)
-		_, err = generateSecrets(ctx, c, w, m)
+		_, err = reconcileManifestSecrets(ctx, c, w, m)
 		require.NoError(t, err)
 		_, err = runMigrations(ctx, c, w, m)
 		require.NoError(t, err)
@@ -158,7 +167,7 @@ func TestAdminMigrationSecurityProfileChangesWaitForNextRun(t *testing.T) {
 	w, source, c := adminFixture(t)
 	ctx := context.Background()
 	delete(source.Migrations, "other")
-	reconcile := func(enabled bool, profile serverManifest.WorkloadSecurityProfile) {
+	reconcile := func(enabled bool, profile apiv2.WorkloadSecurityProfile) {
 		w.Spec.Wandb.EnableGlobalAdminAPIKey = enabled
 		require.NoError(t, c.Update(ctx, w))
 		task := source.Migrations["gorilla"]
@@ -166,12 +175,12 @@ func TestAdminMigrationSecurityProfileChangesWaitForNextRun(t *testing.T) {
 		source.Migrations["gorilla"] = task
 		m, err := resolveManifestFeatures(w, source)
 		require.NoError(t, err)
-		_, err = generateSecrets(ctx, c, w, m)
+		_, err = reconcileManifestSecrets(ctx, c, w, m)
 		require.NoError(t, err)
 		_, err = runMigrations(ctx, c, w, m)
 		require.NoError(t, err)
 	}
-	profile := serverManifest.WorkloadSecurityProfile{RunAsNonRoot: ptr.To(true), ReadOnlyRootFilesystem: ptr.To(true)}
+	profile := apiv2.WorkloadSecurityProfile{RunAsNonRoot: ptr.To(true), ReadOnlyRootFilesystem: ptr.To(true)}
 	reconcile(true, profile)
 	var job batchv1.Job
 	key := ctrlclient.ObjectKey{Namespace: w.Namespace, Name: "wandb-gorilla"}
@@ -183,7 +192,7 @@ func TestAdminMigrationSecurityProfileChangesWaitForNextRun(t *testing.T) {
 	reconcile(true, profile)
 	require.True(t, w.Status.Wandb.Migration.Ready)
 	reconcile(true, profile)
-	for _, next := range []serverManifest.WorkloadSecurityProfile{
+	for _, next := range []apiv2.WorkloadSecurityProfile{
 		{RunAsNonRoot: ptr.To(false), ReadOnlyRootFilesystem: ptr.To(false)}, {},
 	} {
 		reconcile(true, next)
@@ -193,7 +202,7 @@ func TestAdminMigrationSecurityProfileChangesWaitForNextRun(t *testing.T) {
 		require.NoError(t, c.List(ctx, &jobs))
 		require.Empty(t, jobs.Items, "profile changes must not rerun completed migrations")
 	}
-	profile = serverManifest.WorkloadSecurityProfile{RunAsNonRoot: ptr.To(false), ReadOnlyRootFilesystem: ptr.To(false)}
+	profile = apiv2.WorkloadSecurityProfile{RunAsNonRoot: ptr.To(false), ReadOnlyRootFilesystem: ptr.To(false)}
 	reconcile(false, profile)
 	require.False(t, w.Status.Wandb.Migration.Ready)
 	require.NoError(t, c.Get(ctx, key, &job))
@@ -237,7 +246,7 @@ func TestAdminApplicationInputsAreStableAndFollowKeyChanges(t *testing.T) {
 	}
 	m, err := resolveManifestFeatures(w, source)
 	require.NoError(t, err)
-	_, err = generateSecrets(ctx, c, w, m)
+	_, err = reconcileManifestSecrets(ctx, c, w, m)
 	require.NoError(t, err)
 	reconcile := func() string {
 		if w.Status.Wandb.Applications == nil {

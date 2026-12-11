@@ -5,15 +5,26 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+	"helm.sh/helm/v3/pkg/chartutil"
 )
 
 func TestTelemetryChartFullModeRendersCoreStack(t *testing.T) {
 	output := runHelmTemplate(t,
 		"--set", "wandb-operator.enabled=false",
 		"--set", "telemetry.mode=full",
+		"--set", "telemetry.grafana.pluginImage=wandb/operator:test",
 		"--set", "victoria-metrics-operator.enabled=true",
 		"--set", "grafana-operator.enabled=true",
 	)
+
+	values, err := chartutil.ReadValuesFile(filepath.Join(operatorChartPath, "..", "telemetry", "values.yaml"))
+	require.NoError(t, err)
+	defaultVersion, err := values.PathValue("grafana.version")
+	require.NoError(t, err)
+	require.Equal(t, defaultVersion, renderedGrafanaVersion(t, output))
 
 	mustContain(t, output, "kind: VMSingle")
 	mustContain(t, output, "kind: VMAgent")
@@ -34,6 +45,10 @@ func TestTelemetryChartFullModeRendersCoreStack(t *testing.T) {
 	mustContain(t, output, "port: 8126")
 	mustContain(t, output, "kind: Grafana")
 	mustContain(t, output, "kind: GrafanaDatasource")
+	mustContain(t, output, "name: grafana-plugins")
+	mustContain(t, output, `image: "wandb/operator:test"`)
+	mustContain(t, output, `command: ["cp", "-R", "/opt/wandb/grafana-plugins/.", "/plugins/"]`)
+	mustNotContain(t, output, "GF_INSTALL_PLUGINS")
 	mustContain(t, output, "url: \"http://vmsingle-victoria-instance:8428\"")
 	mustContain(t, output, "url: \"http://vlsingle-victoria-logs:9428\"")
 	mustContain(t, output, "url: \"http://vtsingle-victoria-traces:10428/select/tempo\"")
@@ -50,6 +65,10 @@ func TestTelemetryChartFullModeRendersCoreStack(t *testing.T) {
 	mustNotContain(t, output, "name: vmui")
 	mustNotContain(t, output, "name: perses")
 	mustContain(t, output, "retentionPeriod: \"1d\"")
+	mustContain(t, output, "name: victoria-log-agent")
+	mustContain(t, output, "filelog:")
+	mustContain(t, output, "storage: file_storage")
+	mustContain(t, output, "type: regex_parser")
 }
 
 func TestTelemetryChartForwardModeSkipsGrafanaButAddsForwarding(t *testing.T) {
@@ -87,6 +106,7 @@ func TestTelemetryChartOffModeSkipsManagedStack(t *testing.T) {
 	mustNotContain(t, output, "kind: VTSingle")
 	mustNotContain(t, output, "name: victoria-otlp-gateway-config")
 	mustNotContain(t, output, "name: victoria-otlp-gateway")
+	mustNotContain(t, output, "name: victoria-log-agent")
 	mustNotContain(t, output, "kind: Grafana")
 	mustNotContain(t, output, "name: wandb-operator-telemetry-config")
 }
@@ -110,15 +130,100 @@ func TestTelemetryChartRendersRuntimeConfigWithoutOperatorEnvPassthrough(t *test
 	mustNotContain(t, output, "key: TELEMETRY_OTEL_RESOURCE_ATTRIBUTES")
 }
 
+func TestTelemetryChartUsesPrivateRegistry(t *testing.T) {
+	const tag = "mirror-test"
+	output := runHelmTemplate(t,
+		"--values", filepath.Join(operatorChartPath, "profiles", "telemetry-full.yaml"),
+		"--set", "global.image.registry=mirror.example:5000",
+		"--set-string", "telemetry.grafana.version="+tag,
+		"--set", "global.imagePullSecrets[0].name=mirror-pull",
+		"--set", "grafana-operator.global.imageRegistry=mirror.example:5000",
+		"--set", "grafana-operator.imagePullSecrets[0].name=mirror-pull",
+		"--set", "wandb-operator.image.repository=mirror.example:5000/wandb/operator",
+		"--set-string", "wandb-operator.image.tag=test",
+	)
+
+	require.Equal(t, "mirror.example:5000/grafana/grafana:"+tag, renderedGrafanaVersion(t, output))
+	for _, value := range []string{
+		`image: "mirror.example:5000/otel/opentelemetry-collector-contrib:`,
+		"repository: mirror.example:5000/victoriametrics/victoria-metrics",
+		`configReloaderImage: "mirror.example:5000/victoriametrics/operator:`,
+		"mirror.example:5000/victoriametrics/operator:",
+		"mirror.example:5000/grafana/grafana-operator:",
+		`image: "mirror.example:5000/wandb/operator:test"`,
+		"- name: mirror-pull",
+	} {
+		mustContain(t, output, value)
+	}
+}
+
+func TestGrafanaPluginImageDefaultsToOperatorImage(t *testing.T) {
+	full := []string{
+		"--values", filepath.Join(operatorChartPath, "profiles", "telemetry-full.yaml"),
+		"--set", "wandb-operator.image.repository=registry.example/wandb/operator",
+		"--set-string", "wandb-operator.image.tag=test",
+	}
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"operator image": {want: "registry.example/wandb/operator:test"},
+		"override":       {args: []string{"--set", "telemetry.grafana.pluginImage=registry.example/wandb/operator:override"}, want: "registry.example/wandb/operator:override"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			output := runHelmTemplate(t, append(full, tc.args...)...)
+			if count := strings.Count(output, "\nkind: Grafana\n"); count != 1 {
+				t.Fatalf("rendered %d Grafana resources, want 1", count)
+			}
+			mustContain(t, output, "- name: grafana-plugins\n              image: \""+tc.want+"\"")
+		})
+	}
+}
+
+func TestTelemetryChartRejectsStringPullSecrets(t *testing.T) {
+	output, err := runHelmTemplateWithError(t, operatorChartPath,
+		"--set", "telemetry.mode=forward",
+		"--set", "telemetry.forwarding.otlp.endpoint=https://otel.example.com",
+		"--set", "victoria-metrics-operator.enabled=true",
+		"--set", "global.imagePullSecrets[0]=mirror-pull",
+	)
+	if err == nil {
+		t.Fatalf("expected helm template to fail")
+	}
+	mustContain(t, output, "global.imagePullSecrets entry to be a {name: <secret>} object")
+}
+
+func TestVictoriaMetricsWebhookIgnoresFailures(t *testing.T) {
+	output := runHelmTemplate(t, "--values", filepath.Join(operatorChartPath, "profiles", "telemetry-full.yaml"))
+
+	var webhook string
+	for _, doc := range strings.Split(output, "\n---\n") {
+		if strings.Contains(doc, "kind: ValidatingWebhookConfiguration") && strings.Contains(doc, "victoria-metrics-operator-admission") {
+			webhook = doc
+		}
+	}
+	if webhook == "" {
+		t.Fatalf("VictoriaMetrics ValidatingWebhookConfiguration not rendered")
+	}
+	policies := strings.Count(webhook, "failurePolicy:")
+	if policies == 0 || strings.Count(webhook, "failurePolicy: Ignore") != policies {
+		t.Fatalf("want every VictoriaMetrics webhook failurePolicy to be Ignore:\n%s", webhook)
+	}
+}
+
 func TestStandaloneTelemetryChartFullModeRendersCoreStack(t *testing.T) {
+	const tag = "standalone-test"
 	output := runHelmTemplateForChart(t, filepath.Join("..", "..", "..", "deploy", "telemetry"),
 		"--set", "mode=full",
 		"--set", "namespace=wandb",
+		"--set-string", "grafana.version="+tag,
+		"--set", "grafana.pluginImage=wandb/operator:test",
 	)
 
 	mustContain(t, output, "kind: VMSingle")
 	mustContain(t, output, "kind: VMAgent")
 	mustContain(t, output, "kind: Grafana")
+	require.Equal(t, tag, renderedGrafanaVersion(t, output))
 	mustContain(t, output, "url: \"http://vmsingle-victoria-instance:8428\"")
 	mustContain(t, output, "statsd/dogstatsd:")
 	mustContain(t, output, "datadog:")
@@ -127,10 +232,11 @@ func TestStandaloneTelemetryChartFullModeRendersCoreStack(t *testing.T) {
 func TestTelemetryReadEndpointsMatchChartServices(t *testing.T) {
 	output := runHelmTemplateForChart(t, filepath.Join("..", "..", "..", "deploy", "telemetry"),
 		"--set", "mode=full",
+		"--set", "grafana.pluginImage=wandb/operator:test",
 	)
 
 	cfg := DefaultTelemetryRuntimeConfig()
-	cfg.Enabled = true
+	cfg.Mode = telemetryModeFull
 	cfg.Normalize()
 	resolved := cfg.ResolveEndpoints()
 
@@ -195,9 +301,11 @@ func hasGroup(groups, target string) bool {
 	return false
 }
 
+var operatorChartPath = filepath.Join("..", "..", "..", "deploy", "operator")
+
 func runHelmTemplate(t *testing.T, extraArgs ...string) string {
 	t.Helper()
-	output, err := runHelmTemplateWithError(t, filepath.Join("..", "..", "..", "deploy", "operator"), extraArgs...)
+	output, err := runHelmTemplateWithError(t, operatorChartPath, extraArgs...)
 	if err != nil {
 		t.Fatalf("helm template failed: %v\noutput:\n%s", err, output)
 	}
@@ -228,6 +336,23 @@ func runHelmTemplateWithError(t *testing.T, chartPath string, extraArgs ...strin
 	return string(output), err
 }
 
+func renderedGrafanaVersion(t *testing.T, output string) string {
+	t.Helper()
+	decoder := yaml.NewDecoder(strings.NewReader(output))
+	for {
+		var resource struct {
+			Kind string
+			Spec struct{ Version string }
+		}
+		err := decoder.Decode(&resource)
+		require.NoError(t, err, "reading rendered manifests to find the Grafana resource")
+		if resource.Kind == "Grafana" {
+			require.NotEmpty(t, resource.Spec.Version, "Grafana spec.version")
+			return resource.Spec.Version
+		}
+	}
+}
+
 func mustContain(t *testing.T, output, value string) {
 	t.Helper()
 	if !strings.Contains(output, value) {
@@ -240,4 +365,48 @@ func mustNotContain(t *testing.T, output, value string) {
 	if strings.Contains(output, value) {
 		t.Fatalf("expected output not to contain %q", value)
 	}
+}
+
+func TestTelemetryChartScrapesKubeletVolumeStats(t *testing.T) {
+	output := runHelmTemplate(t,
+		"--set", "wandb-operator.enabled=false",
+		"--set", "telemetry.mode=full",
+		"--set", "telemetry.grafana.pluginImage=wandb/operator:test",
+		"--set", "victoria-metrics-operator.enabled=true",
+		"--set", "grafana-operator.enabled=true",
+	)
+
+	mustContain(t, output, "name: kubelet-volume-stats")
+	mustContain(t, output, "replacement: /api/v1/nodes/$1/proxy/metrics\n")
+	mustContain(t, output, "regex: kubelet_volume_stats_(available|capacity|used)_bytes")
+	mustContain(t, output, "action: keep")
+	mustContain(t, output, `"title": "Node CPU and Memory Utilization"`)
+	mustContain(t, output, `"title": "Persistent Volume Free"`)
+}
+
+func TestTelemetryChartKeepsNodesProxyRBACWithOnlyVolumeStats(t *testing.T) {
+	output := runHelmTemplate(t,
+		"--set", "wandb-operator.enabled=false",
+		"--set", "telemetry.mode=full",
+		"--set", "telemetry.grafana.pluginImage=wandb/operator:test",
+		"--set", "telemetry.scrape.kubeletCadvisor=false",
+	)
+
+	mustNotContain(t, output, "name: kubelet-cadvisor")
+	mustContain(t, output, "name: kubelet-volume-stats")
+	mustContain(t, output, "vmagent-nodes-proxy")
+	mustContain(t, output, "- nodes/proxy")
+}
+
+func TestTelemetryChartSkipsNodesProxyRBACWhenKubeletScrapesOff(t *testing.T) {
+	output := runHelmTemplate(t,
+		"--set", "wandb-operator.enabled=false",
+		"--set", "telemetry.mode=full",
+		"--set", "telemetry.grafana.pluginImage=wandb/operator:test",
+		"--set", "telemetry.scrape.kubeletCadvisor=false",
+		"--set", "telemetry.scrape.kubeletVolumeStats=false",
+	)
+
+	mustNotContain(t, output, "name: kubelet-volume-stats")
+	mustNotContain(t, output, "vmagent-nodes-proxy")
 }

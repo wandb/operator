@@ -192,11 +192,12 @@ featureBindings:
   globalAdminAPIKey:
     field: spec.wandb.enableGlobalAdminAPIKey
 
-generatedSecrets:
+secrets:
   - name: global-admin-api-key
-    type: hex
-    length: 40
     features: [globalAdminAPIKey]
+    generated:
+      type: hex
+      length: 40
 
 commonEnvvars:
   gorillaGlobalAdmin:
@@ -206,6 +207,9 @@ commonEnvvars:
         - name: global-admin-api-key
           type: generatedSecret
 ```
+
+The checked-in Launch fixture uses the older `generatedSecrets` form. Both
+forms support the same feature gate and reuse the same key.
 
 Only the API application and Gorilla migration reference `gorillaGlobalAdmin`
 in `commonEnvs`. Binding paths start with `spec.` and resolve raw JSON values:
@@ -230,7 +234,9 @@ foreground deletion ensures their pods are gone before a new job starts. API
 readiness waits for the corresponding rollout. A valid generated-key change
 also triggers migration and API rollout; invalid keys or foreign Secrets are
 rejected without rotation. Hex lengths must be positive and even, measured in
-encoded characters. Existing password Secret behavior is retained.
+encoded characters. If a previous installation detached an admin Secret, verify
+its provenance and restore its owner reference to the new WeightsAndBiases CR
+before reusing it.
 
 The generated key is intentionally stable. The previous assessment prototype
 created a non-hex Secret because the old generator ignored `type`. A deployment

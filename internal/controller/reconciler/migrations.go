@@ -65,6 +65,9 @@ func migrationInputHash(template corev1.PodTemplateSpec, version, credentials st
 }
 
 func runMigrations(ctx context.Context, client ctrlclient.Client, wandb *apiv2.WeightsAndBiases, manifest serverManifest.Manifest) (ctrl.Result, error) {
+	if err := reconcileMigrationServiceAccounts(ctx, client, wandb, manifest); err != nil {
+		return ctrl.Result{}, err
+	}
 	before := wandb.DeepCopy().Status
 	version := wandb.Spec.Wandb.Version
 	previous := wandb.Status.Wandb.Migration
@@ -80,7 +83,7 @@ func runMigrations(ctx context.Context, client ctrlclient.Client, wandb *apiv2.W
 	allSucceeded, anyFailed := true, false
 	for _, name := range slices.Sorted(maps.Keys(manifest.Migrations)) {
 		task := manifest.Migrations[name]
-		template, err := migrationPodTemplate(ctx, client, wandb, manifest, task)
+		template, err := migrationPodTemplate(ctx, client, wandb, manifest, name)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -198,7 +201,8 @@ func migrationJobTerminal(job *batchv1.Job) (complete, failed bool) {
 	return complete, failed
 }
 
-func migrationPodTemplate(ctx context.Context, client ctrlclient.Client, wandb *apiv2.WeightsAndBiases, manifest serverManifest.Manifest, task serverManifest.MigrationJob) (corev1.PodTemplateSpec, error) {
+func migrationPodTemplate(ctx context.Context, client ctrlclient.Client, wandb *apiv2.WeightsAndBiases, manifest serverManifest.Manifest, name string) (corev1.PodTemplateSpec, error) {
+	task := manifest.Migrations[name]
 	envVars, err := resolveEnvvars(ctx, client, wandb, manifest, task.CommonEnvs, task.Env)
 	if err != nil {
 		return corev1.PodTemplateSpec{}, err
@@ -240,8 +244,11 @@ func migrationPodTemplate(ctx context.Context, client ctrlclient.Client, wandb *
 			ImagePullSecrets:   wandb.Spec.Global.ImagePullSecrets,
 		},
 	}
-	if hasWorkloadSecurityProfile(task.SecurityProfile) {
-		applyWorkloadSecurityProfile(&podTemplate.Spec, task.SecurityProfile)
+	applyMigrationServiceAccount(wandb, name, task.ServiceAccount, &podTemplate.Spec)
+	profile := resolveWorkloadSecurityProfile(task.SecurityProfile,
+		wandb.Spec.Wandb.SecurityProfile, wandb.Spec.Wandb.Migrations[name].SecurityProfile)
+	if hasWorkloadSecurityProfile(profile) {
+		applyWorkloadSecurityProfile(&podTemplate.Spec, profile)
 	}
 	setCustomCACertsChecksumAnnotation(&podTemplate, caChecksum)
 	return podTemplate, nil

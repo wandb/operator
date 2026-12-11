@@ -35,6 +35,7 @@ import (
 	"oras.land/oras-go/v2/registry/remote/retry"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"sigs.k8s.io/yaml"
 )
 
@@ -45,7 +46,8 @@ type Manifest struct {
 	RequiredOperatorVersion string                    `yaml:"requiredOperatorVersion"`
 	Features                map[string]bool           `json:"features,omitempty" yaml:"features,omitempty"`
 	FeatureBindings         map[string]FeatureBinding `json:"featureBindings,omitempty" yaml:"featureBindings,omitempty"`
-	// Prefer plural, but accept singular key as found in some manifests.
+	Secrets                 []Secret                  `yaml:"secrets,omitempty"`
+	// Legacy manifests use GeneratedSecrets; new manifests use Secrets with Generated.
 	GeneratedSecrets []GeneratedSecret `yaml:"generatedSecrets,omitempty"`
 	// CommonEnvvars defines reusable groups of env vars that can be referenced
 	// by applications via the per-application `commonEnvs` list. This maps a
@@ -68,12 +70,39 @@ type FeatureBinding struct {
 	Field string `json:"field" yaml:"field"`
 }
 
-// GeneratedSecret represents the configuration for a dynamically generated secret.
+// Secret declares an operator-created Secret. Without Generated, it is created
+// empty and its contents are left entirely to another writer.
+type Secret struct {
+	Features     []string          `json:"features,omitempty" yaml:"features,omitempty"`
+	Name         string            `yaml:"name"`
+	UseExactName bool              `yaml:"useExactName,omitempty"`
+	Generated    *SecretGeneration `yaml:"generated,omitempty"`
+}
+
+type SecretGeneration struct {
+	Length        int    `yaml:"length,omitempty"`
+	CharacterType string `json:"type,omitempty" yaml:"type,omitempty"`
+}
+
+// SecretDeclarations includes legacy declarations without changing their names
+// or generation behavior. Validation is performed before reconciling resources.
+func (m Manifest) SecretDeclarations() []Secret {
+	declarations := slices.Clone(m.Secrets)
+	for _, legacy := range m.GeneratedSecrets {
+		declarations = append(declarations, Secret{
+			Name: legacy.Name, UseExactName: legacy.UseExactName, Features: legacy.Features,
+			Generated: &SecretGeneration{Length: legacy.Length, CharacterType: legacy.CharacterType},
+		})
+	}
+	return declarations
+}
+
+// GeneratedSecret is the legacy flat declaration retained for older manifests.
 type GeneratedSecret struct {
+	Features      []string `json:"features,omitempty" yaml:"features,omitempty"`
 	Name          string   `yaml:"name"`
 	Length        int      `yaml:"length"`
 	CharacterType string   `json:"type" yaml:"type"`
-	Features      []string `json:"features,omitempty" yaml:"features,omitempty"`
 	// UseExactName when true, creates the secret with the exact name specified without prefixing it with the CR name.
 	// This is useful for secrets that need to be referenced by external systems with a fixed name.
 	UseExactName bool `yaml:"useExactName,omitempty"`
@@ -186,9 +215,8 @@ type Application struct {
 	Sizing       map[v2.Size]SizingConfig `yaml:"sizing,omitempty"`
 	Ingress      *AppIngressSpec          `yaml:"ingress,omitempty"`
 	Triage       *ApplicationTriage       `yaml:"triage,omitempty"`
-	// SecurityProfile opts this workload into security settings supported by
-	// newer server images. An empty profile preserves legacy behavior.
-	SecurityProfile WorkloadSecurityProfile `yaml:"securityProfile,omitempty"`
+	// SecurityProfile supplies workload defaults; CR settings take precedence.
+	SecurityProfile v2.WorkloadSecurityProfile `yaml:"securityProfile,omitempty"`
 }
 
 // ApplicationTriage declares a shared diagnostic runner and the actions
@@ -208,14 +236,6 @@ type TriageAction struct {
 	Name        string   `yaml:"name"`
 	Description string   `yaml:"description,omitempty"`
 	Args        []string `yaml:"args,omitempty"`
-}
-
-// WorkloadSecurityProfile controls security settings that require an explicit
-// server-manifest opt-in. Pointer fields distinguish an omitted setting from
-// an explicitly disabled one.
-type WorkloadSecurityProfile struct {
-	RunAsNonRoot           *bool `yaml:"runAsNonRoot,omitempty"`
-	ReadOnlyRootFilesystem *bool `yaml:"readOnlyRootFilesystem,omitempty"`
 }
 
 type AppIngressSpec struct {
@@ -305,16 +325,28 @@ type ContainerPort struct {
 // MigrationJob represents a migration invocation with an image and args, used
 // by the top-level "migrations" section (e.g., default, runsdb, usagedb).
 type MigrationJob struct {
-	Image              ImageRef      `yaml:"image"`
-	Args               []string      `yaml:"args,omitempty"`
-	Command            []string      `yaml:"command,omitempty"`
-	CommonEnvs         []string      `yaml:"commonEnvs,omitempty"`
-	CommonVolumeMounts []string      `yaml:"commonVolumeMounts,omitempty"`
-	Env                []EnvVar      `yaml:"env,omitempty"`
-	VolumeMounts       []VolumeMount `yaml:"volumeMounts,omitempty"`
-	// SecurityProfile opts this workload into security settings supported by
-	// newer server images. An empty profile preserves legacy behavior.
-	SecurityProfile WorkloadSecurityProfile `yaml:"securityProfile,omitempty"`
+	// ServiceAccount opts this migration into an operator-managed dedicated identity.
+	ServiceAccount     *MigrationServiceAccount `yaml:"serviceAccount,omitempty"`
+	Image              ImageRef                 `yaml:"image"`
+	Args               []string                 `yaml:"args,omitempty"`
+	Command            []string                 `yaml:"command,omitempty"`
+	CommonEnvs         []string                 `yaml:"commonEnvs,omitempty"`
+	CommonVolumeMounts []string                 `yaml:"commonVolumeMounts,omitempty"`
+	Env                []EnvVar                 `yaml:"env,omitempty"`
+	VolumeMounts       []VolumeMount            `yaml:"volumeMounts,omitempty"`
+	// SecurityProfile supplies migration defaults; CR settings take precedence.
+	SecurityProfile v2.WorkloadSecurityProfile `yaml:"securityProfile,omitempty"`
+}
+
+// MigrationServiceAccount declares a dedicated namespaced identity. Omitting it
+// preserves the shared account; an empty declaration creates an unprivileged one.
+type MigrationServiceAccount struct {
+	// Name overrides the generated <cr-name>-migration-<migration-name> name.
+	Name string `yaml:"name,omitempty"`
+	// AutomountServiceAccountToken defaults to false for dedicated identities.
+	AutomountServiceAccountToken *bool `yaml:"automountServiceAccountToken,omitempty"`
+	// Permissions become a namespaced Role. An omitted apiGroups defaults to core.
+	Permissions []rbacv1.PolicyRule `yaml:"permissions,omitempty"`
 }
 
 // FileSpec defines a single file to project into the application's container.
@@ -527,6 +559,8 @@ func mergeSimple(dst, src *Manifest) {
 		}
 	}
 
+	dst.Secrets = append(dst.Secrets, src.Secrets...)
+
 	// GeneratedSecrets - only from first file
 	if len(dst.GeneratedSecrets) == 0 {
 		dst.GeneratedSecrets = src.GeneratedSecrets
@@ -641,10 +675,7 @@ func mergeApplications(dst, src map[string]Application) {
 				}
 			}
 
-			mergedApp.SecurityProfile = mergeWorkloadSecurityProfiles(
-				mergedApp.SecurityProfile,
-				srcApp.SecurityProfile,
-			)
+			mergedApp.SecurityProfile = mergedApp.SecurityProfile.WithOverrides(srcApp.SecurityProfile)
 
 			dst[name] = mergedApp
 		} else {
@@ -652,17 +683,6 @@ func mergeApplications(dst, src map[string]Application) {
 			dst[name] = srcApp
 		}
 	}
-}
-
-func mergeWorkloadSecurityProfiles(dst, src WorkloadSecurityProfile) WorkloadSecurityProfile {
-	if src.RunAsNonRoot != nil {
-		dst.RunAsNonRoot = new(*src.RunAsNonRoot)
-	}
-	if src.ReadOnlyRootFilesystem != nil {
-		dst.ReadOnlyRootFilesystem = new(*src.ReadOnlyRootFilesystem)
-	}
-
-	return dst
 }
 
 func DownloadServerManifest(ctx context.Context, repository string, version string, auth *RegistryAuth) (Manifest, error) {

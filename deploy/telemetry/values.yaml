@@ -8,6 +8,11 @@ forwarding:
     tls:
       insecure: false
 retentionPeriod: 1d
+grafana:
+  # Grafana Server image tag used for both public and private registries
+  version: "13.2.8"
+  # Operator image that carries the bundled Grafana plugins
+  pluginImage: ""
 otlpGateway:
   podSecurityContext:
     runAsNonRoot: true
@@ -20,9 +25,21 @@ otlpGateway:
       drop:
         - ALL
     runAsNonRoot: true
+logAgent:
+  enabled: true
+  extraNamespaces: []
+  tolerations: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
 scrape:
   enabled: true
   kubeletCadvisor: true
+  kubeletVolumeStats: true
   operators: true
   wandbApi: true
   infrastructure: true
