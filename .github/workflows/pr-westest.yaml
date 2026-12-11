@@ -15,8 +15,6 @@ concurrency:
 jobs:
   setup:
     name: Resolve application version
-    # The local Dockerfile requires Watchtower from its private GitHub release.
-    # Fork and Dependabot runs do not have the App secrets needed to download it.
     if: >-
       ${{ !github.event.pull_request.draft &&
           github.event.pull_request.head.repo.full_name == github.repository &&
@@ -61,19 +59,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Mint a token to read wandb/watchtower releases
-        id: watchtower-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          client-id: ${{ vars.WANDBOT_3000_APP_ID }}
-          private-key: ${{ secrets.WANDBOT_3000_PRIVATE_KEY }}
-          owner: wandb
-          repositories: watchtower
-          permission-contents: read
-
       - name: Download the Watchtower binary
-        env:
-          GH_TOKEN: ${{ steps.watchtower-token.outputs.token }}
         run: make download-watchtower WATCHTOWER_ARCH=amd64
 
       - name: Download Grafana plugins

@@ -3,9 +3,8 @@
 # finds this image by name through OPERATOR_IMAGE. Its binary embeds a Next.js
 # static export, so it cannot be rebuilt from Go source here.
 #
-# This build does NOT download it. Run `make download-watchtower` first — that
-# pulls the binary for the target arch out of the private wandb/watchtower GitHub
-# Release into the repo root, and this build only copies the result.
+# Run `make download-watchtower` before building to fetch the target architecture
+# from the public watchtower-releases repository in Google Artifact Registry.
 
 # Build the manager binary
 FROM golang:1.27.4 AS manager-builder

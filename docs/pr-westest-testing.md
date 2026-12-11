@@ -17,9 +17,7 @@ because mirroring their dependencies hits Docker Hub's anonymous pull limits.
 
 Non-draft PRs targeting `main` run when opened, updated, reopened, or
 marked ready for review. New updates or conversion back to draft cancel older
-runs. Fork PRs and Dependabot-triggered runs skip these tests because downloading
-the private Watchtower binary requires `WESTEST_APP_ID` and
-`WESTEST_APP_PRIVATE_KEY`.
+runs. Fork PRs and Dependabot-triggered runs skip these tests.
 
 Setup resolves the latest published stable application version once and passes
 that version and its server-manifest digest to every scenario. This keeps the

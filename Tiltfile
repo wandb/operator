@@ -630,7 +630,7 @@ if ADMIN_CONSOLE_ENABLED:
     local_resource(
         "Watchtower-Download",
         # Match the architecture used by binary(), including any GOARCH override.
-        cmd='mkdir -p tilt_bin && GH_TOKEN=$(gh auth token) make download-watchtower WATCHTOWER_ARCH="$(go env GOARCH)" WATCHTOWER_BINARY=tilt_bin/watchtower',
+        cmd='mkdir -p tilt_bin && make download-watchtower WATCHTOWER_ARCH="$(go env GOARCH)" WATCHTOWER_BINARY=tilt_bin/watchtower',
         deps=["Makefile"],
         labels=[GROUP_WANDB_OPERATOR],
     )

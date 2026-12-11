@@ -21,9 +21,7 @@ uses the published server manifest repository; `manifestSource="local"` mounts
 `file:///server-manifest` into the generated CR.
 
 Set `"adminConsoleEnabled": True` in `tilt-settings.star` to enable Console v2
-at the W&B hostname's `/console` path. Tilt sets `GH_TOKEN` from `gh auth token`
-for the download, so authenticate the GitHub CLI with read access to the private
-`wandb/watchtower` repository before starting Tilt.
+at the W&B hostname's `/console` path. Watchtower downloads from public Artifact Registry.
 
 Tilt runs `make download-watchtower` before building the operator image, using
 the same Go architecture as the local manager build. The binary is downloaded

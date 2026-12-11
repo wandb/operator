@@ -237,37 +237,19 @@ build-crd-installer: ## Build the crd-installer binary.
 run: manifests generate fmt vet ## Run the manager from your host.
 	go run ./cmd/manager
 
-# wandb/watchtower is private and no longer publishes a container image, so the
-# binary comes from its GitHub Release. A private repo's assets are not reachable
-# by their browser download URL — that 404s even with a token — so the release API
-# has to resolve the asset id first, then serve the bytes with
-# Accept: application/octet-stream.
 .PHONY: download-watchtower
-download-watchtower: ## Download the Watchtower binary into the repo root. Requires GH_TOKEN with read access to wandb/watchtower.
+download-watchtower: ## Download and verify the Watchtower binary from public Artifact Registry.
 	@command -v curl >/dev/null 2>&1 || { echo "curl is required but was not found." >&2; exit 1; }
-	@command -v jq >/dev/null 2>&1 || { echo "jq is required but was not found." >&2; exit 1; }
-	@if [ -z "$${GH_TOKEN:-}" ]; then \
-		echo "GH_TOKEN is required: wandb/watchtower is a private repository." >&2; \
-		echo "Locally: GH_TOKEN=\$$(gh auth token) make download-watchtower" >&2; \
-		exit 1; \
-	fi
 	@set -eu; \
-	api="https://api.github.com/repos/wandb/watchtower"; \
+	api="https://artifactregistry.googleapis.com/download/v1/projects/wandb-production/locations/us/repositories/watchtower-releases/files"; \
 	asset="watchtower-linux-$(WATCHTOWER_ARCH).tar.gz"; \
 	checksums="watchtower-linux-checksums.txt"; \
 	tmp="$$(mktemp -d)"; \
 	trap 'rm -rf "$$tmp"' EXIT; \
-	echo "Fetching $$asset from wandb/watchtower $(WATCHTOWER_VERSION)"; \
-	release="$$(curl -fsSL -H "Authorization: Bearer $$GH_TOKEN" \
-		"$$api/releases/tags/$(WATCHTOWER_VERSION)")"; \
+	echo "Fetching $$asset for Watchtower $(WATCHTOWER_VERSION)"; \
 	for name in "$$asset" "$$checksums"; do \
-		id="$$(printf '%s' "$$release" | jq -r --arg n "$$name" '.assets[] | select(.name == $$n) | .id')"; \
-		if [ -z "$$id" ] || [ "$$id" = "null" ]; then \
-			echo "release $(WATCHTOWER_VERSION) has no asset named $$name" >&2; \
-			exit 1; \
-		fi; \
-		curl -fsSL -H "Authorization: Bearer $$GH_TOKEN" -H "Accept: application/octet-stream" \
-			-o "$$tmp/$$name" "$$api/releases/assets/$$id"; \
+		curl -fsSL --retry 3 -o "$$tmp/$$name" \
+			"$$api/watchtower:$(WATCHTOWER_VERSION):$$name:download?alt=media"; \
 	done; \
 	if command -v sha256sum >/dev/null 2>&1; then sha="sha256sum"; else sha="shasum -a 256"; fi; \
 	(cd "$$tmp" && grep "$$asset" "$$checksums" | $$sha -c -); \
@@ -289,7 +271,7 @@ download-grafana-plugins: ## Prepare the verified Grafana plugin bundle for offl
 .PHONY: docker-build
 docker-build: ## Build controller docker image. Run download-watchtower and download-grafana-plugins first.
 	@if [ ! -f "$(WATCHTOWER_BINARY)" ]; then \
-		echo "$(WATCHTOWER_BINARY) not found: run 'GH_TOKEN=\$$(gh auth token) make download-watchtower' first." >&2; \
+		echo "$(WATCHTOWER_BINARY) not found: run 'make download-watchtower' first." >&2; \
 		exit 1; \
 	fi
 	@for plugin in victoriametrics-logs-datasource grafana-metricsdrilldown-app grafana-exploretraces-app; do \
