@@ -8,6 +8,15 @@ name: Nightly Build (reusable)
 on:
   workflow_call:
     inputs:
+      release_mode:
+        type: string
+        default: ""
+      baseline:
+        type: string
+      image_version:
+        type: string
+      final_chart:
+        type: string
       ref:
         description: "Git ref to build (blank = the caller's checkout ref)."
         type: string
@@ -44,14 +53,26 @@ jobs:
       id-token: write
     outputs:
       image_tag: ${{ steps.version.outputs.image_tag }}
-      chart_version: ${{ steps.version.outputs.chart_version }}
+      chart_version: ${{ steps.stage.outputs.test_chart || steps.version.outputs.chart_version }}
+    defaults:
+      run:
+        working-directory: source
     steps:
-      - name: Checkout
+      - name: Checkout workflow files
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/setup-artifact-registry/action.yml
+            /hack/scripts/release/stage.sh
+      - name: Checkout operator source
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ inputs.ref }}
+          path: source
 
       - name: Derive version
         id: version
@@ -100,23 +121,14 @@ jobs:
         with:
           version: v3.19.0
 
-      - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
-
-      - id: auth
-        name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      - name: Set up Artifact Registry
+        uses: ./.github/actions/setup-artifact-registry
         with:
-          create_credentials_file: "true"
-          token_format: access_token
-          project_id: wandb-production
-          workload_identity_provider: ${{ secrets.CI_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.CI_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
-
-      - name: Authorize Docker for Artifact Registry
-        run: gcloud auth configure-docker us-docker.pkg.dev --quiet
+          workload-identity-provider: ${{ secrets.CI_WORKLOAD_IDENTITY_PROVIDER }}
+          service-account: ${{ secrets.CI_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
 
       - name: Bake image tag into chart values
+        if: inputs.release_mode == ''
         env:
           IMAGE_TAG: ${{ steps.version.outputs.image_tag }}
         run: |
@@ -149,6 +161,7 @@ jobs:
         run: make docker-build docker-push IMG="${IMAGE_REPOSITORY}:${IMAGE_TAG}"
 
       - name: Resolve chart dependencies
+        if: inputs.release_mode != 'image'
         run: |
           set -euo pipefail
           helm repo add ci-wandb https://charts.wandb.ai/
@@ -161,7 +174,39 @@ jobs:
           helm repo add ci-grafana https://grafana.github.io/helm-charts
           helm dependency build deploy/operator
 
+      - name: Install chart-testing
+        if: inputs.release_mode == 'both'
+        uses: helm/chart-testing-action@e6669bcd63d7cb57cb4380c33043eebe5d111992 # v2.6.1
+        with:
+          version: v3.14.0
+
+      - name: Lint charts
+        if: inputs.release_mode == 'both'
+        run: ct lint --all --config deploy/ct.yaml
+
+      - name: Stage release artifacts
+        if: inputs.release_mode != ''
+        id: stage
+        env:
+          MODE: ${{ inputs.release_mode }}
+          BASELINE: ${{ inputs.baseline }}
+          IMAGE_TAG: ${{ steps.version.outputs.image_tag }}
+          IMAGE_VERSION: ${{ inputs.image_version }}
+          FINAL_CHART: ${{ inputs.final_chart }}
+        run: bash ../hack/scripts/release/stage.sh
+
+      - name: Save release build
+        if: inputs.release_mode != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: stage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/release-stage/stage.json
+            ${{ runner.temp }}/release-stage/final.tgz
+          if-no-files-found: error
+
       - name: Package, verify, and push operator chart
+        if: inputs.release_mode == ''
         env:
           IMAGE_TAG: ${{ steps.version.outputs.image_tag }}
           CHART_VERSION: ${{ steps.version.outputs.chart_version }}

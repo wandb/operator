@@ -9,6 +9,20 @@ on:
       - v2
       - main
 jobs:
+  release-workflow-policy:
+    name: Release workflow policy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - run: /usr/bin/python3 -B hack/scripts/release/policy.py
+      - name: Test release merge lookup
+        run: /usr/bin/python3 -B -m unittest discover -s hack/scripts/release -p test_release_merge.py
+
   westest-workflow:
     name: WESTest workflow checks
     # Temporarily paused while AWS nightly scenarios are disabled.

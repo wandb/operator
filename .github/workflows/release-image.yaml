@@ -1,0 +1,27 @@
+name: Release operator image
+on:
+  workflow_dispatch:
+    inputs:
+      image_version:
+        description: Operator Git tag (for example, v2.0.1)
+        type: string
+        required: true
+      baseline_chart:
+        description: Published chart to test against (only if the branch chart was never published)
+        type: string
+      update_watchtower:
+        description: Update Watchtower to its latest stable release
+        type: boolean
+        default: false
+jobs:
+  prepare:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/prepare-release.yaml
+    secrets: inherit
+    with:
+      mode: image
+      image_version: ${{ inputs.image_version }}
+      baseline_chart: ${{ inputs.baseline_chart }}
+      update_watchtower: ${{ inputs.update_watchtower }}
