@@ -63,6 +63,7 @@ const (
 	FeatureAvailabilityNoticeCheck               = "featureAvailabilityNoticeCheck"
 	ClusterCapacityCheck                         = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck                  = "externalMysqlInClusterCheck"
+	ExternalRedisInClusterCheck                  = "externalRedisInClusterCheck"
 	KubernetesCompatibilityCheck                 = "kubernetesCompatibilityCheck"
 	CertManagerAPIsCheck                         = "certManagerAPIsCheck"
 	GatewayAPIsCheck                             = "gatewayAPIsCheck"
@@ -330,6 +331,11 @@ var Checks = map[string]Check{
 		typedCheck(ExternalMysqlInClusterCheck, "spec.mysql.*.externalMysql",
 			TypeCluster, []ResourceReq{ReqResourceCreate}, RunExternalMysqlInClusterCheck),
 		ExternalMysqlCheck,
+	)),
+	ExternalRedisInClusterCheck: withNamespaceDependency(withCovers(
+		typedCheck(ExternalRedisInClusterCheck, "spec.redis.*.externalRedis",
+			TypeCluster, []ResourceReq{ReqResourceCreate}, RunExternalRedisInClusterCheck),
+		ExternalRedisCheck,
 	)),
 	ReleaseCompatibilityCheck: typedCheck(ReleaseCompatibilityCheck, "spec",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunReleaseCompatibilityCheck),

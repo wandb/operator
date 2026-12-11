@@ -43,6 +43,7 @@ connection to a registry or service endpoint.
 |---|---|---|---|---|
 | `externalRedisCheck` | `spec.redis.*.externalRedis` | connection | `host` and `port` are valid. Redis is reachable over TCP, or over TLS when a TLS setting or CA is given. `AUTH` + `PING` succeed. | ✅ |
 | — (extends `externalRedisCheck`) | `spec.redis.*.externalRedis` | connection | `INFO server` reports Redis 7.0.0 or newer. If the version is unavailable, the result is unknown. | ✅ |
+| `externalRedisInClusterCheck` | `spec.redis.*.externalRedis` | cluster (creates a probe pod) | A probe Pod in the CR's namespace opens a TCP connection to `host:port`, proving the application's cluster DNS, private-network, and egress path. Authentication and TLS remain the responsibility of `externalRedisCheck`; no credentials are sent by this probe. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
 | `managedRedisApisCheck` | `spec.redis.*.managedRedis` | cluster | The OpsTree Redis APIs are served: `Redis`, or `RedisReplication` + `RedisSentinel` in sentinel mode. | ✅ |
 
 ## ClickHouse
