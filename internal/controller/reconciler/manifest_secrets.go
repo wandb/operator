@@ -2,6 +2,8 @@ package reconciler
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 
 	apiv2 "github.com/wandb/operator/api/v2"
@@ -67,6 +69,17 @@ func validateManifestSecrets(wandb *apiv2.WeightsAndBiases, declarations []serve
 		if names[declaration.Name] || resources[name] {
 			return fmt.Errorf("duplicate manifest Secret declaration %q resolves to %q", declaration.Name, name)
 		}
+		if g := declaration.Generated; g != nil {
+			switch g.CharacterType {
+			case "", "password":
+			case "hex":
+				if g.Length <= 0 || g.Length%2 != 0 {
+					return fmt.Errorf("generated secret %q requires a positive even hex length", name)
+				}
+			default:
+				return fmt.Errorf("generated secret %q has unsupported type %q", name, g.CharacterType)
+			}
+		}
 		names[declaration.Name] = true
 		resources[name] = true
 	}
@@ -83,6 +96,10 @@ func reconcileManifestSecrets(ctx context.Context, c client.Client, wandb *apiv2
 		wandb.Status.GeneratedSecrets = map[string]corev1.SecretKeySelector{}
 	}
 	for _, declaration := range declarations {
+		if len(declaration.Features) > 0 && !manifest.FeaturesEnabled(declaration.Features) {
+			delete(wandb.Status.GeneratedSecrets, declaration.Name)
+			continue // Re-enabling a feature must reuse the retained credential.
+		}
 		name := manifestSecretName(wandb, declaration)
 		secret := &corev1.Secret{}
 		err := c.Get(ctx, client.ObjectKey{Name: name, Namespace: wandb.Namespace}, secret)
@@ -98,6 +115,19 @@ func reconcileManifestSecrets(ctx context.Context, c client.Client, wandb *apiv2
 		}
 		if !secret.DeletionTimestamp.IsZero() {
 			return ctrl.Result{}, fmt.Errorf("manifest Secret %s is being deleted", name)
+		}
+		if !missing && declaration.Generated != nil && declaration.Generated.CharacterType == "hex" {
+			// A pre-existing admin key must already belong to this installation.
+			if !hasOwnerReference(secret, wandb) {
+				return ctrl.Result{}, fmt.Errorf("generated secret %q is not owned by this WeightsAndBiases CR", name)
+			}
+			value := secret.Data["key"]
+			if len(value) != declaration.Generated.Length {
+				return ctrl.Result{}, fmt.Errorf("generated secret %q must contain a %d-character hex key; refusing to rotate it", name, declaration.Generated.Length)
+			}
+			if _, err := hex.DecodeString(string(value)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("generated secret %q contains a non-hex key; refusing to rotate it", name)
+			}
 		}
 		if len(secret.OwnerReferences) == 0 {
 			if err := controllerutil.SetOwnerReference(wandb, secret, c.Scheme()); err != nil {
@@ -115,11 +145,7 @@ func reconcileManifestSecrets(ctx context.Context, c client.Client, wandb *apiv2
 			changed = true
 		}
 		if generation := declaration.Generated; generation != nil && secret.Data["key"] == nil && secret.StringData["key"] == "" {
-			length := generation.Length
-			if length <= 0 {
-				length = 32
-			}
-			value, err := utils.GenerateRandomPassword(length)
+			value, err := generateSecretValue(generation)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -147,4 +173,19 @@ func reconcileManifestSecrets(ctx context.Context, c client.Client, wandb *apiv2
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+func generateSecretValue(generation *servermanifest.SecretGeneration) (string, error) {
+	if generation.CharacterType == "hex" {
+		value := make([]byte, generation.Length/2)
+		if _, err := rand.Read(value); err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(value), nil
+	}
+	length := generation.Length
+	if length <= 0 {
+		length = 32
+	}
+	return utils.GenerateRandomPassword(length)
 }
