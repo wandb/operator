@@ -260,15 +260,19 @@ os.putenv("PATH", "./bin:" + os.getenv("PATH"))
 load("ext://helm_resource", "helm_repo", "helm_resource")
 
 def operator_dockerfile():
-    lines = [
+    lines = []
+    if ADMIN_CONSOLE_ENABLED:
+        # BuildKit reuses the release download stage and skips the production image.
+        lines.append(str(read_file("Dockerfile")))
+    lines.extend([
         "FROM registry.access.redhat.com/ubi9/ubi",
         "",
         "ADD tilt_bin/manager /manager",
         "ADD tilt_bin/crd-installer /crd-installer",
-    ]
+    ])
 
     if ADMIN_CONSOLE_ENABLED:
-        lines.append("COPY tilt_bin/watchtower /watchtower")
+        lines.append("COPY --from=watchtower /release/watchtower /watchtower")
 
     if GRAFANA_PLUGINS_ENABLED:
         lines.append("COPY tilt_bin/grafana-plugins /opt/wandb/grafana-plugins")
@@ -626,15 +630,6 @@ local_resource(
     labels=[GROUP_WANDB_OPERATOR],
 )
 
-if ADMIN_CONSOLE_ENABLED:
-    local_resource(
-        "Watchtower-Download",
-        # Match the architecture used by binary(), including any GOARCH override.
-        cmd='mkdir -p tilt_bin && make download-watchtower WATCHTOWER_ARCH="$(go env GOARCH)" WATCHTOWER_BINARY=tilt_bin/watchtower',
-        deps=["Makefile"],
-        labels=[GROUP_WANDB_OPERATOR],
-    )
-
 if GRAFANA_PLUGINS_ENABLED:
     local_resource(
         "Grafana-Plugins-Download",
@@ -861,8 +856,6 @@ helm_resource(
 )
 
 operator_deps = ["Operator-Chart-Deps", "Operator-Build"]
-if ADMIN_CONSOLE_ENABLED:
-    operator_deps.append("Watchtower-Download")
 if GRAFANA_PLUGINS_ENABLED:
     operator_deps.append("Grafana-Plugins-Download")
 operator_deps.append("cert-manager")
@@ -1177,8 +1170,6 @@ if as_bool(settings.get("includeCR")) and ((WANDB_CR_CONTENT.get("spec") or {}).
     )
 
 docker_only = ["./tilt_bin/manager", "./tilt_bin/crd-installer"]
-if ADMIN_CONSOLE_ENABLED:
-    docker_only.append("./tilt_bin/watchtower")
 if GRAFANA_PLUGINS_ENABLED:
     docker_only.append("./tilt_bin/grafana-plugins")
 

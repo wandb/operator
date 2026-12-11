@@ -1,14 +1,6 @@
 # Image URL to use all building/pushing image targets
 IMG ?= controller:latest
 
-# Watchtower release whose binary is copied into the operator image as its second
-# entrypoint. Tag verbatim, leading "v" included. `make download-watchtower`
-# fetches it into WATCHTOWER_BINARY; the image build only copies that file.
-WATCHTOWER_VERSION ?= v0.15.0
-# The binary is arch-specific, so this also drives the image platform below.
-WATCHTOWER_ARCH ?= amd64
-WATCHTOWER_BINARY ?= watchtower
-
 # Grafana plugins baked into the operator image so Grafana never downloads them at runtime.
 # https://github.com/VictoriaMetrics/victorialogs-datasource/releases
 GRAFANA_VICTORIALOGS_DATASOURCE_VERSION ?= 0.35.0
@@ -237,27 +229,6 @@ build-crd-installer: ## Build the crd-installer binary.
 run: manifests generate fmt vet ## Run the manager from your host.
 	go run ./cmd/manager
 
-.PHONY: download-watchtower
-download-watchtower: ## Download and verify the Watchtower binary from public Artifact Registry.
-	@command -v curl >/dev/null 2>&1 || { echo "curl is required but was not found." >&2; exit 1; }
-	@set -eu; \
-	api="https://artifactregistry.googleapis.com/download/v1/projects/wandb-production/locations/us/repositories/watchtower-releases/files"; \
-	asset="watchtower-linux-$(WATCHTOWER_ARCH).tar.gz"; \
-	checksums="watchtower-linux-checksums.txt"; \
-	tmp="$$(mktemp -d)"; \
-	trap 'rm -rf "$$tmp"' EXIT; \
-	echo "Fetching $$asset for Watchtower $(WATCHTOWER_VERSION)"; \
-	for name in "$$asset" "$$checksums"; do \
-		curl -fsSL --retry 3 -o "$$tmp/$$name" \
-			"$$api/watchtower:$(WATCHTOWER_VERSION):$$name:download?alt=media"; \
-	done; \
-	if command -v sha256sum >/dev/null 2>&1; then sha="sha256sum"; else sha="shasum -a 256"; fi; \
-	(cd "$$tmp" && grep "$$asset" "$$checksums" | $$sha -c -); \
-	tar -xzf "$$tmp/$$asset" -C "$$tmp"; \
-	mv "$$tmp/watchtower" "$(WATCHTOWER_BINARY)"; \
-	chmod 0755 "$(WATCHTOWER_BINARY)"; \
-	echo "Wrote $(WATCHTOWER_BINARY) (linux/$(WATCHTOWER_ARCH))"
-
 .PHONY: download-grafana-plugins
 download-grafana-plugins: ## Prepare the verified Grafana plugin bundle for offline installation.
 	@bash hack/scripts/download-grafana-plugins.sh "$(GRAFANA_PLUGINS_DIR)" \
@@ -268,18 +239,15 @@ download-grafana-plugins: ## Prepare the verified Grafana plugin bundle for offl
 # If you wish to build the manager image targeting other platforms you can use the --platform flag.
 # (i.e. docker build --platform linux/arm64). However, you must enable docker buildKit for it.
 # More info: https://docs.docker.com/develop/develop-images/build_enhancements/
+PLATFORM ?= linux/$(or $(WATCHTOWER_ARCH),amd64)
 .PHONY: docker-build
-docker-build: ## Build controller docker image. Run download-watchtower and download-grafana-plugins first.
-	@if [ ! -f "$(WATCHTOWER_BINARY)" ]; then \
-		echo "$(WATCHTOWER_BINARY) not found: run 'make download-watchtower' first." >&2; \
-		exit 1; \
-	fi
+docker-build: ## Build controller docker image. Run download-grafana-plugins first.
 	@for plugin in victoriametrics-logs-datasource grafana-metricsdrilldown-app grafana-exploretraces-app; do \
 		if [ ! -s "grafana-plugins/$$plugin/MANIFEST.txt" ]; then \
 			echo "Missing grafana-plugins/$$plugin: run 'make download-grafana-plugins' first." >&2; exit 1; \
 		fi; \
 	done
-	$(CONTAINER_TOOL) build --platform linux/$(WATCHTOWER_ARCH) \
+	$(CONTAINER_TOOL) build --platform $(PLATFORM) $(if $(WATCHTOWER_VERSION),--build-arg WATCHTOWER_VERSION=$(WATCHTOWER_VERSION)) \
 		-t ${IMG} -f Dockerfile .
 
 .PHONY: docker-push
@@ -292,16 +260,13 @@ docker-push:
 # - have enabled BuildKit. More info: https://docs.docker.com/develop/develop-images/build_enhancements/
 # - be able to push the image to your registry (i.e. if you do not set a valid value via IMG=<myregistry/image:<tag>> then the export will fail)
 # To adequately provide solutions that are compatible with multiple platforms, you should consider using this option.
-PLATFORMS ?= linux/arm64,linux/amd64,linux/s390x,linux/ppc64le
+PLATFORMS ?= linux/arm64,linux/amd64
 .PHONY: docker-buildx
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
-	# copy existing Dockerfile and insert --platform=${BUILDPLATFORM} into Dockerfile.cross, and preserve the original Dockerfile
-	sed -e '1 s/\(^FROM\)/FROM --platform=\$$\{BUILDPLATFORM\}/; t' -e ' 1,// s//FROM --platform=\$$\{BUILDPLATFORM\}/' Dockerfile > Dockerfile.cross
 	- $(CONTAINER_TOOL) buildx create --name operator-builder
 	$(CONTAINER_TOOL) buildx use operator-builder
-	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --tag ${IMG} -f Dockerfile.cross .
+	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(if $(WATCHTOWER_VERSION),--build-arg WATCHTOWER_VERSION=$(WATCHTOWER_VERSION)) --tag ${IMG} .
 	- $(CONTAINER_TOOL) buildx rm operator-builder
-	rm Dockerfile.cross
 
 .PHONY: docker-buildx-push
 docker-buildx-push:

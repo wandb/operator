@@ -24,8 +24,8 @@ that version and its server-manifest digest to every scenario. This keeps the
 application consistent across the matrix while testing the local operator.
 
 Each scenario gets an `ubuntu-latest-8-cores` runner, with up to five scenarios
-in parallel. The workflow prepares the amd64 Watchtower binary and Grafana
-plugins required by the operator Dockerfile, then mounts the checkout read-only
+in parallel. The workflow prepares the Grafana plugins required by the
+operator Dockerfile, then mounts the checkout read-only
 into the public WESTest `0.8.0` container.
 
 The shared [runner action](../.github/actions/westest-run/action.yml) passes

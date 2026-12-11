@@ -124,9 +124,6 @@ jobs:
           # yq v4 is preinstalled on ubuntu-latest.
           yq -i '.["wandb-operator"].image.tag = strenv(IMAGE_TAG)' deploy/operator/values.yaml
 
-      - name: Download the Watchtower binary
-        run: make download-watchtower
-
       - name: Download Grafana plugins
         run: make download-grafana-plugins
 

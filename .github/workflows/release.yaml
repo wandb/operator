@@ -140,9 +140,6 @@ jobs:
       #          assert_absent "${IMAGE_REPOSITORY}:${VERSION}"
       #          assert_absent "${CHART_REPOSITORY}/operator:${VERSION}"
 
-      - name: Download the Watchtower binary
-        run: make download-watchtower
-
       - name: Download Grafana plugins
         run: make download-grafana-plugins
 
