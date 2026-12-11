@@ -93,8 +93,9 @@ metadata:
     app.kubernetes.io/part-of: wandb
 spec:
   {{- with include "telemetry.registryPrefix" $root }}
-  # Update with the grafana-operator 5.21.4 chart in deploy/operator/Chart.yaml
-  version: {{ printf "%sgrafana/grafana:12.3.0" . | quote }}
+  version: {{ printf "%sgrafana/grafana:%s" . $root.Values.grafana.version | quote }}
+  {{- else }}
+  version: {{ $root.Values.grafana.version | quote }}
   {{- end }}
   config:
     server:

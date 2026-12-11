@@ -172,7 +172,8 @@ func Reconcile(
 		return ctrl.Result{}, nil
 	}
 
-	supportBundleResult := reconcileSupportBundle(ctx, client, wandb, telemetryConfig)
+	// Run before installation checks so diagnosis and cleanup can proceed even if the install cannot.
+	ctrlResults := []ctrl.Result{reconcileSupportBundle(ctx, client, wandb, telemetryConfig)}
 
 	/////////////////////////
 	// Migrate legacy v1 conversion annotations into typed spec fields
@@ -233,7 +234,6 @@ func Reconcile(
 	/////////////////////////
 	// WandB Status Inference
 	var res ctrl.Result
-	var ctrlResults []ctrl.Result
 
 	if res, err = redisInferStatus(ctx, client, recorder, wandb, redisConditions, redisInfraConn); err != nil {
 		errorCount++
@@ -280,8 +280,6 @@ func Reconcile(
 		return ctrl.Result{}, err
 	}
 	ctrlResults = append(ctrlResults, res)
-
-	ctrlResults = append(ctrlResults, supportBundleResult)
 
 	redisReady := redisAllReady(wandb)
 	mysqlReady := mysqlAllReady(wandb)
