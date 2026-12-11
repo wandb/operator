@@ -1,0 +1,28 @@
+name: Set up Artifact Registry
+description: Authenticate Docker to the W&B public registry
+inputs:
+  workload-identity-provider:
+    description: Google Cloud workload identity provider
+    required: true
+  service-account:
+    description: Google Cloud service account
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Set up Cloud SDK
+      uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+    - id: auth
+      name: Authenticate to Google Cloud
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      with:
+        create_credentials_file: 'true'
+        token_format: access_token
+        project_id: wandb-production
+        workload_identity_provider: ${{ inputs.workload-identity-provider }}
+        service_account: ${{ inputs.service-account }}
+
+    - name: Authorize Docker for Artifact Registry
+      shell: bash
+      run: gcloud auth configure-docker us-docker.pkg.dev --quiet
