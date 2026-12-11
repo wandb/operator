@@ -139,6 +139,7 @@ func TestMetadataValidationDependencies(t *testing.T) {
 		ExistingIngressResourceCheck,
 		ExistingGatewayResourceCheck,
 		ExternalMysqlInClusterCheck,
+		StorageProvisioningProbeCheck,
 	}
 	for _, name := range namespaceOnly {
 		if got, want := Checks[name].DependsOn, []string{NamespaceValidationCheck}; !reflect.DeepEqual(got, want) {

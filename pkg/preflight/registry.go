@@ -67,6 +67,7 @@ const (
 	CertManagerAPIsCheck                         = "certManagerAPIsCheck"
 	GatewayAPIsCheck                             = "gatewayAPIsCheck"
 	InstallerPermissionsCheck                    = "installerPermissionsCheck"
+	StorageProvisioningProbeCheck                = "storageProvisioningProbeCheck"
 	ReleaseCompatibilityCheck                    = "releaseCompatibilityCheck"
 	ObjectStoreClientPathCheck                   = "objectStoreClientPathCheck"
 )
@@ -342,6 +343,13 @@ var Checks = map[string]Check{
 		[]ResourceReq{ReqReadOnly}, RunGatewayAPIsCheck),
 	InstallerPermissionsCheck: typedCheck(InstallerPermissionsCheck, "spec", TypeCluster,
 		[]ResourceReq{ReqAuthorizationReview}, RunInstallerPermissionsCheck),
+	StorageProvisioningProbeCheck: withNamespaceDependency(typedCheck(
+		StorageProvisioningProbeCheck,
+		"spec",
+		TypeCluster,
+		[]ResourceReq{ReqResourceCreate},
+		RunStorageProvisioningProbeCheck,
+	)),
 }
 
 func withNamespaceDependency(c Check) Check {
