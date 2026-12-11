@@ -47,23 +47,6 @@ jobs:
       - name: Authorize Docker for Artifact Registry
         run: gcloud auth configure-docker us-docker.pkg.dev --quiet
 
-      - name: Mint a token to read wandb/watchtower releases
-        id: watchtower-token
-        # The image build downloads the Watchtower binary from that private repo;
-        # this repo's GITHUB_TOKEN can't reach it.
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          client-id: ${{ vars.WANDBOT_3000_APP_ID }}
-          private-key: ${{ secrets.WANDBOT_3000_PRIVATE_KEY }}
-          owner: wandb
-          repositories: watchtower
-          permission-contents: read
-
-      - name: Download the Watchtower binary
-        env:
-          GH_TOKEN: ${{ steps.watchtower-token.outputs.token }}
-        run: make download-watchtower
-
       - name: Download Grafana plugins
         run: make download-grafana-plugins
 

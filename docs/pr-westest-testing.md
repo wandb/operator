@@ -17,17 +17,15 @@ because mirroring their dependencies hits Docker Hub's anonymous pull limits.
 
 Non-draft PRs targeting `main` run when opened, updated, reopened, or
 marked ready for review. New updates or conversion back to draft cancel older
-runs. Fork PRs and Dependabot-triggered runs skip these tests because downloading
-the private Watchtower binary requires `WESTEST_APP_ID` and
-`WESTEST_APP_PRIVATE_KEY`.
+runs. Fork PRs and Dependabot-triggered runs skip these tests.
 
 Setup resolves the latest published stable application version once and passes
 that version and its server-manifest digest to every scenario. This keeps the
 application consistent across the matrix while testing the local operator.
 
 Each scenario gets an `ubuntu-latest-8-cores` runner, with up to five scenarios
-in parallel. The workflow prepares the amd64 Watchtower binary and Grafana
-plugins required by the operator Dockerfile, then mounts the checkout read-only
+in parallel. The workflow prepares the Grafana plugins required by the
+operator Dockerfile, then mounts the checkout read-only
 into the public WESTest `0.8.0` container.
 
 The shared [runner action](../.github/actions/westest-run/action.yml) passes
