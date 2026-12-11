@@ -90,14 +90,12 @@ func runExternalClickHouseCheck(
 		return resolveFailure(checkName, err)
 	}
 	password := v["password"]
-	fail := func(msg string) Result {
-		return Result{Check: checkName, Outcome: OutcomeFail, Message: redact(msg, password)}
-	}
 
 	replicated := false
 	if s := strings.TrimSpace(v["replicated"]); s != "" {
 		if replicated, err = strconv.ParseBool(s); err != nil {
-			return fail(fmt.Sprintf("replicated %q must be true or false", s))
+			return NewResult(checkName, OutcomeFail,
+				redact(fmt.Sprintf("replicated %q must be true or false", s), password))
 		}
 	}
 	if expectedReplicated != nil && replicated != *expectedReplicated {
@@ -105,19 +103,17 @@ func runExternalClickHouseCheck(
 		if *expectedReplicated {
 			variant = VariantClickHouseExternalReplicated
 		}
-		return Result{
-			Check:   checkName,
-			Outcome: OutcomeSkipped,
-			Message: fmt.Sprintf("variant %q is not selected for group %q", variant, VariantGroupClickHouseBackend),
-		}
+		return NewResult(checkName, OutcomeSkipped,
+			fmt.Sprintf("variant %q is not selected for group %q", variant, VariantGroupClickHouseBackend))
 	}
 	if replicated && strings.TrimSpace(v["clusterName"]) == "" {
-		return fail("clusterName is required when replicated is true")
+		return NewResult(checkName, OutcomeFail,
+			redact("clusterName is required when replicated is true", password))
 	}
 
 	endpoint, err := clickHouseEndpoints(v)
 	if err != nil {
-		return fail(err.Error())
+		return NewResult(checkName, OutcomeFail, redact(err.Error(), password))
 	}
 	if endpoint.password != "" {
 		password = endpoint.password
@@ -135,24 +131,33 @@ func runExternalClickHouseCheck(
 	// The database header makes ClickHouse reject a missing database, which the operator never creates.
 	rawVersion, err := ch.query(ctx, "SELECT version()", nil)
 	if err != nil {
-		return fail(fmt.Sprintf("query %s: %v", endpoint.httpBase.Host, err))
+		return NewResult(checkName, OutcomeFail,
+			redact(fmt.Sprintf("query %s: %v", endpoint.httpBase.Host, err), password),
+			WithFailureKind(clickHouseConnectionFailureKind(err)))
 	}
 	if replicated {
 		n, err := ch.query(ctx, "SELECT count() FROM system.clusters WHERE cluster = {cluster:String}",
 			map[string]string{"cluster": strings.TrimSpace(v["clusterName"])})
 		if err != nil {
-			return fail(fmt.Sprintf("list clusters: %v", err))
+			return NewResult(checkName, OutcomeFail,
+				redact(fmt.Sprintf("list clusters: %v", err), password),
+				WithFailureKind(clickHouseConnectionFailureKind(err)))
 		}
 		if n == "0" {
-			return fail(fmt.Sprintf("cluster %q is not defined in system.clusters", v["clusterName"]))
+			return NewResult(checkName, OutcomeFail,
+				redact(fmt.Sprintf("cluster %q is not defined in system.clusters", v["clusterName"]), password))
 		}
 		if _, err := ch.query(ctx, "SELECT count() FROM system.zookeeper WHERE path = '/'", nil); err != nil {
-			return fail(fmt.Sprintf("replicated tables need Keeper/ZooKeeper, which is not reachable: %v", err))
+			return NewResult(checkName, OutcomeFail,
+				redact(fmt.Sprintf("replicated tables need Keeper/ZooKeeper, which is not reachable: %v", err), password),
+				WithFailureKind(clickHouseConnectionFailureKind(err)))
 		}
 	}
 	if endpoint.probeNative {
 		if err := probeClickHouseNative(ctx, endpoint.nativeHost, endpoint.nativePort, endpoint.nativeTLS); err != nil {
-			return fail(fmt.Sprintf("native protocol port: %v", err))
+			return NewResult(checkName, OutcomeFail,
+				redact(fmt.Sprintf("native protocol port: %v", err), password),
+				WithFailureKind(connectFailureKind(err)))
 		}
 	}
 
@@ -470,8 +475,25 @@ func (c clickHouseHTTP) query(ctx context.Context, q string, params map[string]s
 }
 
 func clickHouseError(status int, body string) error {
-	if m := clickHouseErrorName.FindStringSubmatch(body); m != nil {
-		return fmt.Errorf("HTTP %d: code %s (%s)", status, m[1], m[2])
+	return &clickHouseResponseError{status: status, body: body}
+}
+
+type clickHouseResponseError struct {
+	status int
+	body   string
+}
+
+func (e *clickHouseResponseError) Error() string {
+	if match := clickHouseErrorName.FindStringSubmatch(e.body); match != nil {
+		return fmt.Sprintf("HTTP %d: code %s (%s)", e.status, match[1], match[2])
 	}
-	return fmt.Errorf("HTTP %d", status)
+	return fmt.Sprintf("HTTP %d", e.status)
+}
+
+func clickHouseConnectionFailureKind(err error) FailureKind {
+	var responseError *clickHouseResponseError
+	if errors.As(err, &responseError) {
+		return FailureRejected
+	}
+	return connectFailureKind(err)
 }

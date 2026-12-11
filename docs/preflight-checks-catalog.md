@@ -34,7 +34,7 @@ connection to a registry or service endpoint.
 | — (extends `externalMysqlCheck`) | `spec.mysql.*.externalMysql` | connection | The server is MySQL 8.0.0 or newer. | ✅ |
 | — (extends `externalMysqlCheck`) | `spec.mysql.*.externalMysql` | connection | The user has the schema-level DDL and DML privileges that W&B migrations need. | ✅ |
 | — (extends `externalMysqlCheck`) | `spec.mysql.*.externalMysql` | connection | The database uses `utf8mb4`/`utf8mb4_general_ci`; other values produce a passing advisory. Server defaults are also reported. | ✅ |
-| `externalMysqlInClusterCheck` | `spec.mysql.*.externalMysql` | cluster (creates a probe pod) | A probe pod in the CR's namespace opens a TCP connection to `host:port`. This means the app's network path works: cluster DNS, VPC-only hosts, and egress policies. No credentials are sent. | 🚧 `feat/Read-only-K8s-access-preflight` |
+| `externalMysqlInClusterCheck` | `spec.mysql.*.externalMysql` | cluster (creates a probe pod) | A probe pod in the CR's namespace opens a TCP connection to `host:port`. This means the app's network path works: cluster DNS, VPC-only hosts, and egress policies. No credentials are sent. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
 | `managedMysqlApisCheck` | `spec.mysql.*.managedMysql` | cluster | The MOCO `MySQLCluster` API (`moco.cybozu.com/v1beta2`) is served, so the MOCO operator is installed. | ✅ |
 
 ## Redis
@@ -43,6 +43,7 @@ connection to a registry or service endpoint.
 |---|---|---|---|---|
 | `externalRedisCheck` | `spec.redis.*.externalRedis` | connection | `host` and `port` are valid. Redis is reachable over TCP, or over TLS when a TLS setting or CA is given. `AUTH` + `PING` succeed. | ✅ |
 | — (extends `externalRedisCheck`) | `spec.redis.*.externalRedis` | connection | `INFO server` reports Redis 7.0.0 or newer. If the version is unavailable, the result is unknown. | ✅ |
+| `externalRedisInClusterCheck` | `spec.redis.*.externalRedis` | cluster (creates a probe pod) | A probe Pod in the CR's namespace opens a TCP connection to `host:port`, proving the application's cluster DNS, private-network, and egress path. Authentication and TLS remain the responsibility of `externalRedisCheck`; no credentials are sent by this probe. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
 | `managedRedisApisCheck` | `spec.redis.*.managedRedis` | cluster | The OpsTree Redis APIs are served: `Redis`, or `RedisReplication` + `RedisSentinel` in sentinel mode. | ✅ |
 
 ## ClickHouse
@@ -50,6 +51,8 @@ connection to a registry or service endpoint.
 | Check | CR field | Type | A pass confirms | Implemented |
 |---|---|---|---|---|
 | `externalClickHouseCheck` | `spec.clickhouse.*.externalClickhouse` | connection | `replicated` is a valid boolean and has a `clusterName` when true. A query over HTTP succeeds and the database exists. The native `tcpPort` is reachable. When replicated, the cluster is defined in `system.clusters` and Keeper/ZooKeeper is reachable. | ✅ |
+| `externalClickHouseNonReplicatedInClusterCheck` | `spec.clickhouse.*.externalClickhouse` | cluster (creates probe pods) | For a non-replicated external ClickHouse, the HTTP endpoint and the native endpoint when selected are reachable from the CR namespace. URL credentials are not copied into probe Pods. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
+| `externalClickHouseReplicatedInClusterCheck` | `spec.clickhouse.*.externalClickhouse` | cluster (creates probe pods) | For a replicated external ClickHouse, the HTTP endpoint and the native endpoint when selected are reachable from the CR namespace. Replication topology and Keeper remain validated by the local replicated check. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
 | `managedClickHouseApisCheck` | `spec.clickhouse.*.managedClickhouse` | cluster | The Altinity `ClickHouseInstallation` and `ClickHouseKeeperInstallation` APIs are served. | ✅ |
 
 ## Object store
@@ -58,6 +61,9 @@ connection to a registry or service endpoint.
 |---|---|---|---|---|
 | `externalObjectStoreCheck` | `spec.objectStore.*.externalObjectStore` | connection | The bucket or container exists and the credentials can access it. **S3/S3-compatible:** a signed `HeadBucket` succeeds and the region matches. **GCS:** the service account gets a token and can list objects. **Azure:** the account key is accepted and the container exists. Ambient credentials (IAM role, workload identity) report `SKIPPED`. | ✅ |
 | — (extends `externalObjectStoreCheck`) | `spec.objectStore.*.externalObjectStore` | connection | Optional: a write/read/delete probe object succeeds, which proves the credentials can do more than read. | |
+| `externalObjectStoreS3InClusterCheck` | `spec.objectStore.*.externalObjectStore` | cluster (creates a probe pod) | The effective AWS S3 or S3-compatible endpoint is reachable from the CR namespace. Access keys and signed requests are not placed in the Pod. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
+| `externalObjectStoreGCSInClusterCheck` | `spec.objectStore.*.externalObjectStore` | cluster (creates probe pods) | The GCS Storage API is reachable from the CR namespace; the OAuth token endpoint is also checked for explicit service-account credentials. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
+| `externalObjectStoreAzureInClusterCheck` | `spec.objectStore.*.externalObjectStore` | cluster (creates a probe pod) | The selected storage account's Azure Blob endpoint is reachable from the CR namespace. The storage account key is not placed in the Pod. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
 | `managedObjectStoreApisCheck` | `spec.objectStore.*.managedObjectStore` | cluster | The SeaweedFS `Seaweed` API is served. | ✅ |
 
 ## Managed infrastructure
@@ -67,6 +73,12 @@ connection to a registry or service endpoint.
 | — | managed components (`spec.<component>.*.managed*`) | cluster | Exactly one default StorageClass exists, so PVCs for managed services can bind. | |
 | — | managed components with a custom namespace | cluster | The custom namespace exists and the operator watches it. | |
 | `clusterCapacityCheck` | `spec` | cluster | Some nodes are ready, schedulable, and tolerated by `spec.tolerations`. Together they have enough allocatable CPU and memory for the manifest's requests at `spec.size`, and every pod fits on at least one node. Pods already running are ignored, so a pass is necessary but not sufficient. | 🚧 `feat/Read-only-K8s-access-preflight` |
+
+## Installer authorization
+
+| Check | CR field | Type | A pass confirms | Implemented |
+|---|---|---|---|---|
+| `installerPermissionsCheck` | `spec` | cluster (authorization review) | The kube context, API server, and OpenAPI endpoint respond, and the current installer identity may create or update the operator chart's required namespaces, CRDs, RBAC, admission resources, namespaced resources, and W&B CR. Existing ServiceAccounts selected by the CR are readable. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
 
 ## Networking
 
@@ -114,7 +126,7 @@ deduplicated against the original extension plan and the checks above:
 | Proposed check | Pri | Stage | What it tests | Required access | On failure | Source |
 |---|---|---|---|---|---|---|
 | `certManagerControllerCheck` | P1 | in-cluster | Extends the planned TLS check by confirming the cert-manager controller is deployed and Available, not merely that its CRDs and an Issuer exist. | API discovery; `get`/`list` Deployments and Pods in the cert-manager namespace. | Block | C1 |
-| `storageProvisioningProbeCheck` | P1 | probe | Extends `defaultStorageClassCheck` by creating a throwaway PVC, and a consumer Pod when `WaitForFirstConsumer` applies, then confirming the volume binds through the selected CSI driver. | Cluster read for StorageClasses; `create`, `get`, `watch`, and `delete` PVCs and probe Pods in the probe namespace. | Block | C2 |
+| `storageProvisioningProbeCheck` | P1 | probe | Extends `defaultStorageClassCheck` by creating a throwaway PVC, and a consumer Pod when `WaitForFirstConsumer` applies, then confirming the volume binds through the selected CSI driver. | Cluster read for StorageClasses; `create`, `get`, and `delete` PVCs and probe Pods in the probe namespace. | Block | C2 · 🚧 `feat/installer-auth-and-in-cluster-probes` |
 | `kubernetesCompatibilityCheck` | P1 | in-cluster | The API server meets the supported Kubernetes minimum and serves required APIs such as `admissionregistration.k8s.io/v1` `ValidatingAdmissionPolicy`. | Kubernetes version endpoint and API discovery; no workload writes. | Block | C3 |
 | `nodeArchitectureCheck` | P2 | in-cluster | Every schedulable node uses a supported architecture, currently `amd64`, unless the caller explicitly accepts an override. | Cluster-scoped `list` on Nodes. | Block, or warn with an explicit override | C4 |
 | `networkingControllerReadinessCheck` | P2 | in-cluster | Extends the planned Ingress/Gateway checks by confirming the selected controller is running. For ALB, it also validates `target-type: ip` and per-Service health-check paths. | API discovery; read IngressClasses, GatewayClasses, Deployments, Pods, Ingresses, Gateways, and Services in the relevant namespaces. | Block for a missing controller; warn for unsafe ALB annotations | C5 |

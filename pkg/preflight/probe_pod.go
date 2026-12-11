@@ -3,14 +3,74 @@ package preflight
 import (
 	"context"
 	"fmt"
+	"net"
+	"strings"
 	"time"
 
+	apiv2 "github.com/wandb/operator/api/v2"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// runTCPProbe verifies that a host and port are reachable from the CR's namespace without placing service
+// credentials in the Pod. It is intentionally transport-only: the corresponding local service check owns
+// authentication, TLS, protocol, and version validation.
+func runTCPProbe(
+	ctx context.Context,
+	checkName string,
+	hostValue, portValue apiv2.ValueOrSecret,
+	env Env,
+) Result {
+	if env.Client == nil {
+		return NewResult(checkName, OutcomeSkipped, "creating probe pods is not enabled")
+	}
+
+	values, err := resolveFields(ctx, env.Resolve, map[string]apiv2.ValueOrSecret{
+		"host": hostValue,
+		"port": portValue,
+	})
+	if err != nil {
+		return resolveFailure(checkName, err)
+	}
+	host, port := strings.TrimSpace(values["host"]), strings.TrimSpace(values["port"])
+	if host == "" || !validPort(port) {
+		return NewResult(checkName, OutcomeFail, "host and a valid port are required")
+	}
+
+	// Values are passed as env vars rather than interpolated into the command, so a crafted value cannot inject
+	// shell syntax. Secret-backed values remain SecretKeyRefs and never appear in the Pod spec.
+	pod := newProbePod(env.Namespace, checkName, []string{"sh", "-c", `nc -z -w 5 "$HOST" "$PORT"`},
+		[]corev1.EnvVar{probeEnvVar("HOST", hostValue, host), probeEnvVar("PORT", portValue, port)})
+	phase, message, err := runProbePod(ctx, env.Client, pod)
+	target := net.JoinHostPort(host, port)
+	switch {
+	case err != nil:
+		return NewResult(checkName, OutcomeUnknown,
+			fmt.Sprintf("probe pod in namespace %q: %v", env.Namespace, err))
+	case phase == corev1.PodSucceeded:
+		return NewResult(checkName, OutcomePass,
+			fmt.Sprintf("%s reachable from a pod in namespace %q", target, env.Namespace))
+	default:
+		detail := strings.TrimSpace(message)
+		if detail == "" {
+			detail = "probe exited unsuccessfully"
+		}
+		return NewResult(checkName, OutcomeFail,
+			fmt.Sprintf("%s not reachable from a pod in namespace %q: %s", target, env.Namespace, detail))
+	}
+}
+
+// probeEnvVar keeps a Secret-backed value out of the pod spec, which anyone with pod get can read: the pod runs in
+// the CR's namespace, so it references the same Secret key instead. A literal value is copied as-is.
+func probeEnvVar(name string, value apiv2.ValueOrSecret, resolved string) corev1.EnvVar {
+	if ref := value.SecretKeyRef(); value.Value == "" && ref != nil {
+		return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: ref.DeepCopy()}}
+	}
+	return corev1.EnvVar{Name: name, Value: resolved}
+}
 
 const (
 	probeTimeout = 90 * time.Second
