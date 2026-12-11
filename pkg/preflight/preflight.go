@@ -233,6 +233,14 @@ func ParseSkipList(annotation string) map[string]bool {
 			skip[name] = true
 		}
 	}
+	// Preserve the retired combined ClickHouse name as an alias for both local and in-cluster variants. Keeping
+	// this in the shared parser means WSM automatically skips new variants when it upgrades the operator module.
+	if skip[ExternalClickHouseCheck] {
+		skip[ExternalClickHouseNonReplicatedCheck] = true
+		skip[ExternalClickHouseReplicatedCheck] = true
+		skip[ExternalClickHouseNonReplicatedInClusterCheck] = true
+		skip[ExternalClickHouseReplicatedInClusterCheck] = true
+	}
 	return skip
 }
 

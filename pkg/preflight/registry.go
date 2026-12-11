@@ -74,6 +74,11 @@ const (
 )
 
 const (
+	ExternalClickHouseNonReplicatedInClusterCheck = "externalClickHouseNonReplicatedInClusterCheck"
+	ExternalClickHouseReplicatedInClusterCheck    = "externalClickHouseReplicatedInClusterCheck"
+)
+
+const (
 	WandbServiceAccountSelectionCheck             = "wandbServiceAccountSelectionCheck"
 	ManagedClickHouseServiceAccountSelectionCheck = "managedClickHouseServiceAccountSelectionCheck"
 	ManagedKafkaServiceAccountSelectionCheck      = "managedKafkaServiceAccountSelectionCheck"
@@ -337,6 +342,18 @@ var Checks = map[string]Check{
 			TypeCluster, []ResourceReq{ReqResourceCreate}, RunExternalRedisInClusterCheck),
 		ExternalRedisCheck,
 	)),
+	ExternalClickHouseNonReplicatedInClusterCheck: externalClickHouseInClusterVariantCheck(
+		ExternalClickHouseNonReplicatedInClusterCheck,
+		ExternalClickHouseNonReplicatedCheck,
+		VariantClickHouseExternalNonReplicated,
+		RunExternalClickHouseNonReplicatedInClusterCheck,
+	),
+	ExternalClickHouseReplicatedInClusterCheck: externalClickHouseInClusterVariantCheck(
+		ExternalClickHouseReplicatedInClusterCheck,
+		ExternalClickHouseReplicatedCheck,
+		VariantClickHouseExternalReplicated,
+		RunExternalClickHouseReplicatedInClusterCheck,
+	),
 	ReleaseCompatibilityCheck: typedCheck(ReleaseCompatibilityCheck, "spec",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunReleaseCompatibilityCheck),
 	ObjectStoreClientPathCheck: typedCheck(ObjectStoreClientPathCheck, "spec",

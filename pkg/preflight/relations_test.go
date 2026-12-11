@@ -129,6 +129,12 @@ func TestRegistryRelationEntries(t *testing.T) {
 	if got, want := Checks[ExternalRedisInClusterCheck].Covers, []string{ExternalRedisCheck}; !reflect.DeepEqual(got, want) {
 		t.Errorf("%s.Covers = %v, want %v", ExternalRedisInClusterCheck, got, want)
 	}
+	if got, want := Checks[ExternalClickHouseNonReplicatedInClusterCheck].Covers, []string{ExternalClickHouseNonReplicatedCheck}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%s.Covers = %v, want %v", ExternalClickHouseNonReplicatedInClusterCheck, got, want)
+	}
+	if got, want := Checks[ExternalClickHouseReplicatedInClusterCheck].Covers, []string{ExternalClickHouseReplicatedCheck}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%s.Covers = %v, want %v", ExternalClickHouseReplicatedInClusterCheck, got, want)
+	}
 }
 
 func TestMetadataValidationDependencies(t *testing.T) {
@@ -143,6 +149,8 @@ func TestMetadataValidationDependencies(t *testing.T) {
 		ExistingGatewayResourceCheck,
 		ExternalMysqlInClusterCheck,
 		ExternalRedisInClusterCheck,
+		ExternalClickHouseNonReplicatedInClusterCheck,
+		ExternalClickHouseReplicatedInClusterCheck,
 		StorageProvisioningProbeCheck,
 	}
 	for _, name := range namespaceOnly {

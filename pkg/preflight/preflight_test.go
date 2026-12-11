@@ -23,6 +23,17 @@ func TestParseSkipList(t *testing.T) {
 		{name: "empty runs everything", annotation: "", want: map[string]bool{}},
 		{name: "single check", annotation: ExternalMysqlCheck, want: map[string]bool{ExternalMysqlCheck: true}},
 		{name: "trims whitespace and drops empty entries", annotation: " externalMysqlCheck , other ,,", want: map[string]bool{ExternalMysqlCheck: true, "other": true}},
+		{
+			name:       "retired ClickHouse name skips every replacement variant",
+			annotation: ExternalClickHouseCheck,
+			want: map[string]bool{
+				ExternalClickHouseCheck:                       true,
+				ExternalClickHouseNonReplicatedCheck:          true,
+				ExternalClickHouseReplicatedCheck:             true,
+				ExternalClickHouseNonReplicatedInClusterCheck: true,
+				ExternalClickHouseReplicatedInClusterCheck:    true,
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

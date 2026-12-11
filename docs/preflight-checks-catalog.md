@@ -51,6 +51,8 @@ connection to a registry or service endpoint.
 | Check | CR field | Type | A pass confirms | Implemented |
 |---|---|---|---|---|
 | `externalClickHouseCheck` | `spec.clickhouse.*.externalClickhouse` | connection | `replicated` is a valid boolean and has a `clusterName` when true. A query over HTTP succeeds and the database exists. The native `tcpPort` is reachable. When replicated, the cluster is defined in `system.clusters` and Keeper/ZooKeeper is reachable. | ✅ |
+| `externalClickHouseNonReplicatedInClusterCheck` | `spec.clickhouse.*.externalClickhouse` | cluster (creates probe pods) | For a non-replicated external ClickHouse, the HTTP endpoint and the native endpoint when selected are reachable from the CR namespace. URL credentials are not copied into probe Pods. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
+| `externalClickHouseReplicatedInClusterCheck` | `spec.clickhouse.*.externalClickhouse` | cluster (creates probe pods) | For a replicated external ClickHouse, the HTTP endpoint and the native endpoint when selected are reachable from the CR namespace. Replication topology and Keeper remain validated by the local replicated check. | 🚧 `feat/installer-auth-and-in-cluster-probes` |
 | `managedClickHouseApisCheck` | `spec.clickhouse.*.managedClickhouse` | cluster | The Altinity `ClickHouseInstallation` and `ClickHouseKeeperInstallation` APIs are served. | ✅ |
 
 ## Object store
