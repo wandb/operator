@@ -135,8 +135,8 @@ changing code or the chart:
 
 - **Code vs. chart.** The image is the Go code. It holds `/manager` (operator),
   `/crd-installer` (CRDs embedded at build time), `/watchtower` (binary pulled
-  from the private `wandb/watchtower` repo, pinned by `WATCHTOWER_VERSION` in
-  the `Makefile`) and Grafana plugins. The chart (`deploy/operator/`) is
+  from the public `watchtower-releases` GAR repository, pinned by `WATCHTOWER_VERSION` in
+  the `Dockerfile`) and Grafana plugins. The chart (`deploy/operator/`) is
   everything that installs the image:
   - The operator Deployment is rendered by the `wandb-base` subchart, aliased
     as `wandb-operator`. Its `values.yaml` block is where the image, args and

@@ -19,8 +19,7 @@ SETTINGS = {
     "retentionPolicy": "detach",
     "licenseFile": "",
 
-    # Download Watchtower and enable Console v2 at /console. Uses gh auth token;
-    # authenticate gh with read access to wandb/watchtower.
+    # Download Watchtower and enable Console v2 at /console.
     "adminConsoleEnabled": False,
 
     # Install the suspended support-bundle CronJob template
