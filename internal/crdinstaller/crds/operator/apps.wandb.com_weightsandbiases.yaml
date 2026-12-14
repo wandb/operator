@@ -6728,7 +6728,7 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
-              preflights:
+              preflightStatus:
                 additionalProperties:
                   properties:
                     inputVersion:

@@ -1,8 +1,11 @@
 package preflight
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	apiv2 "github.com/wandb/operator/api/v2"
 )
 
 func TestEvaluateExternalMysqlMetadata(t *testing.T) {
@@ -45,19 +48,65 @@ func TestEvaluateExternalMysqlMetadata(t *testing.T) {
 
 func TestMissingMysqlMigrationPrivileges(t *testing.T) {
 	allRequired := "GRANT ALTER, CREATE, DELETE, DROP, INDEX, INSERT, REFERENCES, SELECT, UPDATE ON `wandb`.* TO `wandb`@`%`"
-	if missing := missingMysqlMigrationPrivileges([]string{allRequired}, "wandb"); len(missing) != 0 {
+	if missing := missingMysqlMigrationPrivileges([]string{allRequired}, "wandb", false); len(missing) != 0 {
 		t.Fatalf("missingMysqlMigrationPrivileges() = %v, want none", missing)
 	}
 
 	global := "GRANT ALL PRIVILEGES ON *.* TO `wandb`@`%`"
-	if missing := missingMysqlMigrationPrivileges([]string{global}, "wandb"); len(missing) != 0 {
+	if missing := missingMysqlMigrationPrivileges([]string{global}, "wandb", false); len(missing) != 0 {
 		t.Fatalf("global ALL PRIVILEGES left missing privileges: %v", missing)
 	}
 
-	escaped := "GRANT ALL PRIVILEGES ON `wan``db`.* TO `wandb`@`%`"
-	if missing := missingMysqlMigrationPrivileges([]string{escaped}, "wan`db"); len(missing) != 0 {
+	escapedBacktick := "GRANT ALL PRIVILEGES ON `wan``db`.* TO `wandb`@`%`"
+	if missing := missingMysqlMigrationPrivileges([]string{escapedBacktick}, "wan`db", false); len(missing) != 0 {
 		t.Fatalf("escaped database grant left missing privileges: %v", missing)
 	}
+
+	escapedUnderscore := "GRANT ALL PRIVILEGES ON `wandb\\_local`.* TO `wandb`@`%`"
+	if missing := missingMysqlMigrationPrivileges([]string{escapedUnderscore}, "wandb_local", false); len(missing) != 0 {
+		t.Fatalf("escaped underscore grant left missing privileges: %v", missing)
+	}
+	if missing := missingMysqlMigrationPrivileges([]string{escapedUnderscore}, "wandbxlocal", false); len(missing) == 0 {
+		t.Fatal("escaped underscore grant matched a different schema")
+	}
+
+	wildcard := "GRANT ALL PRIVILEGES ON `wandb%`.* TO `wandb`@`%`"
+	if missing := missingMysqlMigrationPrivileges([]string{wildcard}, "wandb_local", false); len(missing) != 0 {
+		t.Fatalf("wildcard grant left missing privileges: %v", missing)
+	}
+	if missing := missingMysqlMigrationPrivileges([]string{wildcard}, "wandb_local", true); len(missing) == 0 {
+		t.Fatal("partial_revokes should make an unescaped percent literal")
+	}
+
+	literalUnderscore := "GRANT ALL PRIVILEGES ON `wandb_local`.* TO `wandb`@`%`"
+	if missing := missingMysqlMigrationPrivileges([]string{literalUnderscore}, "wandb_local", true); len(missing) != 0 {
+		t.Fatalf("partial_revokes literal grant left missing privileges: %v", missing)
+	}
+	if missing := missingMysqlMigrationPrivileges([]string{literalUnderscore}, "wandbxlocal", true); len(missing) == 0 {
+		t.Fatal("partial_revokes literal underscore matched a different schema")
+	}
+
+	firstWildcard := "GRANT SELECT ON `d_`.* TO `wandb`@`%`"
+	secondWildcard := "GRANT ALTER, CREATE, DELETE, DROP, INDEX, INSERT, REFERENCES, UPDATE ON `d%`.* TO `wandb`@`%`"
+	missing := missingMysqlMigrationPrivileges([]string{firstWildcard, secondWildcard}, "db", false)
+	if len(missing) != len(mysqlMigrationPrivileges)-1 || containsString(missing, "SELECT") {
+		t.Fatalf("overlapping wildcard grants were combined: missing = %v", missing)
+	}
+
+	revoked := "REVOKE DROP ON `wandb`.* FROM `wandb`@`%`"
+	missing = missingMysqlMigrationPrivileges([]string{global, revoked}, "wandb", true)
+	if len(missing) != 1 || missing[0] != "DROP" {
+		t.Fatalf("partially revoked global grant missing privileges = %v, want [DROP]", missing)
+	}
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 func TestMysqlGrantQuery(t *testing.T) {
@@ -78,6 +127,18 @@ func TestMysqlGrantQuery(t *testing.T) {
 				t.Errorf("mysqlGrantQuery(%q) = %q, want %q", tt.activeRoles, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRunExternalMysqlCheckRejectsLinkLocalAddress(t *testing.T) {
+	conn := &apiv2.MysqlConnection{
+		Host:     apiv2.ValueOrSecret{Value: "169.254.169.254"},
+		Port:     apiv2.ValueOrSecret{Value: "3306"},
+		Database: apiv2.ValueOrSecret{Value: "wandb"},
+	}
+	result := RunExternalMysqlCheck(context.Background(), conn, Env{Resolve: literalResolver})
+	if result.Outcome != OutcomeFail || !strings.Contains(result.Message, "refusing link-local address") {
+		t.Fatalf("result = %#v, want a link-local failure", result)
 	}
 }
 

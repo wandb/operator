@@ -57,7 +57,7 @@ func collectionArgs(wandb *apiv2.WeightsAndBiases) []string {
 // BlockedReason explains why a collection would gather nothing or can't run, or is empty when it has something to collect.
 func BlockedReason(wandb *apiv2.WeightsAndBiases) string {
 	if v, err := semver.NewVersion(sb.Version(wandb)); err == nil && v.LessThan(semver.MustParse(sb.MinSupportBundleVersion)) {
-		return fmt.Sprintf("version %s is older than %s, the first Lumen that accepts the operator's collector flags", v.Original(), sb.MinSupportBundleVersion)
+		return fmt.Sprintf("version %s is older than %s, the minimum supported Lumen version", v.Original(), sb.MinSupportBundleVersion)
 	}
 	if len(collectionArgs(wandb)) > 0 {
 		return ""

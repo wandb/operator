@@ -1277,7 +1277,7 @@ type WeightsAndBiasesStatus struct {
 	IngressStatus    *IngressStatusSummary       `json:"ingressStatus,omitempty"`
 	WatchtowerStatus *WatchtowerStatusSummary    `json:"watchtowerStatus,omitempty"`
 	SupportBundle    *SupportBundleStatusSummary `json:"supportBundle,omitempty"`
-	Preflights       map[string]PreflightStatus  `json:"preflights,omitempty"`
+	PreflightStatus  map[string]PreflightStatus  `json:"preflightStatus,omitempty"`
 }
 
 type SupportBundleStatusSummary struct {
@@ -1290,7 +1290,6 @@ type SupportBundleStatusSummary struct {
 	// BlockedReason says why a collection would gather nothing; the template stays installed
 	BlockedReason string `json:"blockedReason,omitempty"`
 }
-
 
 type WatchtowerStatusSummary struct {
 	Ready       bool   `json:"ready"`

@@ -33,7 +33,7 @@ var _ = Describe("ReconcileV2 Sizing", func() {
 				},
 			}
 
-			res := v2.ResolveResources(app, wandb, nil)
+			res := sizing.ResolveResources(app, wandb, nil)
 
 			Expect(res).NotTo(BeNil())
 			Expect(res.Requests.Cpu().String()).To(Equal("2"))

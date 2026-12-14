@@ -179,8 +179,8 @@ type clickHouseEndpointConfig struct {
 }
 
 // clickHouseEndpoints treats URL as the connector configuration and verifies that its host and selected port agree
-// with the decomposed fields published to other W&B applications. A clickhouse URL's TLS setting also determines
-// whether the HTTP version probe and a native connection use TLS.
+// with the decomposed fields published to other W&B applications. Native and HTTP transports may use different TLS
+// settings, so a native URL's TLS option applies only to the native probe.
 func clickHouseEndpoints(v map[string]string) (*clickHouseEndpointConfig, error) {
 	host := strings.TrimSpace(v["host"])
 	httpPort := strings.TrimSpace(v["httpPort"])
@@ -309,7 +309,11 @@ func clickHouseEndpoints(v map[string]string) (*clickHouseEndpointConfig, error)
 		}
 
 		httpScheme := "http"
-		if endpoint.tls {
+		httpTLS := endpoint.protocol == clickHouseProtocolHTTP && endpoint.tls
+		if endpoint.protocol == clickHouseProtocolNative {
+			httpTLS = httpPort == defaultClickHouseHTTPTLSPort
+		}
+		if httpTLS {
 			httpScheme = "https"
 		}
 		endpoint.httpBase = &url.URL{Scheme: httpScheme, Host: net.JoinHostPort(host, httpPort)}
