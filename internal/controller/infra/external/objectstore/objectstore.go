@@ -84,8 +84,10 @@ func WriteState(
 		Path:      data["Path"],
 		Region:    data["Region"],
 	}
+	query := url.Values{}
 	if tls, err := strconv.ParseBool(data["TlsEnabled"]); err == nil {
 		connInfo.TlsEnabled = tls
+		query.Set("tls", strconv.FormatBool(tls))
 	}
 
 	switch provider {
@@ -95,12 +97,16 @@ func WriteState(
 		connInfo.URL = buildAzureURL(data)
 	default:
 		// Consumers (Bufstream) render this verbatim, so derive it when the CR doesn't say.
+		var pathStyleErr error
 		if fps, ok := data["ForcePathStyle"]; ok {
-			connInfo.ForcePathStyle, _ = strconv.ParseBool(fps)
+			connInfo.ForcePathStyle, pathStyleErr = strconv.ParseBool(fps)
 		} else {
 			connInfo.ForcePathStyle = osconn.RequiresPathStyle(data["Host"])
 		}
-		connInfo.URL = buildS3URL(data)
+		if pathStyleErr == nil && (data["Host"] != "" || data["ForcePathStyle"] != "") {
+			query.Set("forcePathStyle", strconv.FormatBool(connInfo.ForcePathStyle))
+		}
+		connInfo.URL = buildS3URL(data, query)
 	}
 
 	nsName := types.NamespacedName{Namespace: wandb.Namespace, Name: connectionSecretName(key)}
@@ -115,11 +121,12 @@ func WriteState(
 	return nil, connInfo.ToObjectStoreConnection(nsName.Name, false)
 }
 
-// buildS3URL assembles s3://[accessKey:secretKey@][host[:port]]/bucket[/path]; host and creds are omitted for native AWS S3 / IAM-role auth.
-func buildS3URL(data map[string]string) string {
+// buildS3URL assembles s3://[accessKey:secretKey@][host[:port]]/bucket[/path][?query]; host and creds are omitted for native AWS S3 / IAM-role auth.
+func buildS3URL(data map[string]string, query url.Values) string {
 	bucketURL := url.URL{
-		Scheme: "s3",
-		Path:   joinBucketPrefix(data["Bucket"], data["Path"]),
+		Scheme:   "s3",
+		Path:     joinBucketPrefix(data["Bucket"], data["Path"]),
+		RawQuery: query.Encode(),
 	}
 	if _, ok := data["Host"]; ok {
 		if _, ok := data["Port"]; ok {
