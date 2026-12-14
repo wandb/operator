@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apiv2 "github.com/wandb/operator/api/v2"
@@ -266,13 +267,14 @@ func TestSupportBundleLifecycle(t *testing.T) {
 	})
 
 	t.Run("updates the template when the version changes", func(t *testing.T) {
-		wandb.Spec.SupportBundle.Version = "0.4.13"
+		version := semver.MustParse(sb.DefaultSupportBundleVersion).IncPatch().String()
+		wandb.Spec.SupportBundle.Version = version
 		require.NoError(t, c.Update(ctx, wandb))
 		reconcileSupportBundle(ctx, c, wandb, supportBundleTelemetry)
 		require.NoError(t, c.Get(ctx, ctrlClient.ObjectKeyFromObject(objects.application), objects.application))
 		cron := objects.application.Spec.CronJobs[0]
-		require.Equal(t, "us-docker.pkg.dev/wandb-production/public/wandb/lumen:0.4.13", cron.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Image)
-		require.Equal(t, "0.4.13", cron.Labels["app.kubernetes.io/version"])
+		require.Equal(t, "us-docker.pkg.dev/wandb-production/public/wandb/lumen:"+version, cron.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Image)
+		require.Equal(t, version, cron.Labels["app.kubernetes.io/version"])
 		require.True(t, *cron.Spec.Suspend)
 
 		require.False(t, wandb.Status.SupportBundle.Ready, "the CronJob still runs the default version")

@@ -8,6 +8,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	appsv2 "github.com/wandb/operator/api/v2"
+	"github.com/wandb/operator/pkg/observability/supportbundle"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -41,19 +42,20 @@ var _ = Describe("WeightsAndBiases supportBundle schema", func() {
 			SelectedResources: appsv2.SupportBundleSelectedResources{Enabled: ptr.To(true)},
 		}))
 
-		stored.Spec.SupportBundle = appsv2.SupportBundleSpec{Enabled: ptr.To(true), Version: "0.4.12-rc1"}
+		const version = supportbundle.MinSupportBundleVersion
+		stored.Spec.SupportBundle = appsv2.SupportBundleSpec{Enabled: ptr.To(true), Version: version}
 		Expect(k8sClient.Update(ctx, stored)).To(Succeed())
 
 		stored.Status.SupportBundle = &appsv2.SupportBundleStatusSummary{
 			Ready:   true,
 			CronJob: "support-bundle-defaults-support-bundle",
-			Version: "0.4.12-rc1",
-			Image:   "us-docker.pkg.dev/wandb-production/public/wandb/lumen:0.4.12-rc1",
+			Version: version,
+			Image:   supportbundle.Image(stored),
 		}
 		Expect(k8sClient.Status().Update(ctx, stored)).To(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(wandb), stored)).To(Succeed())
-		Expect(stored.Spec.SupportBundle.Version).To(Equal("0.4.12-rc1"))
-		Expect(stored.Status.SupportBundle.Version).To(Equal("0.4.12-rc1"))
+		Expect(stored.Spec.SupportBundle.Version).To(Equal(version))
+		Expect(stored.Status.SupportBundle.Version).To(Equal(version))
 	})
 
 	It("keeps an explicit enabled: false distinct from unset", func() {
@@ -169,12 +171,12 @@ var _ = Describe("WeightsAndBiases supportBundle schema", func() {
 		Expect(err.Error()).To(ContainSubstring("spec.supportBundle.version"))
 	})
 
-	It("rejects a version older than the collector flags need", func() {
+	It("rejects a version below the minimum supported Lumen version", func() {
 		wandb := newWandb("support-bundle-old-version")
-		wandb.Spec.SupportBundle.Version = "0.4.11"
+		wandb.Spec.SupportBundle.Version = supportbundle.MinSupportBundleVersion + "-rc1"
 		err := k8sClient.Create(context.Background(), wandb)
 		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("must be at least 0.4.12-alpha.1"))
+		Expect(err.Error()).To(ContainSubstring("must be at least " + supportbundle.MinSupportBundleVersion))
 	})
 
 	It("lets a stored old version through unrelated updates but not a new old pin", func() {
@@ -206,6 +208,6 @@ var _ = Describe("WeightsAndBiases supportBundle schema", func() {
 		wandb.Spec.SupportBundle.Version = "local-20261123-091234-2cd54d3"
 		errs, warnings := validateSupportBundleSpec(wandb, nil)
 		Expect(errs).To(BeEmpty())
-		Expect(warnings).To(ConsistOf(`spec.supportBundle.version: can't check "local-20261123-091234-2cd54d3" is at least 0.4.12-alpha.1, which the collector needs`))
+		Expect(warnings).To(ConsistOf(`spec.supportBundle.version: can't check whether "local-20261123-091234-2cd54d3" meets the minimum supported Lumen version ` + supportbundle.MinSupportBundleVersion))
 	})
 })
