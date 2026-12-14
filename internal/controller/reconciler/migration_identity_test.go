@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 // migrationIdentityFixture describes the signer bootstrap scenario. Secret-only
@@ -204,6 +205,7 @@ func TestRunningMigrationRetainsExistingIdentity(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "wandb-internal-signer", Namespace: wandb.Namespace},
 		Spec:       batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{ServiceAccountName: "shared"}}},
 	}
+	require.NoError(t, controllerutil.SetOwnerReference(wandb, existing, c.Scheme()))
 	require.NoError(t, c.Create(ctx, existing))
 
 	_, err := runMigrations(ctx, c, wandb, manifest)

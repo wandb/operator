@@ -43,9 +43,10 @@ import (
 // It is intended to be a direct mapping of the YAML document for decoding via
 // gopkg.in/yaml.v3 or sigs.k8s.io/yaml.
 type Manifest struct {
-	RequiredOperatorVersion string          `yaml:"requiredOperatorVersion"`
-	Features                map[string]bool `yaml:"features,omitempty"`
-	Secrets                 []Secret        `yaml:"secrets,omitempty"`
+	RequiredOperatorVersion string                    `yaml:"requiredOperatorVersion"`
+	Features                map[string]bool           `json:"features,omitempty" yaml:"features,omitempty"`
+	FeatureBindings         map[string]FeatureBinding `json:"featureBindings,omitempty" yaml:"featureBindings,omitempty"`
+	Secrets                 []Secret                  `yaml:"secrets,omitempty"`
 	// Legacy manifests use GeneratedSecrets; new manifests use Secrets with Generated.
 	GeneratedSecrets []GeneratedSecret `yaml:"generatedSecrets,omitempty"`
 	// CommonEnvvars defines reusable groups of env vars that can be referenced
@@ -65,9 +66,14 @@ type Manifest struct {
 	Migrations map[string]MigrationJob `yaml:"migrations,omitempty"`
 }
 
+type FeatureBinding struct {
+	Field string `json:"field" yaml:"field"`
+}
+
 // Secret declares an operator-created Secret. Without Generated, it is created
 // empty and its contents are left entirely to another writer.
 type Secret struct {
+	Features     []string          `json:"features,omitempty" yaml:"features,omitempty"`
 	Name         string            `yaml:"name"`
 	UseExactName bool              `yaml:"useExactName,omitempty"`
 	Generated    *SecretGeneration `yaml:"generated,omitempty"`
@@ -83,16 +89,20 @@ type SecretGeneration struct {
 func (m Manifest) SecretDeclarations() []Secret {
 	declarations := slices.Clone(m.Secrets)
 	for _, legacy := range m.GeneratedSecrets {
-		declarations = append(declarations, Secret{Name: legacy.Name, UseExactName: legacy.UseExactName, Generated: &SecretGeneration{Length: legacy.Length, CharacterType: legacy.CharacterType}})
+		declarations = append(declarations, Secret{
+			Name: legacy.Name, UseExactName: legacy.UseExactName, Features: legacy.Features,
+			Generated: &SecretGeneration{Length: legacy.Length, CharacterType: legacy.CharacterType},
+		})
 	}
 	return declarations
 }
 
 // GeneratedSecret is the legacy flat declaration retained for older manifests.
 type GeneratedSecret struct {
-	Name          string `yaml:"name"`
-	Length        int    `yaml:"length"`
-	CharacterType string `json:"type" yaml:"type"`
+	Features      []string `json:"features,omitempty" yaml:"features,omitempty"`
+	Name          string   `yaml:"name"`
+	Length        int      `yaml:"length"`
+	CharacterType string   `json:"type" yaml:"type"`
 	// UseExactName when true, creates the secret with the exact name specified without prefixing it with the CR name.
 	// This is useful for secrets that need to be referenced by external systems with a fixed name.
 	UseExactName bool `yaml:"useExactName,omitempty"`
@@ -274,6 +284,7 @@ type ContainerSpec struct {
 
 // EnvVar models an application environment variable sourced from manifest-defined services.
 type EnvVar struct {
+	Features     []string             `json:"features,omitempty" yaml:"features,omitempty"`
 	Name         string               `yaml:"name"`
 	Value        string               `yaml:"value,omitempty"`
 	ValueFrom    *corev1.EnvVarSource `yaml:"valueFrom,omitempty"`
@@ -470,6 +481,11 @@ func mergeSimple(dst, src *Manifest) {
 			dst.Features[k] = v
 		}
 	}
+
+	if dst.FeatureBindings == nil {
+		dst.FeatureBindings = map[string]FeatureBinding{}
+	}
+	maps.Copy(dst.FeatureBindings, src.FeatureBindings)
 
 	// Infrastructure configs - merge maps
 	if src.Bucket != nil {
