@@ -20,9 +20,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
-	"strconv"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -32,7 +29,7 @@ import (
 
 	apiv1 "github.com/wandb/operator/api/v1"
 	apiv2 "github.com/wandb/operator/api/v2"
-	"github.com/wandb/operator/internal/controller/infra/objectstore"
+	"github.com/wandb/operator/pkg/legacypending"
 )
 
 // migrateLegacyAnnotations drains `legacy.operator.wandb.com/*-pending`
@@ -73,17 +70,6 @@ func migrateLegacyAnnotations(
 	return ctrl.Result{RequeueAfter: time.Second}, nil
 }
 
-// legacyMySQLPayload is the literal-string subset the webhook couldn't turn
-// into typed selectors. Port is `any` to accept JSON number or string.
-type legacyMySQLPayload struct {
-	Host     string `json:"host,omitempty"`
-	Port     any    `json:"port,omitempty"`
-	Database string `json:"database,omitempty"`
-	User     string `json:"user,omitempty"`
-	Password string `json:"password,omitempty"`
-	CaCert   string `json:"caCert,omitempty"`
-}
-
 // migrateLegacyMySQL drains the mysql-pending annotation into a Secret +
 // externalMysql selectors. Fields the webhook already set are preserved;
 // only zero selectors are filled. Returns (changed, err).
@@ -97,11 +83,9 @@ func migrateLegacyMySQL(
 		return false, nil
 	}
 
-	dec := json.NewDecoder(strings.NewReader(raw))
-	dec.UseNumber()
-	var payload legacyMySQLPayload
-	if err := dec.Decode(&payload); err != nil {
-		return false, fmt.Errorf("decode %s: %w", apiv1.MySQLPendingAnnotation, err)
+	values, err := legacypending.MySQLValues(raw)
+	if err != nil {
+		return false, err
 	}
 
 	secretName := fmt.Sprintf("%s-mysql-converted", wandb.Name)
@@ -119,12 +103,12 @@ func migrateLegacyMySQL(
 		*target = apiv2.ValueFromSecret(secretName, dataKey, false)
 	}
 
-	fill(&conn.Host, "host", payload.Host)
-	fill(&conn.Port, "port", normalizePort(payload.Port))
-	fill(&conn.Database, "database", payload.Database)
-	fill(&conn.Username, "username", payload.User)
-	fill(&conn.SslCa, "sslCa", payload.CaCert)
-	fill(&conn.Password, "password", payload.Password)
+	fill(&conn.Host, "host", values["host"])
+	fill(&conn.Port, "port", values["port"])
+	fill(&conn.Database, "database", values["database"])
+	fill(&conn.Username, "username", values["username"])
+	fill(&conn.SslCa, "sslCa", values["sslCa"])
+	fill(&conn.Password, "password", values["password"])
 
 	if err := materializeConvertedSecret(ctx, c, wandb, secretName, data); err != nil {
 		return false, err
@@ -133,16 +117,6 @@ func migrateLegacyMySQL(
 	setExternalInstance(&wandb.Spec.MySQL, func(s *apiv2.MySQLSpec) { s.ExternalMysql = conn })
 	delete(wandb.Annotations, apiv1.MySQLPendingAnnotation)
 	return true, nil
-}
-
-// legacyRedisPayload is the literal-string subset the webhook couldn't turn
-// into typed selectors.
-type legacyRedisPayload struct {
-	Host     string `json:"host,omitempty"`
-	Port     any    `json:"port,omitempty"`
-	Password string `json:"password,omitempty"`
-	CaCert   string `json:"caCert,omitempty"`
-	Tls      string `json:"tls,omitempty"`
 }
 
 // migrateLegacyRedis drains the redis-pending annotation. Mirrors
@@ -157,11 +131,9 @@ func migrateLegacyRedis(
 		return false, nil
 	}
 
-	dec := json.NewDecoder(strings.NewReader(raw))
-	dec.UseNumber()
-	var payload legacyRedisPayload
-	if err := dec.Decode(&payload); err != nil {
-		return false, fmt.Errorf("decode %s: %w", apiv1.RedisPendingAnnotation, err)
+	values, err := legacypending.RedisValues(raw)
+	if err != nil {
+		return false, err
 	}
 
 	secretName := fmt.Sprintf("%s-redis-converted", wandb.Name)
@@ -179,11 +151,11 @@ func migrateLegacyRedis(
 		*target = apiv2.ValueFromSecret(secretName, dataKey, false)
 	}
 
-	fill(&conn.Host, "host", payload.Host)
-	fill(&conn.Port, "port", normalizePort(payload.Port))
-	fill(&conn.Password, "password", payload.Password)
-	fill(&conn.SslCa, "sslCa", payload.CaCert)
-	fill(&conn.Tls, "tls", payload.Tls)
+	fill(&conn.Host, "host", values["host"])
+	fill(&conn.Port, "port", values["port"])
+	fill(&conn.Password, "password", values["password"])
+	fill(&conn.SslCa, "sslCa", values["sslCa"])
+	fill(&conn.Tls, "tls", values["tls"])
 
 	if err := materializeConvertedSecret(ctx, c, wandb, secretName, data); err != nil {
 		return false, err
@@ -192,20 +164,6 @@ func migrateLegacyRedis(
 	setExternalInstance(&wandb.Spec.Redis, func(s *apiv2.RedisSpec) { s.ExternalRedis = conn })
 	delete(wandb.Annotations, apiv1.RedisPendingAnnotation)
 	return true, nil
-}
-
-// legacyClickHousePayload is the literal-string subset the webhook couldn't
-// turn into typed selectors. Port is `any` to accept JSON number or string.
-type legacyClickHousePayload struct {
-	Host     string `json:"host,omitempty"`
-	Port     any    `json:"port,omitempty"`
-	Database string `json:"database,omitempty"`
-	User     string `json:"user,omitempty"`
-	Password string `json:"password,omitempty"`
-	// Replicated carries the structured global.clickhouse.replicated flag. The
-	// WF_CLICKHOUSE_REPLICATED[_CLUSTER] env vars are mapped at reconcile from
-	// legacyOverrides (mapLegacyEnvToCR), which can override this.
-	Replicated string `json:"replicated,omitempty"`
 }
 
 // migrateLegacyClickHouse drains the clickhouse-pending annotation into a
@@ -220,11 +178,9 @@ func migrateLegacyClickHouse(
 		return false, nil
 	}
 
-	dec := json.NewDecoder(strings.NewReader(raw))
-	dec.UseNumber()
-	var payload legacyClickHousePayload
-	if err := dec.Decode(&payload); err != nil {
-		return false, fmt.Errorf("decode %s: %w", apiv1.ClickHousePendingAnnotation, err)
+	values, err := legacypending.ClickHouseValues(raw)
+	if err != nil {
+		return false, err
 	}
 
 	secretName := clickHouseConvertedSecretName(wandb)
@@ -242,12 +198,12 @@ func migrateLegacyClickHouse(
 		*target = apiv2.ValueFromSecret(secretName, dataKey, false)
 	}
 
-	fill(&conn.Host, "host", payload.Host)
-	fill(&conn.HTTPPort, "httpPort", normalizePort(payload.Port))
-	fill(&conn.Database, "database", payload.Database)
-	fill(&conn.Username, "username", payload.User)
-	fill(&conn.Password, "password", payload.Password)
-	fill(&conn.Replicated, "replicated", payload.Replicated)
+	fill(&conn.Host, "host", values["host"])
+	fill(&conn.HTTPPort, "httpPort", values["httpPort"])
+	fill(&conn.Database, "database", values["database"])
+	fill(&conn.Username, "username", values["username"])
+	fill(&conn.Password, "password", values["password"])
+	fill(&conn.Replicated, "replicated", values["replicated"])
 
 	if err := materializeConvertedSecret(ctx, c, wandb, secretName, data); err != nil {
 		return false, err
@@ -256,17 +212,6 @@ func migrateLegacyClickHouse(
 	setExternalInstance(&wandb.Spec.ClickHouse, func(s *apiv2.ClickHouseSpec) { s.ExternalClickHouse = conn })
 	delete(wandb.Annotations, apiv1.ClickHousePendingAnnotation)
 	return true, nil
-}
-
-// legacyBucketPayload is the flat literal subset from the webhook's
-// bucket+defaultBucket merge. kmsKey has no v2 home; ignored.
-type legacyBucketPayload struct {
-	Provider  string `json:"provider,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Path      string `json:"path,omitempty"`
-	Region    string `json:"region,omitempty"`
-	AccessKey string `json:"accessKey,omitempty"`
-	SecretKey string `json:"secretKey,omitempty"`
 }
 
 // migrateLegacyBucket drains the bucket-pending annotation. Webhook-set
@@ -281,9 +226,9 @@ func migrateLegacyBucket(
 		return false, nil
 	}
 
-	var payload legacyBucketPayload
-	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-		return false, fmt.Errorf("decode %s: %w", apiv1.BucketPendingAnnotation, err)
+	values, err := legacypending.BucketValues(raw)
+	if err != nil {
+		return false, err
 	}
 
 	secretName := fmt.Sprintf("%s-bucket-converted", wandb.Name)
@@ -291,15 +236,6 @@ func migrateLegacyBucket(
 	if conn == nil {
 		conn = &apiv2.ObjectStoreConnection{}
 	}
-
-	name, path, query := splitBucketQuery(payload.Name, payload.Path)
-	endpoint, port, bucket, path := objectstore.ParseLegacyBucket(payload.Provider, name, path)
-	// Query param beats the region field, matching gorilla's precedence.
-	region := payload.Region
-	if v := query.Get("region"); v != "" {
-		region = v
-	}
-	forcePathStyle, tlsEnabled := deriveBucketAddressing(payload.Provider, endpoint, query)
 
 	data := map[string][]byte{}
 	fill := func(target *apiv2.ValueOrSecret, dataKey, value string) {
@@ -310,15 +246,22 @@ func migrateLegacyBucket(
 		*target = apiv2.ValueFromSecret(secretName, dataKey, false)
 	}
 
-	fill(&conn.Endpoint, "endpoint", endpoint)
-	fill(&conn.Port, "port", port)
-	fill(&conn.Bucket, "bucket", bucket)
-	fill(&conn.Path, "path", path)
-	fill(&conn.Region, "region", region)
-	fill(&conn.AccessKey, "accessKey", payload.AccessKey)
-	fill(&conn.SecretKey, "secretKey", payload.SecretKey)
-	fill(&conn.ForcePathStyle, "forcePathStyle", forcePathStyle)
-	fill(&conn.TlsEnabled, "tlsEnabled", tlsEnabled)
+	for _, f := range []struct {
+		target *apiv2.ValueOrSecret
+		key    string
+	}{
+		{&conn.Endpoint, "endpoint"},
+		{&conn.Port, "port"},
+		{&conn.Bucket, "bucket"},
+		{&conn.Path, "path"},
+		{&conn.Region, "region"},
+		{&conn.AccessKey, "accessKey"},
+		{&conn.SecretKey, "secretKey"},
+		{&conn.ForcePathStyle, "forcePathStyle"},
+		{&conn.TlsEnabled, "tlsEnabled"},
+	} {
+		fill(f.target, f.key, values[f.key])
+	}
 
 	if err := materializeConvertedSecret(ctx, c, wandb, secretName, data); err != nil {
 		return false, err
@@ -338,46 +281,6 @@ func setExternalInstance[T any](m *map[string]T, fn func(*T)) {
 	instance := (*m)[apiv2.DefaultInstanceName]
 	fn(&instance)
 	(*m)[apiv2.DefaultInstanceName] = instance
-}
-
-// splitBucketQuery strips the ?tls=/?forcePathStyle=/?region= overrides gorilla
-// accepted on v1 bucket URLs; they rode in bucket.name or bucket.path.
-func splitBucketQuery(name, path string) (cleanName, cleanPath string, q url.Values) {
-	raw := ""
-	if i := strings.IndexByte(path, '?'); i >= 0 {
-		path, raw = path[:i], path[i+1:]
-	}
-	if i := strings.IndexByte(name, '?'); i >= 0 {
-		name, raw = name[:i], name[i+1:]
-	}
-	query, err := url.ParseQuery(raw)
-	if err != nil {
-		return name, path, url.Values{}
-	}
-	return name, path, query
-}
-
-// deriveBucketAddressing decides forcePathStyle/tlsEnabled for a drained v1 bucket:
-// explicit ?forcePathStyle=/?tls= win, else any embedded endpoint means path-style over
-// http (prefixes belong in bucket.path, so a host in bucket.name is always an endpoint).
-func deriveBucketAddressing(provider, endpoint string, query url.Values) (forcePathStyle, tlsEnabled string) {
-	if !objectstore.S3Compatible(provider) {
-		return "", ""
-	}
-	fps := provider != "cw" && objectstore.RequiresPathStyle(endpoint)
-	if v, err := strconv.ParseBool(query.Get("forcePathStyle")); err == nil {
-		fps = v
-	}
-	forcePathStyle = strconv.FormatBool(fps)
-	if endpoint == "" {
-		return forcePathStyle, ""
-	}
-	// gorilla defaulted S3-compatible endpoints to http, CoreWeave to https.
-	tls := provider == "cw"
-	if v, err := strconv.ParseBool(query.Get("tls")); err == nil {
-		tls = v
-	}
-	return forcePathStyle, strconv.FormatBool(tls)
 }
 
 // legacyOIDCPayload is the literal-string subset the webhook couldn't turn
@@ -450,10 +353,8 @@ func upsertConvertedSecretKeys(
 		return nil
 	}
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
 			Name:      secretName,
 			Namespace: wandb.Namespace,
-		},
 	}
 	if _, err := ctrl.CreateOrUpdate(ctx, c, secret, func() error {
 		secret.Type = corev1.SecretTypeOpaque
@@ -496,23 +397,4 @@ func materializeConvertedSecret(
 		return fmt.Errorf("create or update %s: %w", secretName, err)
 	}
 	return nil
-}
-
-func normalizePort(v any) string {
-	switch p := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return p
-	case json.Number:
-		if i, err := p.Int64(); err == nil {
-			if i == 0 {
-				return ""
-			}
-			return strconv.FormatInt(i, 10)
-		}
-		return string(p)
-	default:
-		return fmt.Sprintf("%v", p)
-	}
 }

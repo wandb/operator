@@ -5,6 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+	"helm.sh/helm/v3/pkg/chartutil"
 )
 
 func TestTelemetryChartFullModeRendersCoreStack(t *testing.T) {
@@ -15,6 +19,12 @@ func TestTelemetryChartFullModeRendersCoreStack(t *testing.T) {
 		"--set", "victoria-metrics-operator.enabled=true",
 		"--set", "grafana-operator.enabled=true",
 	)
+
+	values, err := chartutil.ReadValuesFile(filepath.Join(operatorChartPath, "..", "telemetry", "values.yaml"))
+	require.NoError(t, err)
+	defaultVersion, err := values.PathValue("grafana.version")
+	require.NoError(t, err)
+	require.Equal(t, defaultVersion, renderedGrafanaVersion(t, output))
 
 	mustContain(t, output, "kind: VMSingle")
 	mustContain(t, output, "kind: VMAgent")
@@ -121,9 +131,11 @@ func TestTelemetryChartRendersRuntimeConfigWithoutOperatorEnvPassthrough(t *test
 }
 
 func TestTelemetryChartUsesPrivateRegistry(t *testing.T) {
+	const tag = "mirror-test"
 	output := runHelmTemplate(t,
 		"--values", filepath.Join(operatorChartPath, "profiles", "telemetry-full.yaml"),
 		"--set", "global.image.registry=mirror.example:5000",
+		"--set-string", "telemetry.grafana.version="+tag,
 		"--set", "global.imagePullSecrets[0].name=mirror-pull",
 		"--set", "grafana-operator.global.imageRegistry=mirror.example:5000",
 		"--set", "grafana-operator.imagePullSecrets[0].name=mirror-pull",
@@ -131,11 +143,11 @@ func TestTelemetryChartUsesPrivateRegistry(t *testing.T) {
 		"--set-string", "wandb-operator.image.tag=test",
 	)
 
+	require.Equal(t, "mirror.example:5000/grafana/grafana:"+tag, renderedGrafanaVersion(t, output))
 	for _, value := range []string{
 		`image: "mirror.example:5000/otel/opentelemetry-collector-contrib:`,
 		"repository: mirror.example:5000/victoriametrics/victoria-metrics",
 		`configReloaderImage: "mirror.example:5000/victoriametrics/operator:`,
-		`version: "mirror.example:5000/grafana/grafana:`,
 		"mirror.example:5000/victoriametrics/operator:",
 		"mirror.example:5000/grafana/grafana-operator:",
 		`image: "mirror.example:5000/wandb/operator:test"`,
@@ -200,15 +212,18 @@ func TestVictoriaMetricsWebhookIgnoresFailures(t *testing.T) {
 }
 
 func TestStandaloneTelemetryChartFullModeRendersCoreStack(t *testing.T) {
+	const tag = "standalone-test"
 	output := runHelmTemplateForChart(t, filepath.Join("..", "..", "..", "deploy", "telemetry"),
 		"--set", "mode=full",
 		"--set", "namespace=wandb",
+		"--set-string", "grafana.version="+tag,
 		"--set", "grafana.pluginImage=wandb/operator:test",
 	)
 
 	mustContain(t, output, "kind: VMSingle")
 	mustContain(t, output, "kind: VMAgent")
 	mustContain(t, output, "kind: Grafana")
+	require.Equal(t, tag, renderedGrafanaVersion(t, output))
 	mustContain(t, output, "url: \"http://vmsingle-victoria-instance:8428\"")
 	mustContain(t, output, "statsd/dogstatsd:")
 	mustContain(t, output, "datadog:")
@@ -319,6 +334,23 @@ func runHelmTemplateWithError(t *testing.T, chartPath string, extraArgs ...strin
 	cmd := exec.Command("helm", args...)
 	output, err := cmd.CombinedOutput()
 	return string(output), err
+}
+
+func renderedGrafanaVersion(t *testing.T, output string) string {
+	t.Helper()
+	decoder := yaml.NewDecoder(strings.NewReader(output))
+	for {
+		var resource struct {
+			Kind string
+			Spec struct{ Version string }
+		}
+		err := decoder.Decode(&resource)
+		require.NoError(t, err, "reading rendered manifests to find the Grafana resource")
+		if resource.Kind == "Grafana" {
+			require.NotEmpty(t, resource.Spec.Version, "Grafana spec.version")
+			return resource.Spec.Version
+		}
+	}
 }
 
 func mustContain(t *testing.T, output, value string) {
