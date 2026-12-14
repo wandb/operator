@@ -2560,8 +2560,8 @@ func (in *WeightsAndBiasesStatus) DeepCopyInto(out *WeightsAndBiasesStatus) {
 		*out = new(SupportBundleStatusSummary)
 		(*in).DeepCopyInto(*out)
 	}
-	if in.Preflights != nil {
-		in, out := &in.Preflights, &out.Preflights
+	if in.PreflightStatus != nil {
+		in, out := &in.PreflightStatus, &out.PreflightStatus
 		*out = make(map[string]PreflightStatus, len(*in))
 		for key, val := range *in {
 			(*out)[key] = *val.DeepCopy()
