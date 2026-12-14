@@ -232,7 +232,7 @@ func resolvedActionExecutionFromJob(
 	previous *wandbv2.ActionResolvedExecution,
 ) (*wandbv2.ActionResolvedExecution, error) {
 	if len(job.Spec.Template.Spec.Containers) != 1 {
-		return nil, fmt.Errorf("Job %q must contain exactly one action container, found %d",
+		return nil, fmt.Errorf("job %q must contain exactly one action container, found %d",
 			job.Name, len(job.Spec.Template.Spec.Containers))
 	}
 	container := job.Spec.Template.Spec.Containers[0]
@@ -241,7 +241,7 @@ func resolvedActionExecutionFromJob(
 		var err error
 		applicationGeneration, err = strconv.ParseInt(encodedGeneration, 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("Job %q has invalid %q annotation: %w",
+			return nil, fmt.Errorf("job %q has invalid %q annotation: %w",
 				job.Name, actionApplicationGenerationAnnotation, err)
 		}
 	} else if previous != nil {

@@ -232,7 +232,7 @@ func reconcileConsolidatedIngress(ctx context.Context, c ctrlClient.Client, wand
 		ownedByV2 := ingressOwnedByV2Wandb(current, wandb)
 		adoptable := legacyIngressAdoptableByWandb(current, wandb)
 		if !owned && !adoptable {
-			return fmt.Errorf("Ingress %s/%s already exists and is not owned by WeightsAndBiases %s/%s",
+			return fmt.Errorf("ingress %s/%s already exists and is not owned by WeightsAndBiases %s/%s",
 				current.Namespace, current.Name, wandb.Namespace, wandb.Name)
 		}
 		// Adoption is a one-time transition. Once the v2 owner reference is
