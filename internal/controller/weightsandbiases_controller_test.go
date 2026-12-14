@@ -15,6 +15,7 @@ import (
 	"github.com/wandb/operator/pkg/wandb/spec/state/secrets"
 	"github.com/wandb/operator/pkg/wandb/status"
 
+	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -602,5 +603,216 @@ var _ = Describe("WeightsandbiasesController", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &wandbcomv1.WeightsAndBiases{}))).To(BeTrue())
 		})
+	})
+})
+
+var _ = Describe("Reconcile disabled (handoff)", func() {
+	var deployerClient *deployerfakes.FakeDeployerInterface
+	var name string
+
+	BeforeEach(func() {
+		name = "handoff"
+		recorder = record.NewFakeRecorder(10)
+		deployerClient = &deployerfakes.FakeDeployerInterface{}
+		reconciler = &WeightsAndBiasesReconciler{
+			Client:            k8sClient,
+			DeployerClient:    deployerClient,
+			Scheme:            scheme.Scheme,
+			Recorder:          recorder,
+			UserSpecEnabled:   true,
+			ReconcileDisabled: true,
+		}
+	})
+
+	AfterEach(func() {
+		ctx := context.Background()
+		key := types.NamespacedName{Name: name, Namespace: "default"}
+		wandb := &wandbcomv1.WeightsAndBiases{}
+		if err := k8sClient.Get(ctx, key, wandb); err == nil {
+			wandb.Finalizers = nil
+			Expect(k8sClient.Update(ctx, wandb)).To(Succeed())
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, wandb))).To(Succeed())
+		}
+
+		objects := []client.Object{
+			&v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name + "-helm-config", Namespace: "default"}},
+			&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name + "-helm-deployment", Namespace: "default"}},
+			&v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name + "-non-helm-secret", Namespace: "default"}},
+			&v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: state.UserSpecName(name), Namespace: "default"}},
+		}
+		for _, object := range objects {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, object))).To(Succeed())
+		}
+	})
+
+	It("releases Helm ownership but retains unrelated and non-Helm ownership", func() {
+		ctx := context.Background()
+		name = "handoff-ownership"
+		wandb := &wandbcomv1.WeightsAndBiases{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       name,
+				Namespace:  "default",
+				Finalizers: []string{resFinalizer},
+			},
+		}
+		Expect(k8sClient.Create(ctx, wandb)).To(Succeed())
+
+		wandbOwner := metav1.OwnerReference{
+			APIVersion: wandbcomv1.GroupVersion.String(),
+			Kind:       "WeightsAndBiases",
+			Name:       wandb.Name,
+			UID:        wandb.UID,
+		}
+		unrelatedOwner := metav1.OwnerReference{
+			APIVersion: "v1",
+			Kind:       "ConfigMap",
+			Name:       "unrelated",
+			UID:        types.UID("unrelated"),
+		}
+		helmLabels := map[string]string{
+			"app.kubernetes.io/managed-by": "Helm",
+			"app.kubernetes.io/instance":   name,
+		}
+		configMap := &v1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            name + "-helm-config",
+				Namespace:       wandb.Namespace,
+				Labels:          helmLabels,
+				OwnerReferences: []metav1.OwnerReference{wandbOwner, unrelatedOwner},
+			},
+		}
+		Expect(k8sClient.Create(ctx, configMap)).To(Succeed())
+
+		deployment := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            name + "-helm-deployment",
+				Namespace:       wandb.Namespace,
+				Labels:          helmLabels,
+				OwnerReferences: []metav1.OwnerReference{wandbOwner, unrelatedOwner},
+			},
+			Spec: appsv1.DeploymentSpec{
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": name}},
+				Template: v1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": name}},
+					Spec:       v1.PodSpec{Containers: []v1.Container{{Name: "app", Image: "example.invalid/app"}}},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+
+		secret := &v1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            name + "-non-helm-secret",
+				Namespace:       wandb.Namespace,
+				Labels:          map[string]string{"app": "handoff"},
+				OwnerReferences: []metav1.OwnerReference{wandbOwner},
+			},
+		}
+		Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+
+		_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: wandb.Namespace}})
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(configMap), configMap)).To(Succeed())
+		Expect(configMap.OwnerReferences).To(ConsistOf(unrelatedOwner))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(deployment), deployment)).To(Succeed())
+		Expect(deployment.OwnerReferences).To(ConsistOf(unrelatedOwner))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(secret), secret)).To(Succeed())
+		Expect(secret.OwnerReferences).To(Equal([]metav1.OwnerReference{wandbOwner}))
+
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: wandb.Namespace}, wandb)).To(Succeed())
+		Expect(wandb.Finalizers).NotTo(ContainElement(resFinalizer))
+		Expect(wandb.Status.Phase).To(Equal(string(status.HandedOff)))
+		Expect(deployerClient.GetSpecCallCount()).To(Equal(0))
+		userSpecSecret := &v1.Secret{}
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
+			Name: state.UserSpecName(name), Namespace: wandb.Namespace,
+		}, userSpecSecret))).To(BeTrue())
+		Expect(len(recorder.Events)).To(Equal(1))
+		Expect(<-recorder.Events).To(ContainSubstring("Normal HandedOff"))
+	})
+
+	It("removes the finalizer on deletion without pruning Helm resources", func() {
+		ctx := context.Background()
+		name = "handoff-deleting"
+		wandb := &wandbcomv1.WeightsAndBiases{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       name,
+				Namespace:  "default",
+				Finalizers: []string{resFinalizer},
+			},
+		}
+		Expect(k8sClient.Create(ctx, wandb)).To(Succeed())
+
+		configMap := &v1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name + "-helm-config",
+				Namespace: wandb.Namespace,
+				Labels: map[string]string{
+					"app.kubernetes.io/managed-by": "Helm",
+					"app.kubernetes.io/instance":   name,
+				},
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: wandbcomv1.GroupVersion.String(),
+					Kind:       "WeightsAndBiases",
+					Name:       wandb.Name,
+					UID:        wandb.UID,
+				}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, configMap)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, wandb)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: wandb.Namespace}, wandb)).To(Succeed())
+		Expect(wandb.DeletionTimestamp.IsZero()).To(BeFalse())
+
+		_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: wandb.Namespace}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(deployerClient.GetSpecCallCount()).To(Equal(0))
+		Expect(len(recorder.Events)).To(Equal(0))
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: wandb.Namespace}, wandb))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(configMap), configMap)).To(Succeed())
+	})
+
+	It("does not patch resources on a second handoff reconcile", func() {
+		ctx := context.Background()
+		name = "handoff-idempotent"
+		wandb := &wandbcomv1.WeightsAndBiases{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       name,
+				Namespace:  "default",
+				Finalizers: []string{resFinalizer},
+			},
+		}
+		Expect(k8sClient.Create(ctx, wandb)).To(Succeed())
+
+		configMap := &v1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name + "-helm-config",
+				Namespace: wandb.Namespace,
+				Labels: map[string]string{
+					"app.kubernetes.io/managed-by": "Helm",
+					"app.kubernetes.io/instance":   name,
+				},
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: wandbcomv1.GroupVersion.String(),
+					Kind:       "WeightsAndBiases",
+					Name:       wandb.Name,
+					UID:        wandb.UID,
+				}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, configMap)).To(Succeed())
+
+		request := ctrl.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: wandb.Namespace}}
+		_, err := reconciler.Reconcile(ctx, request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(configMap), configMap)).To(Succeed())
+		resourceVersion := configMap.ResourceVersion
+
+		_, err = reconciler.Reconcile(ctx, request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(configMap), configMap)).To(Succeed())
+		Expect(configMap.ResourceVersion).To(Equal(resourceVersion))
+		Expect(deployerClient.GetSpecCallCount()).To(Equal(0))
 	})
 })
