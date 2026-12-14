@@ -225,9 +225,7 @@ adds no required repository secret for cleanup recovery.
    `westest-gcp`, restrict deployments to main, and add any desired reviewers.
    Merely naming an environment in YAML does not configure these protections.
 3. Confirm `ubuntu-latest-8-cores` is available. For build mode, retain
-   `CI_WORKLOAD_IDENTITY_PROVIDER`, `CI_WORKLOAD_IDENTITY_SERVICE_ACCOUNT`,
-   `WESTEST_APP_ID`, and `WESTEST_APP_PRIVATE_KEY`. The App credentials are used
-   by the build to fetch watchtower; setup and scenario jobs do not need them.
+   `CI_WORKLOAD_IDENTITY_PROVIDER` and `CI_WORKLOAD_IDENTITY_SERVICE_ACCOUNT`.
 4. Merge the workflow, then dispatch the GCP scenarios on main against a known
    published chart. Confirm OIDC login, provisioning, validators and teardown,
    including Cloud SQL/Memorystore and all three managed-certificate paths.

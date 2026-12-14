@@ -22,9 +22,9 @@ dependencies:
   version: 0.66.3
 - name: grafana-operator
   repository: https://grafana.github.io/helm-charts
-  version: 5.21.4
+  version: 5.26.0
 - name: telemetry
   repository: file://../telemetry
   version: 0.1.0
-digest: sha256:96d5bb09606c6a9dd3bc9a53434e32fa21c84ae76bd713041eff56693d0b69d6
-generated: "2026-08-11T13:17:40.604478-05:00"
+digest: sha256:e393e18ff19261eb0bb774bf97cad6d41acf8539b99f7035f7ab00dc9e8863e2
+generated: "2026-12-08T17:13:49.566202-06:00"

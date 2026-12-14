@@ -29,7 +29,7 @@ deploy/telemetry/templates/telemetry-ui.yaml ──▶ GrafanaDatasource CRs ─
     installed standalone.
   - Labelled `dashboards: grafana`. Every datasource and dashboard CR selects
     it with `instanceSelector.matchLabels: {dashboards: grafana}`.
-  - Grafana 12.3.0, served under the sub-path `/console/grafana/`.
+  - Grafana 13.2.8, served under the sub-path `/console/grafana/`.
   - Anonymous **Viewer** access, no login form.
   - Home dashboard is `wandb-telemetry-overview`.
   - Plugins are copied from the operator image by an init container, never

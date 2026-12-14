@@ -201,10 +201,12 @@ Each version is pinned in one place, and several of them must move **together**.
 | VLSingle | `v1.51.0` | `telemetry-victoria-core.yaml` | |
 | VTSingle | `v0.12.1` | `telemetry-victoria-core.yaml` | |
 | config-reloader | `config-reloader-v0.73.1` | `telemetry.configReloaderImage` in `deploy/telemetry/templates/_helpers.tpl` | **must** match the VM operator version |
-| `grafana-operator` chart | 5.21.4 | `deploy/operator/Chart.yaml` | the Grafana image and the embedded Grafana CRDs |
-| Grafana | `12.3.0` | `telemetry.grafana` in `_helpers.tpl` (`spec.version`) | the grafana-operator chart |
+| `grafana-operator` chart | 5.26.0 | `deploy/operator/Chart.yaml` | the Grafana image and the embedded Grafana CRDs |
+| Grafana | `13.2.8` | `grafana.version` in `deploy/telemetry/values.yaml` | the grafana-operator chart and offline data-source plugins |
 | OTel collector (gateway + log agent) | `otel/opentelemetry-collector-contrib:0.102.1` | `telemetry.otelImage` in `_helpers.tpl` | nothing. Check that the gateway config (datadog receiver, spanmetrics exemplars, statsd histogram mapping) still parses before bumping it. |
-| VictoriaLogs Grafana plugin | `0.34.0` + sha256 | `GRAFANA_PLUGIN_VERSION` / `GRAFANA_PLUGIN_SHA256` in `Makefile` | Grafana |
+| VictoriaLogs Grafana plugin | `0.35.0` + sha256 | `GRAFANA_VICTORIALOGS_DATASOURCE_VERSION` / `GRAFANA_VICTORIALOGS_DATASOURCE_SHA256` in `Makefile` | Grafana |
+| Metrics Drilldown | `3.0.0` + sha256 | `GRAFANA_METRICS_DRILLDOWN_VERSION` / `GRAFANA_METRICS_DRILLDOWN_SHA256` in `Makefile` | Grafana and its Prometheus data source |
+| Traces Drilldown | `3.2.1` + sha256 | `GRAFANA_TRACES_DRILLDOWN_VERSION` / `GRAFANA_TRACES_DRILLDOWN_SHA256` in `Makefile` | Grafana and the VictoriaTraces Tempo API |
 | `telemetry` subchart | 0.1.0 | `deploy/telemetry/Chart.yaml` | the operator chart pulls it in via `file://../telemetry` |
 
 **Bumping a subchart:**
@@ -227,7 +229,7 @@ private registry. **Nothing is downloaded at runtime.** This landed in #421.
 | OTel gateway and log agent | `telemetry.registryPrefix` + a pinned image | `global.image.registry` |
 | VMSingle/VMAgent/VLSingle/VTSingle/VMAlert + config-reloader | we set `spec.image` explicitly, so the VM operator doesn't choose it | `global.image.registry` |
 | VM operator itself, its CRD-upgrade hook (`busybox`, `kubectl`) | the subchart reads the shared `global` block | `global.image.registry` |
-| Grafana | `spec.version` gets a **full** image ref. It is only set when a registry is given. Without one, the grafana-operator's default image is used, which should be the same 12.3.0. | `global.image.registry` |
+| Grafana | `spec.version` is the configured Grafana tag for the public registry, or the full `<registry>/grafana/grafana:<tag>` image reference for a mirror. | `global.image.registry` |
 | Grafana operator | its own key. It does **not** read `global.image.registry`. | `grafana-operator.global.imageRegistry` |
 | Grafana plugins | **bundled in the W&B operator image** at `/opt/wandb/grafana-plugins` (by `make download-grafana-plugins` + the `Dockerfile`). An init container copies them into Grafana. `plugins.preinstall_disabled: true` stops Grafana from contacting grafana.com. | the plugin image defaults to the operator image. Override it with `telemetry.grafana.pluginImage`. |
 | Pull secrets | added to the VM CRs, Grafana's deployment, the gateway, the log agent, and VMAlert | `global.imagePullSecrets` (must be `{name: ...}` objects, enforced by `telemetry-validation.yaml`), plus `grafana-operator.imagePullSecrets` |
