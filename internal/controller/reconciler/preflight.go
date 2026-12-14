@@ -52,7 +52,7 @@ func runPreflightOnce(
 	}
 
 	key := check.Name + "/" + fieldPath
-	if prev, ok := wandb.Status.Preflights[key]; ok &&
+	if prev, ok := wandb.Status.PreflightStatus[key]; ok &&
 		prev.ObservedGeneration == wandb.Generation &&
 		prev.InputVersion == inputVersion {
 		if preflightPassed(preflight.Outcome(prev.Outcome)) {
@@ -82,10 +82,10 @@ func runPreflightOnce(
 		Wandb:              &wandb.Spec.Wandb,
 	})
 	logger.Info("Preflight check finished", "outcome", result.Outcome, "message", result.Message)
-	if wandb.Status.Preflights == nil {
-		wandb.Status.Preflights = map[string]apiv2.PreflightStatus{}
+	if wandb.Status.PreflightStatus == nil {
+		wandb.Status.PreflightStatus = map[string]apiv2.PreflightStatus{}
 	}
-	wandb.Status.Preflights[key] = apiv2.PreflightStatus{
+	wandb.Status.PreflightStatus[key] = apiv2.PreflightStatus{
 		Outcome:            string(result.Outcome),
 		Message:            result.Message,
 		ObservedGeneration: wandb.Generation,

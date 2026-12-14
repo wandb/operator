@@ -20,6 +20,7 @@ import (
 
 const (
 	externalMysqlTimeout        = 10 * time.Second
+	preflightMysqlNetwork       = "preflight-tcp"
 	expectedMysqlCharset        = "utf8mb4"
 	expectedMysqlCollation      = "utf8mb4_general_ci"
 	minimumExternalMysqlVersion = "8.0.0"
@@ -43,11 +44,18 @@ var (
 
 type externalMysqlMetadata struct {
 	version           string
+	partialRevokes    bool
 	serverCharset     string
 	serverCollation   string
 	databaseCharset   string
 	databaseCollation string
 	grants            []string
+}
+
+func init() {
+	mysql.RegisterDialContext(preflightMysqlNetwork, func(ctx context.Context, address string) (net.Conn, error) {
+		return preflightDialer.DialContext(ctx, "tcp", address)
+	})
 }
 
 func RunExternalMysqlCheck(ctx context.Context, conn *apiv2.MysqlConnection, env Env) Result {
@@ -76,7 +84,7 @@ func RunExternalMysqlCheck(ctx context.Context, conn *apiv2.MysqlConnection, env
 	}
 
 	cfg := mysql.NewConfig()
-	cfg.Net = "tcp"
+	cfg.Net = preflightMysqlNetwork
 	cfg.Addr = net.JoinHostPort(v["host"], v["port"])
 	cfg.User = v["username"]
 	cfg.Passwd = v["password"]
@@ -144,6 +152,13 @@ func readExternalMysqlMetadata(ctx context.Context, db *sql.DB) (externalMysqlMe
 	if err != nil {
 		return externalMysqlMetadata{}, fmt.Errorf("query version and charset/collation: %w", err)
 	}
+	var variable, partialRevokes string
+	err = conn.QueryRowContext(ctx, "SHOW VARIABLES LIKE 'partial_revokes'").Scan(&variable, &partialRevokes)
+	if err == nil {
+		metadata.partialRevokes = strings.EqualFold(partialRevokes, "ON") || partialRevokes == "1"
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return externalMysqlMetadata{}, fmt.Errorf("query partial_revokes: %w", err)
+	}
 
 	activeRoles := ""
 	version, versionErr := parseMysqlVersion(metadata.version)
@@ -195,7 +210,7 @@ func evaluateExternalMysqlMetadata(metadata externalMysqlMetadata, database stri
 	} else if version.LessThan(mysqlMinimumVersion) {
 		blockers = append(blockers, fmt.Sprintf("MySQL %s is below the required minimum %s", version, minimumExternalMysqlVersion))
 	}
-	if missing := missingMysqlMigrationPrivileges(metadata.grants, database); len(missing) > 0 {
+	if missing := missingMysqlMigrationPrivileges(metadata.grants, database, metadata.partialRevokes); len(missing) > 0 {
 		blockers = append(blockers, fmt.Sprintf("missing migration privileges on database %q: %s", database, strings.Join(missing, ", ")))
 	}
 	if len(blockers) > 0 {
@@ -233,19 +248,30 @@ func parseMysqlVersion(raw string) (*semver.Version, error) {
 	return version, nil
 }
 
-func missingMysqlMigrationPrivileges(grants []string, database string) []string {
+func missingMysqlMigrationPrivileges(grants []string, database string, partialRevokes bool) []string {
 	granted := make(map[string]bool, len(mysqlMigrationPrivileges))
-	for _, grant := range grants {
-		privileges, scope, ok := parseMysqlGrant(grant)
-		if !ok || !mysqlGrantScopeCoversDatabase(scope, database) {
+	revoked := make(map[string]bool, len(mysqlMigrationPrivileges))
+	for _, statement := range grants {
+		privileges, scope, isRevoke, ok := parseMysqlPrivilegeStatement(statement)
+		if !ok || !mysqlGrantScopeCoversDatabase(scope, database, partialRevokes) {
 			continue
 		}
+		target := granted
+		if isRevoke {
+			target = revoked
+		}
 		if privileges == "ALL" || privileges == "ALL PRIVILEGES" {
-			return nil
+			for _, privilege := range mysqlMigrationPrivileges {
+				target[privilege] = true
+			}
+			continue
 		}
 		for _, privilege := range strings.Split(privileges, ",") {
-			granted[strings.ToUpper(strings.TrimSpace(privilege))] = true
+			target[strings.ToUpper(strings.TrimSpace(privilege))] = true
 		}
+	}
+	for privilege := range revoked {
+		delete(granted, privilege)
 	}
 
 	var missing []string
@@ -258,24 +284,27 @@ func missingMysqlMigrationPrivileges(grants []string, database string) []string 
 	return missing
 }
 
-func parseMysqlGrant(grant string) (privileges string, scope string, ok bool) {
-	upper := strings.ToUpper(grant)
-	if !strings.HasPrefix(upper, "GRANT ") {
-		return "", "", false
+func parseMysqlPrivilegeStatement(statement string) (privileges string, scope string, isRevoke bool, ok bool) {
+	upper := strings.ToUpper(statement)
+	prefix, suffix := "GRANT ", " TO "
+	if strings.HasPrefix(upper, "REVOKE ") {
+		prefix, suffix, isRevoke = "REVOKE ", " FROM ", true
+	} else if !strings.HasPrefix(upper, prefix) {
+		return "", "", false, false
 	}
 	on := strings.Index(upper, " ON ")
 	if on < 0 {
-		return "", "", false
+		return "", "", false, false
 	}
-	to := strings.Index(upper[on+4:], " TO ")
-	if to < 0 {
-		return "", "", false
+	end := strings.Index(upper[on+4:], suffix)
+	if end < 0 {
+		return "", "", false, false
 	}
-	to += on + 4
-	return strings.TrimSpace(upper[len("GRANT "):on]), strings.TrimSpace(grant[on+4 : to]), true
+	end += on + 4
+	return strings.TrimSpace(upper[len(prefix):on]), strings.TrimSpace(statement[on+4 : end]), isRevoke, true
 }
 
-func mysqlGrantScopeCoversDatabase(scope, database string) bool {
+func mysqlGrantScopeCoversDatabase(scope, database string, partialRevokes bool) bool {
 	if scope == "*.*" {
 		return true
 	}
@@ -286,7 +315,32 @@ func mysqlGrantScopeCoversDatabase(scope, database string) bool {
 	if len(schema) >= 2 && schema[0] == '`' && schema[len(schema)-1] == '`' {
 		schema = strings.ReplaceAll(schema[1:len(schema)-1], "``", "`")
 	}
-	return schema == database
+	var pattern strings.Builder
+	pattern.WriteString("(?s)^")
+	escaped := false
+	for _, char := range schema {
+		if escaped {
+			pattern.WriteString(regexp.QuoteMeta(string(char)))
+			escaped = false
+			continue
+		}
+		if char == '\\' {
+			escaped = true
+			continue
+		}
+		if !partialRevokes && char == '%' {
+			pattern.WriteString(".*")
+		} else if !partialRevokes && char == '_' {
+			pattern.WriteString(".")
+		} else {
+			pattern.WriteString(regexp.QuoteMeta(string(char)))
+		}
+	}
+	if escaped {
+		pattern.WriteString(`\\`)
+	}
+	pattern.WriteString("$")
+	return regexp.MustCompile(pattern.String()).MatchString(database)
 }
 
 // mysqlTLSConfig returns nil when no certificate material is set, leaving the tls mode to the driver.

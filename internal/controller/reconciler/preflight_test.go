@@ -59,9 +59,9 @@ func TestRunPreflightOnce_CachesFailureUntilRetryInterval(t *testing.T) {
 	require.Equal(t, 1, runs, "a failure must not re-run on the next reconcile")
 
 	key := "testCheck/" + testPreflightField
-	prev := wandb.Status.Preflights[key]
+	prev := wandb.Status.PreflightStatus[key]
 	prev.LastRunTime = metav1.NewTime(time.Now().Add(-preflightRetryInterval - time.Second))
-	wandb.Status.Preflights[key] = prev
+	wandb.Status.PreflightStatus[key] = prev
 
 	_, _, err = runPreflightOnce(ctx, c, wandb, check, testPreflightField, &apiv2.MysqlConnection{}, "v1")
 	require.NoError(t, err)

@@ -124,6 +124,14 @@ func TestClickHouseEndpointsValidateConnectorSettings(t *testing.T) {
 			wantScheme: "https", wantProto: clickHouseProtocolNative, wantTLS: true,
 		},
 		{
+			name: "native TLS does not force TLS on a plain HTTP listener",
+			values: map[string]string{
+				"url": "clickhouse://db.example:9440/wandb?protocol=native&tls=true", "host": "db.example",
+				"httpPort": "8123", "tcpPort": "9440",
+			},
+			wantScheme: "http", wantProto: clickHouseProtocolNative, wantTLS: true,
+		},
+		{
 			name: "HTTP connector selects the HTTP port",
 			values: map[string]string{
 				"url": "clickhouse://db.example:8443/wandb?protocol=http&tls=true", "host": "db.example",
