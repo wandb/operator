@@ -251,10 +251,19 @@ func parseMysqlVersion(raw string) (*semver.Version, error) {
 func missingMysqlMigrationPrivileges(grants []string, database string, partialRevokes bool) []string {
 	granted := make(map[string]bool, len(mysqlMigrationPrivileges))
 	revoked := make(map[string]bool, len(mysqlMigrationPrivileges))
+	databaseGrantSelected := false
 	for _, statement := range grants {
 		privileges, scope, isRevoke, ok := parseMysqlPrivilegeStatement(statement)
 		if !ok || !mysqlGrantScopeCoversDatabase(scope, database, partialRevokes) {
 			continue
+		}
+		// Global privileges are additive. At database scope, MySQL uses only the first matching grant,
+		// so combining later wildcard matches could report privileges the account does not have.
+		if !isRevoke && scope != "*.*" {
+			if databaseGrantSelected {
+				continue
+			}
+			databaseGrantSelected = true
 		}
 		target := granted
 		if isRevoke {

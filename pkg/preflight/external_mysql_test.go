@@ -86,11 +86,27 @@ func TestMissingMysqlMigrationPrivileges(t *testing.T) {
 		t.Fatal("partial_revokes literal underscore matched a different schema")
 	}
 
+	firstWildcard := "GRANT SELECT ON `d_`.* TO `wandb`@`%`"
+	secondWildcard := "GRANT ALTER, CREATE, DELETE, DROP, INDEX, INSERT, REFERENCES, UPDATE ON `d%`.* TO `wandb`@`%`"
+	missing := missingMysqlMigrationPrivileges([]string{firstWildcard, secondWildcard}, "db", false)
+	if len(missing) != len(mysqlMigrationPrivileges)-1 || containsString(missing, "SELECT") {
+		t.Fatalf("overlapping wildcard grants were combined: missing = %v", missing)
+	}
+
 	revoked := "REVOKE DROP ON `wandb`.* FROM `wandb`@`%`"
-	missing := missingMysqlMigrationPrivileges([]string{global, revoked}, "wandb", true)
+	missing = missingMysqlMigrationPrivileges([]string{global, revoked}, "wandb", true)
 	if len(missing) != 1 || missing[0] != "DROP" {
 		t.Fatalf("partially revoked global grant missing privileges = %v, want [DROP]", missing)
 	}
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 func TestMysqlGrantQuery(t *testing.T) {
