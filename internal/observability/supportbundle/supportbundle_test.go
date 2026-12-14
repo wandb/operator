@@ -175,8 +175,11 @@ func TestBlockedWhenSelectorsDisabledWithoutTelemetry(t *testing.T) {
 
 func TestBlockedByAnOldVersion(t *testing.T) {
 	wandb := testWandb()
-	wandb.Spec.SupportBundle.Version = "0.4.11"
-	require.Contains(t, BlockedReason(wandb), "version 0.4.11 is older than "+sb.MinSupportBundleVersion)
+	wandb.Spec.SupportBundle.Version = sb.MinSupportBundleVersion + "-alpha.1"
+	require.Contains(t, BlockedReason(wandb), "is older than "+sb.MinSupportBundleVersion)
+
+	wandb.Spec.SupportBundle.Version = sb.MinSupportBundleVersion
+	require.Empty(t, BlockedReason(wandb))
 }
 
 func TestSelectorNamespaceDefaultsToInstall(t *testing.T) {
