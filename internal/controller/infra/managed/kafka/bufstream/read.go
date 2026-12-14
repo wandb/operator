@@ -15,8 +15,7 @@ func ReadState(
 	ctx context.Context,
 	cl client.Client,
 	specNamespacedName types.NamespacedName,
-	wandbOwner client.Object,
-	onDeleteRule ctrlcommon.OnDeleteRule,
+	owner client.Object,
 ) ([]metav1.Condition, *apiv2.KafkaConnection) {
 	ctx, log := logx.WithSlog(ctx, logx.Kafka)
 	nsnBuilder := createNsNameBuilder(specNamespacedName)
@@ -36,21 +35,7 @@ func ReadState(
 	if !found {
 		log.Info("Bufstream Application CR not found")
 		bufApp = nil
-		if onDeleteRule.Policy == ctrlcommon.Purge {
-			if err := purgeAssociatedResources(ctx, cl, specNamespacedName.Namespace, onDeleteRule.Selector); err != nil {
-				conditions = append(conditions, metav1.Condition{
-					Type:   BufstreamApplicationType,
-					Status: metav1.ConditionUnknown,
-					Reason: ctrlcommon.ApiErrorReason,
-				})
-			} else {
-				conditions = append(conditions, metav1.Condition{
-					Type:   BufstreamApplicationType,
-					Status: metav1.ConditionFalse,
-					Reason: ctrlcommon.PendingDeleteReason,
-				})
-			}
-		}
+
 		return conditions, nil
 	}
 
@@ -61,7 +46,7 @@ func ReadState(
 	}
 
 	connInfo := readConnectionDetails(nsnBuilder)
-	connection, err := writeKafkaConnInfo(ctx, cl, wandbOwner, nsnBuilder, connInfo)
+	connection, err := writeKafkaConnInfo(ctx, cl, owner, nsnBuilder, connInfo)
 	if err != nil {
 		return []metav1.Condition{{
 			Type:   KafkaConnectionInfoType,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -56,6 +57,18 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 		// in the envtest setup, so garbage collection doesn't cascade. Without
 		// this explicit pass, Applications from earlier It blocks leak into the
 		// next test's namespace and break assertions that count them.
+		redis := &apiv2.RedisInstance{ObjectMeta: metav1.ObjectMeta{Name: WandbName + "-redis", Namespace: WandbNamespace}}
+		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, redis))).To(Succeed())
+		if err := k8sClient.Get(ctx, wandbLookupKey, wandb); err == nil {
+			for id, ref := range wandb.Status.InfraInstances {
+				kind, _, _ := strings.Cut(id, "/")
+				instance := v2.NewInstance(kind)
+				key := client.ObjectKey{Name: ref.Name, Namespace: ref.Namespace}
+				if err := k8sClient.Get(ctx, key, instance); err == nil && instance.GetUID() == ref.UID {
+					Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, instance))).To(Succeed())
+				}
+			}
+		}
 		appList := &apiv2.ApplicationList{}
 		if err := k8sClient.List(ctx, appList, client.InNamespace(WandbNamespace)); err == nil {
 			for i := range appList.Items {

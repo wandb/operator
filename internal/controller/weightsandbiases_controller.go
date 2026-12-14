@@ -20,10 +20,9 @@ import (
 	"context"
 	"fmt"
 
-	mocov1beta2 "github.com/cybozu-go/moco/api/v1beta2"
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
-	v2 "github.com/wandb/operator/internal/controller/reconciler"
+	"github.com/wandb/operator/internal/controller/reconciler"
 	"github.com/wandb/operator/internal/observability/supportbundle"
 	"github.com/wandb/operator/internal/observability/telemetry"
 	"github.com/wandb/operator/pkg/utils"
@@ -128,7 +127,7 @@ func (r *WeightsAndBiasesReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, err
 	}
 
-	return v2.Reconcile(ctx, r.Client, r.Recorder, wandb, telemetryConfig)
+	return reconciler.Reconcile(ctx, r.Client, r.Recorder, wandb, telemetryConfig)
 }
 
 // Delete was taken from original v1 reconciler
@@ -140,6 +139,7 @@ func (r *WeightsAndBiasesReconciler) Delete(e event.DeleteEvent) bool {
 func (r *WeightsAndBiasesReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	var b = ctrl.NewControllerManagedBy(mgr).
 		For(&apiv2.WeightsAndBiases{}).
+		Watches(&apiv2.RedisInstance{}, handler.EnqueueRequestsFromMapFunc(redisParent), builder.WithPredicates(predicate.Funcs{UpdateFunc: redisSummaryChanged})).
 		// Applications carry plain (non-controller) owner refs; without
 		// MatchEveryOwner this watch never fires and app status changes stop
 		// refreshing status.wandb.applications once the estate settles.
@@ -150,12 +150,13 @@ func (r *WeightsAndBiasesReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&networkingv1.Ingress{}).
 		// Support-bundle Jobs are owned by their CronJob, so map them back through their labels.
 		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(mapSupportBundleJobToWandb))
+	for kind := range providerRoots {
+		b = b.Watches(reconciler.NewInstance(kind), handler.EnqueueRequestsFromMapFunc(instanceParent), builder.WithPredicates(predicate.Funcs{UpdateFunc: instanceSummaryChanged}))
+	}
 	if utils.IsRegistered(r.Scheme, &gatewayv1.Gateway{}) {
 		b = b.Watches(&gatewayv1.Gateway{}, handler.EnqueueRequestsFromMapFunc(r.mapGatewayToWandb))
 	}
-	if utils.IsRegistered(r.Scheme, &mocov1beta2.MySQLCluster{}) {
-		b = b.Owns(&mocov1beta2.MySQLCluster{})
-	}
+
 	if r.TelemetryConfigRef.Name != "" {
 		b = b.Watches(
 			&corev1.ConfigMap{},

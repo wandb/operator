@@ -45,6 +45,7 @@ var _ = Describe("Keeper vendor spec", func() {
 		Expect(chk.Spec.Configuration.Settings.Get("path").String()).To(Equal("/var/lib/clickhouse-keeper/"))
 
 		Expect(chk.Spec.Templates.VolumeClaimTemplates).To(HaveLen(1))
+		Expect(string(chk.Spec.Templates.VolumeClaimTemplates[0].PVCReclaimPolicy)).To(Equal("Retain"))
 		storage := chk.Spec.Templates.VolumeClaimTemplates[0].Spec.Resources.Requests[corev1.ResourceStorage]
 		Expect(storage).To(Equal(resource.MustParse("20Gi")))
 

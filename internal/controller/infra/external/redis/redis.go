@@ -19,7 +19,7 @@ import (
 const ConnectionSecretName = "wandb-redis-connection"
 const caCertPath = "/etc/ssl/certs/redis_ca.pem"
 
-func connectionSecretName(key string) string {
+func ConnectionSecretNameFor(key string) string {
 	if key == "" || key == apiv2.DefaultInstanceName {
 		return ConnectionSecretName
 	}
@@ -33,6 +33,55 @@ func WriteState(
 	key string,
 	spec *apiv2.RedisConnection,
 ) []metav1.Condition {
+	data, conditions := ConnectionData(ctx, c, wandb.Namespace, spec)
+	if conditions != nil {
+		return conditions
+	}
+	nsName := types.NamespacedName{Namespace: wandb.Namespace, Name: ConnectionSecretNameFor(key)}
+	return external.WriteConnectionSecret(ctx, c, wandb, nsName, data)
+}
+
+func validateConnectionData(data map[string]string) error {
+	host := strings.TrimSpace(data["Host"])
+	if host == "" {
+		return fmt.Errorf("external Redis host is empty")
+	}
+
+	portValue := strings.TrimSpace(data["Port"])
+	port, err := strconv.Atoi(portValue)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("external Redis port %q must be an integer between 1 and 65535", portValue)
+	}
+
+	data["Host"] = host
+	data["Port"] = strconv.Itoa(port)
+	return nil
+}
+
+func ReadState(
+	ctx context.Context,
+	c client.Client,
+	wandb *apiv2.WeightsAndBiases,
+	key string,
+	newConditions []metav1.Condition,
+) ([]metav1.Condition, *apiv2.RedisConnection) {
+	nsName := types.NamespacedName{Namespace: wandb.Namespace, Name: ConnectionSecretNameFor(key)}
+	_, conditions, found := external.ReadConnectionSecret(ctx, c, nsName, newConditions)
+	if !found {
+		return conditions, nil
+	}
+
+	return conditions, &apiv2.RedisConnection{
+		URL:      apiv2.ValueFromSecret(nsName.Name, "url", false),
+		Host:     apiv2.ValueFromSecret(nsName.Name, "Host", false),
+		Port:     apiv2.ValueFromSecret(nsName.Name, "Port", false),
+		Password: apiv2.ValueFromSecret(nsName.Name, "Password", true),
+		Tls:      apiv2.ValueFromSecret(nsName.Name, "Tls", true),
+		SslCa:    apiv2.ValueFromSecret(nsName.Name, "SslCa", true),
+	}
+}
+
+func ConnectionData(ctx context.Context, c client.Client, namespace string, spec *apiv2.RedisConnection) (map[string]string, []metav1.Condition) {
 	logger := ctrl.LoggerFrom(ctx)
 
 	fields := map[string]apiv2.ValueOrSecret{
@@ -43,10 +92,10 @@ func WriteState(
 		"SslCa":    spec.SslCa,
 	}
 
-	data, err := external.ResolveValueFields(ctx, c, wandb.Namespace, fields)
+	data, err := external.ResolveValueFields(ctx, c, namespace, fields)
 	if err != nil {
 		logger.Error(err, "failed to resolve external redis fields")
-		return []metav1.Condition{{
+		return nil, []metav1.Condition{{
 			Type:    common.ReconciledType,
 			Status:  metav1.ConditionFalse,
 			Reason:  common.ApiErrorReason,
@@ -56,7 +105,7 @@ func WriteState(
 
 	if err := validateConnectionData(data); err != nil {
 		logger.Error(err, "invalid external redis connection")
-		return []metav1.Condition{{
+		return nil, []metav1.Condition{{
 			Type:    common.ReconciledType,
 			Status:  metav1.ConditionFalse,
 			Reason:  common.ResourceErrorReason,
@@ -89,53 +138,5 @@ func WriteState(
 
 	data["url"] = redisUrl.String()
 
-	nsName := types.NamespacedName{Namespace: wandb.Namespace, Name: connectionSecretName(key)}
-	return external.WriteConnectionSecret(ctx, c, wandb, nsName, data)
-}
-
-func validateConnectionData(data map[string]string) error {
-	host := strings.TrimSpace(data["Host"])
-	if host == "" {
-		return fmt.Errorf("external Redis host is empty")
-	}
-
-	portValue := strings.TrimSpace(data["Port"])
-	port, err := strconv.Atoi(portValue)
-	if err != nil || port < 1 || port > 65535 {
-		return fmt.Errorf("external Redis port %q must be an integer between 1 and 65535", portValue)
-	}
-
-	data["Host"] = host
-	data["Port"] = strconv.Itoa(port)
-	return nil
-}
-
-func ReadState(
-	ctx context.Context,
-	c client.Client,
-	wandb *apiv2.WeightsAndBiases,
-	key string,
-	newConditions []metav1.Condition,
-) ([]metav1.Condition, *apiv2.RedisConnection) {
-	nsName := types.NamespacedName{Namespace: wandb.Namespace, Name: connectionSecretName(key)}
-	_, conditions, found := external.ReadConnectionSecret(ctx, c, nsName, newConditions)
-	if !found {
-		return conditions, nil
-	}
-
-	return conditions, &apiv2.RedisConnection{
-		URL:      apiv2.ValueFromSecret(nsName.Name, "url", false),
-		Host:     apiv2.ValueFromSecret(nsName.Name, "Host", false),
-		Port:     apiv2.ValueFromSecret(nsName.Name, "Port", false),
-		Password: apiv2.ValueFromSecret(nsName.Name, "Password", true),
-		Tls:      apiv2.ValueFromSecret(nsName.Name, "Tls", true),
-		SslCa:    apiv2.ValueFromSecret(nsName.Name, "SslCa", true),
-	}
-}
-
-func DeleteConnectionSecret(ctx context.Context, c client.Client, wandb *apiv2.WeightsAndBiases, key string) error {
-	return external.DeleteConnectionSecret(ctx, c, types.NamespacedName{
-		Namespace: wandb.Namespace,
-		Name:      connectionSecretName(key),
-	})
+	return data, nil
 }

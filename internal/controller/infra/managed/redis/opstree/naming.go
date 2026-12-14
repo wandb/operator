@@ -85,8 +85,3 @@ func (n *NsNameBuilder) ConnectionNsName() types.NamespacedName {
 		Name:      n.ConnectionName(),
 	}
 }
-
-// Internal function for backward compatibility within the package
-func createNsNameBuilder(baseNsName types.NamespacedName) *NsNameBuilder {
-	return CreateNsNameBuilder(baseNsName)
-}

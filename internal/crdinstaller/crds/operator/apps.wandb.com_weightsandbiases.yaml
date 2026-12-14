@@ -5837,6 +5837,29 @@ spec:
                   type: object
                   x-kubernetes-map-type: atomic
                 type: object
+              infraInstances:
+                additionalProperties:
+                  properties:
+                    creationID:
+                      type: string
+                    name:
+                      type: string
+                    namespace:
+                      type: string
+                    onDelete:
+                      type: string
+                    purged:
+                      type: boolean
+                    release:
+                      type: string
+                    uid:
+                      type: string
+                  required:
+                  - name
+                  - namespace
+                  - onDelete
+                  type: object
+                type: object
               ingressStatus:
                 properties:
                   loadBalancerIngress:
@@ -6730,6 +6753,29 @@ spec:
                 type: integer
               ready:
                 type: boolean
+              redisInstances:
+                additionalProperties:
+                  properties:
+                    creationID:
+                      type: string
+                    name:
+                      type: string
+                    namespace:
+                      type: string
+                    onDelete:
+                      type: string
+                    purged:
+                      type: boolean
+                    release:
+                      type: string
+                    uid:
+                      type: string
+                  required:
+                  - name
+                  - namespace
+                  - onDelete
+                  type: object
+                type: object
               redisStatus:
                 additionalProperties:
                   properties:

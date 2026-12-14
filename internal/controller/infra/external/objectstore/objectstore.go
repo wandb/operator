@@ -18,9 +18,9 @@ import (
 
 const ConnectionSecretName = "wandb-objectstore-connection"
 
-// connectionSecretName builds the connection secret name for an object-store
+// ConnectionSecretNameFor builds the connection secret name for an object-store
 // instance key, using the shared default name for the primary instance.
-func connectionSecretName(key string) string {
+func ConnectionSecretNameFor(key string) string {
 	if key == "" || key == apiv2.DefaultInstanceName {
 		return ConnectionSecretName
 	}
@@ -33,7 +33,7 @@ func connectionSecretName(key string) string {
 func WriteState(
 	ctx context.Context,
 	c client.Client,
-	wandb *apiv2.WeightsAndBiases,
+	owner client.Object,
 	key string,
 	spec *apiv2.ObjectStoreConnection,
 ) ([]metav1.Condition, *apiv2.ObjectStoreConnection) {
@@ -52,7 +52,7 @@ func WriteState(
 		"ForcePathStyle": spec.ForcePathStyle,
 	}
 
-	data, err := external.ResolveValueFields(ctx, c, wandb.Namespace, fields)
+	data, err := external.ResolveValueFields(ctx, c, owner.GetNamespace(), fields)
 	if err != nil {
 		logger.Error(err, "failed to resolve external object store fields")
 		return []metav1.Condition{{
@@ -103,8 +103,8 @@ func WriteState(
 		connInfo.URL = buildS3URL(data)
 	}
 
-	nsName := types.NamespacedName{Namespace: wandb.Namespace, Name: connectionSecretName(key)}
-	if conditions := external.WriteConnectionSecret(ctx, c, wandb, nsName, connInfo.ToSecretData()); conditions != nil {
+	nsName := types.NamespacedName{Namespace: owner.GetNamespace(), Name: ConnectionSecretNameFor(key)}
+	if conditions := external.WriteConnectionSecret(ctx, c, owner, nsName, connInfo.ToSecretData()); conditions != nil {
 		return conditions, nil
 	}
 
@@ -186,13 +186,4 @@ func ReadState(
 	newConditions []metav1.Condition,
 ) []metav1.Condition {
 	return newConditions
-}
-
-// DeleteConnectionSecret removes the connection secret written for the given
-// object-store instance key.
-func DeleteConnectionSecret(ctx context.Context, c client.Client, wandb *apiv2.WeightsAndBiases, key string) error {
-	return external.DeleteConnectionSecret(ctx, c, types.NamespacedName{
-		Namespace: wandb.Namespace,
-		Name:      connectionSecretName(key),
-	})
 }

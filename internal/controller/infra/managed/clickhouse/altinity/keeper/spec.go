@@ -122,8 +122,11 @@ func ToKeeperVendorSpec(
 				},
 				VolumeClaimTemplates: []chiv1.VolumeClaimTemplate{
 					{
-						Name:       volumeTemplateName,
-						ObjectMeta: metav1.ObjectMeta{Labels: labels},
+						// A terminating Keeper can briefly recreate its StatefulSet.
+						// Preserve the claim UID until the instance finishes teardown.
+						StorageManagement: chiv1.StorageManagement{PVCReclaimPolicy: chiv1.PVCReclaimPolicyRetain},
+						Name:              volumeTemplateName,
+						ObjectMeta:        metav1.ObjectMeta{Labels: labels},
 						Spec: corev1.PersistentVolumeClaimSpec{
 							AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 							Resources: corev1.VolumeResourceRequirements{

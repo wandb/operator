@@ -100,6 +100,11 @@ func WriteState(
 		})
 	}
 
+	// Unchanged CRUD leaves the desired object without a UID. A Secret
+	// referencing it would lose its valid Seaweed owner on the next pass.
+	if action == common.UnchangedAction {
+		desiredCr.UID = actual.UID
+	}
 	connInfo, err := writeSeaweedS3Config(
 		ctx, kubeClient, desiredCr, nsnBuilder, envConfig,
 	)

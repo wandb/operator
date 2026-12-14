@@ -19,7 +19,6 @@ package reconciler
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -54,25 +53,6 @@ const CleanupFinalizer = "wandb.apps.wandb.com/cleanup"
 var defaultRequeueMinutes = 1
 var defaultRequeueDuration = time.Duration(defaultRequeueMinutes) * time.Minute
 
-type finalizerFunc func(context.Context, ctrlClient.Client, *apiv2.WeightsAndBiases) error
-
-func runRetentionFinalizer(
-	ctx context.Context,
-	client ctrlClient.Client,
-	wandb *apiv2.WeightsAndBiases,
-	infraSpec apiv2.ManagedInfraSpec,
-	purgeFn finalizerFunc,
-	detachFn finalizerFunc,
-) error {
-	switch wandb.GetRetentionPolicy(infraSpec).OnDelete {
-	case apiv2.PurgeOnDelete:
-		return purgeFn(ctx, client, wandb)
-	case apiv2.DetachOnDelete:
-		return detachFn(ctx, client, wandb)
-	}
-	return nil
-}
-
 // Reconcile for V2 of WandB as the assumed object
 func Reconcile(
 	ctx context.Context,
@@ -84,8 +64,6 @@ func Reconcile(
 	ctx, log := logx.WithSlog(ctx, logx.ReconcileInfraV2)
 
 	var err error
-
-	var errorCount int
 
 	wandb.Status.TelemetryStatus = telemetry.SummarizeTelemetryInfraStatus(ctx, client, telemetryConfig)
 
@@ -107,38 +85,24 @@ func Reconcile(
 	if isFlaggedForDeletion && !wandb.GetDeletionTimestamp().IsZero() {
 		if ctrlqueue.ContainsString(wandb.GetFinalizers(), CleanupFinalizer) {
 
+			done, err := releaseRedisInstances(ctx, client, wandb)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if !done {
+				return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+			}
+			done, err = releaseInstances(ctx, client, wandb)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if !done {
+				return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+			}
 			if err := finalizeManifestSecrets(ctx, client, wandb); err != nil {
 				return ctrl.Result{}, err
 			}
 
-			// Multi-instance infra: the per-type retention dispatcher applies the
-			// configured policy to each managed or external instance.
-			for key, spec := range wandb.Spec.ObjectStore {
-				if err = runObjectStoreRetentionFinalizer(ctx, client, wandb, key, spec); err != nil {
-					return ctrl.Result{}, err
-				}
-			}
-			for key, spec := range wandb.Spec.MySQL {
-				if err = runMysqlRetentionFinalizer(ctx, client, wandb, key, spec); err != nil {
-					return ctrl.Result{}, err
-				}
-			}
-			for key, spec := range wandb.Spec.Redis {
-				if err = runRedisRetentionFinalizer(ctx, client, wandb, key, spec); err != nil {
-					return ctrl.Result{}, err
-				}
-			}
-			for key, spec := range wandb.Spec.ClickHouse {
-				if err = runClickHouseRetentionFinalizer(ctx, client, wandb, key, spec); err != nil {
-					return ctrl.Result{}, err
-				}
-			}
-			// Kafka remains single-instance.
-			if wandb.Spec.Kafka.ManagedKafka != nil {
-				if err = runRetentionFinalizer(ctx, client, wandb, wandb.Spec.Kafka.ManagedKafka.ManagedInfraSpec, kafkaPurgeFinalizer, kafkaDetachFinalizer); err != nil {
-					return ctrl.Result{}, err
-				}
-			}
 			if err = deleteInfraHTTPRoutes(ctx, client, wandb); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -170,6 +134,13 @@ func Reconcile(
 		}
 		// continue post-finalizer logic in a future pass of the reconciliation loop
 		return ctrl.Result{}, nil
+	}
+
+	if err := reconcileInstances(ctx, client, wandb, nil); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := reconcileRedisInstances(ctx, client, wandb, nil); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// Run before installation checks so diagnosis and cleanup can proceed even if the install cannot.
@@ -217,58 +188,21 @@ func Reconcile(
 
 	/////////////////////////
 	// Write Infra State
-	redisConditions := redisWriteState(ctx, client, wandb, manifest)
-	mysqlConditions := mysqlWriteState(ctx, client, wandb, manifest)
-	objectStoreConditions, objectStoreConnection := objectStoreWriteState(ctx, client, wandb, manifest)
-	kafkaConditions := kafkaWriteState(ctx, client, wandb, manifest)
-	clickHouseConditions := clickHouseWriteState(ctx, client, wandb, manifest)
-
-	/////////////////////////
-	// Read Infra State
-	redisConditions, redisInfraConn := redisReadState(ctx, client, wandb, redisConditions)
-	mysqlConditions, mysqlInfraConn := mysqlReadState(ctx, client, wandb, mysqlConditions)
-	kafkaConditions, kafkaInfraConn := kafkaReadState(ctx, client, wandb, kafkaConditions)
-	objectStoreConditions = objectStoreReadState(ctx, client, wandb, objectStoreConditions)
-	clickHouseConditions, clickHouseInfraConn := clickHouseReadState(ctx, client, wandb, clickHouseConditions)
-
-	/////////////////////////
-	// WandB Status Inference
-	var res ctrl.Result
-
-	if res, err = redisInferStatus(ctx, client, recorder, wandb, redisConditions, redisInfraConn); err != nil {
-		errorCount++
+	// A status update returns the persisted CR, which lacks in-memory manifest sizing.
+	sizedSpec := wandb.Spec
+	if err := reconcileRedisInstances(ctx, client, wandb, &manifest); err != nil {
+		return ctrl.Result{}, err
 	}
-	ctrlResults = append(ctrlResults, res)
-
-	if res, err = mysqlInferStatus(ctx, client, recorder, wandb, mysqlConditions, mysqlInfraConn); err != nil {
-		errorCount++
+	wandb.Spec = sizedSpec
+	if err := reconcileInstances(ctx, client, wandb, &manifest); err != nil {
+		return ctrl.Result{}, err
 	}
-	ctrlResults = append(ctrlResults, res)
-
-	if res, err = kafkaInferStatus(ctx, client, recorder, wandb, kafkaConditions, kafkaInfraConn); err != nil {
-		errorCount++
-	}
-	ctrlResults = append(ctrlResults, res)
-
-	if res, err = objectStoreInferStatus(ctx, client, recorder, wandb, objectStoreConditions, objectStoreConnection); err != nil {
-		errorCount++
-	}
-	ctrlResults = append(ctrlResults, res)
-
-	if res, err = clickHouseInferStatus(ctx, client, recorder, wandb, clickHouseConditions, clickHouseInfraConn); err != nil {
-		errorCount++
-	}
-	ctrlResults = append(ctrlResults, res)
-
+	wandb.Spec = sizedSpec
 	recordInfraStateMetrics(wandb)
-
 	if err = inferState(ctx, client, wandb); err != nil {
-		errorCount++
+		return ctrl.Result{}, err
 	}
-
-	if errorCount > 0 {
-		return ctrl.Result{}, errors.New("infra state update errors")
-	}
+	var res ctrl.Result
 
 	if err := telemetry.ReconcileTelemetryConnectionSecret(ctx, client, wandb, telemetryConfig); err != nil {
 		log.Error("failed to reconcile telemetry connection secret", logx.ErrAttr(err))

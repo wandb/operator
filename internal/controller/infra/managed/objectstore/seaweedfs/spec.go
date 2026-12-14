@@ -287,7 +287,3 @@ func ToObjectStoreEnvConfig(
 func BuildWandbObjectStoreLabels(wandb *apiv2.WeightsAndBiases) map[string]string {
 	return common.BuildWandbLabels(wandb, ObjectStoreModuleName)
 }
-
-func ToObjectStoreOnDeleteRule(wandb *apiv2.WeightsAndBiases, retentionPolicy apiv2.RetentionPolicy) common.OnDeleteRule {
-	return common.ToOnDeleteRule(wandb, retentionPolicy, ObjectStoreModuleName)
-}

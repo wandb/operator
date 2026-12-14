@@ -56,6 +56,7 @@ rules:
   - delete
   - get
   - list
+  - patch
   - watch
 - apiGroups:
   - ""
@@ -132,6 +133,11 @@ rules:
   resources:
   - actionruns/status
   - applications/status
+  - bufstreaminstances/status
+  - clickhouseinstances/status
+  - mysqlinstances/status
+  - objectstoreinstances/status
+  - redisinstances/status
   - weightsandbiases/status
   verbs:
   - get
@@ -141,6 +147,11 @@ rules:
   - apps.wandb.com
   resources:
   - applications
+  - bufstreaminstances
+  - clickhouseinstances
+  - mysqlinstances
+  - objectstoreinstances
+  - redisinstances
   - weightsandbiases
   verbs:
   - create
@@ -154,6 +165,11 @@ rules:
   - apps.wandb.com
   resources:
   - applications/finalizers
+  - bufstreaminstances/finalizers
+  - clickhouseinstances/finalizers
+  - mysqlinstances/finalizers
+  - objectstoreinstances/finalizers
+  - redisinstances/finalizers
   - weightsandbiases/finalizers
   verbs:
   - update

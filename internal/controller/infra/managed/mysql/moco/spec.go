@@ -204,7 +204,3 @@ func buildPVCSpec(storageSize string) mocov1beta2.PersistentVolumeClaimSpecApply
 func BuildWandbMysqlLabels(wandb *apiv2.WeightsAndBiases) map[string]string {
 	return common.BuildWandbLabels(wandb, MysqlModuleName)
 }
-
-func ToMysqlOnDeleteRule(wandb *apiv2.WeightsAndBiases, retentionPolicy apiv2.RetentionPolicy) common.OnDeleteRule {
-	return common.ToOnDeleteRule(wandb, retentionPolicy, MysqlModuleName)
-}

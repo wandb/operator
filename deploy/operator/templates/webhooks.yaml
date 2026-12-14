@@ -95,4 +95,19 @@ webhooks:
         resources:
           - weightsandbiases
     sideEffects: None
+  - admissionReviewVersions: ["v1"]
+    name: instance-retention.apps.wandb.com
+    failurePolicy: Fail
+    matchPolicy: Exact
+    sideEffects: None
+    clientConfig:
+      service:
+        name: {{ include "wandb-operator.serviceName" . }}
+        namespace: {{ .Release.Namespace }}
+        path: /validate-instance-retention
+    rules:
+      - apiGroups: ["apps.wandb.com"]
+        apiVersions: ["v1", "v2"]
+        operations: ["DELETE"]
+        resources: ["weightsandbiases"]
 {{- end }}

@@ -18,6 +18,7 @@ package v2
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
@@ -50,6 +51,7 @@ import (
 
 // SetupWeightsAndBiasesWebhookWithManager registers the webhook for WeightsAndBiases in the manager.
 func SetupWeightsAndBiasesWebhookWithManager(mgr ctrl.Manager) error {
+	mgr.GetWebhookServer().Register("/validate-instance-retention", &admission.Webhook{Handler: instanceDeleteGuard{reader: mgr.GetAPIReader()}})
 	return ctrl.NewWebhookManagedBy(mgr).For(&appsv2.WeightsAndBiases{}).
 		WithValidator(&WeightsAndBiasesCustomValidator{}).
 		WithDefaulter(&WeightsAndBiasesCustomDefaulter{}).
@@ -140,7 +142,13 @@ func (d *WeightsAndBiasesCustomDefaulter) Default(ctx context.Context, obj runti
 	}
 
 	applyMySQLDefaults(wandb)
-	applyRedisDefaults(wandb)
+	var previous appsv2.WeightsAndBiases
+	if req, err := admission.RequestFromContext(ctx); err == nil && len(req.OldObject.Raw) > 0 {
+		if err := json.Unmarshal(req.OldObject.Raw, &previous); err != nil {
+			return fmt.Errorf("decode previous Redis settings: %w", err)
+		}
+	}
+	applyRedisDefaults(wandb, previous.Spec.Redis)
 	applyKafkaDefaults(wandb)
 	applyObjectStoreDefaults(wandb)
 	applyClickHouseDefaults(wandb)
@@ -246,7 +254,7 @@ func applyMySQLDefaults(wandb *appsv2.WeightsAndBiases) {
 	}
 }
 
-func applyRedisDefaults(wandb *appsv2.WeightsAndBiases) {
+func applyRedisDefaults(wandb *appsv2.WeightsAndBiases, previous map[string]appsv2.RedisSpec) {
 	if wandb.Spec.Redis == nil {
 		wandb.Spec.Redis = map[string]appsv2.RedisSpec{}
 	}
@@ -267,7 +275,10 @@ func applyRedisDefaults(wandb *appsv2.WeightsAndBiases) {
 		if spec.ManagedRedis.Namespace == "" {
 			spec.ManagedRedis.Namespace = wandb.Namespace
 		}
-		if wandb.Spec.Size != appsv2.SizeDev {
+		// Size changes must never switch a running beta standalone onto empty storage.
+		if old := previous[key].ManagedRedis; old != nil {
+			spec.ManagedRedis.Sentinel.Enabled = old.Sentinel.Enabled
+		} else {
 			spec.ManagedRedis.Sentinel.Enabled = true
 		}
 		wandb.Spec.Redis[key] = spec

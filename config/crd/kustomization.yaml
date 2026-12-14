@@ -4,6 +4,11 @@
 resources:
 - bases/apps.wandb.com_weightsandbiases.yaml
 - bases/apps.wandb.com_applications.yaml
+- bases/apps.wandb.com_mysqlinstances.yaml
+- bases/apps.wandb.com_clickhouseinstances.yaml
+- bases/apps.wandb.com_objectstoreinstances.yaml
+- bases/apps.wandb.com_bufstreaminstances.yaml
+- bases/apps.wandb.com_redisinstances.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 # By default, both v1 and v2 are served. Uncomment one of the patches below to serve only one version:

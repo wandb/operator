@@ -25,6 +25,10 @@ func WriteState(
 	wandb *apiv2.WeightsAndBiases,
 	mfst manifest.Manifest,
 ) []metav1.Condition {
+	return WriteInstance(ctx, cl, wandb, wandb, mfst)
+}
+
+func WriteInstance(ctx context.Context, cl client.Client, owner client.Object, wandb *apiv2.WeightsAndBiases, mfst manifest.Manifest) []metav1.Condition {
 	ctx, log := logx.WithSlog(ctx, logx.Kafka)
 
 	spec := wandb.Spec.Kafka.ManagedKafka
@@ -76,6 +80,9 @@ func WriteState(
 		return translateError(err)
 	}
 
+	if err := common.SetInstanceController(owner, cl.Scheme(), credsSecret, configMap, serviceAccount, sccRoleBinding, etcdApp, bufstreamApp); err != nil {
+		return translateError(err)
+	}
 	results := []metav1.Condition{
 		{Type: ObjectStoreReadyType, Status: metav1.ConditionTrue, Reason: common.ResourceExistsReason},
 	}

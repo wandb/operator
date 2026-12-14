@@ -334,6 +334,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err = controller.SetupInstanceControllers(mgr); err != nil {
+		setupLog.Error(err, "unable to register service instance controllers")
+		os.Exit(1)
+	}
+	if err = (&controller.RedisInstanceReconciler{}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "RedisInstance")
+		os.Exit(1)
+	}
+
 	if err = (&controller.ApplicationReconciler{
 		Client: ctrlclient.WithFieldOwner(
 			mgr.GetClient(),

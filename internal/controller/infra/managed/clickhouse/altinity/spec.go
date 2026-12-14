@@ -11,7 +11,7 @@ import (
 	"github.com/wandb/operator/internal/controller/infra/objectstore"
 	"github.com/wandb/operator/internal/logx"
 	"github.com/wandb/operator/pkg/utils"
-	"github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
+	v1 "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
 	chtypes "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/common/types"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	corev1 "k8s.io/api/core/v1"
@@ -240,11 +240,6 @@ func ToClickHouseVendorSpec(
 		serverSettings.Set("prometheus/status_info", v1.NewSettingScalar("true"))
 	}
 
-	reclaimPolicy := v1.PVCReclaimPolicyUnspecified
-	if wandb.GetRetentionPolicy(spec.ManagedInfraSpec).OnDelete == apiv2.PurgeOnDelete {
-		reclaimPolicy = v1.PVCReclaimPolicyDelete
-	}
-
 	clickHouseImage := ClickHouseImage(mfst.Clickhouse["default"].Images["server"], wandb.Spec.Global.ImageRegistry)
 	podSpec := corev1.PodSpec{
 		ImagePullSecrets:             wandb.Spec.Global.ImagePullSecrets,
@@ -327,7 +322,8 @@ func ToClickHouseVendorSpec(
 							Labels: BuildWandbClickhouseLabels(wandb),
 						},
 						StorageManagement: v1.StorageManagement{
-							PVCReclaimPolicy: reclaimPolicy,
+							// The instance deletes verified claims after all workloads stop.
+							PVCReclaimPolicy: v1.PVCReclaimPolicyRetain,
 						},
 						Spec: corev1.PersistentVolumeClaimSpec{
 							AccessModes: []corev1.PersistentVolumeAccessMode{
@@ -390,9 +386,4 @@ exit 1`,
 // BuildWandbClickhouseLabels returns the standard W&B labels for the ClickHouse module.
 func BuildWandbClickhouseLabels(wandb *apiv2.WeightsAndBiases) map[string]string {
 	return common.BuildWandbLabels(wandb, ClickhouseModuleName)
-}
-
-// ToClickHouseOnDeleteRule builds the on-delete retention rule for the ClickHouse module.
-func ToClickHouseOnDeleteRule(wandb *apiv2.WeightsAndBiases, retentionPolicy apiv2.RetentionPolicy) common.OnDeleteRule {
-	return common.ToOnDeleteRule(wandb, retentionPolicy, ClickhouseModuleName)
 }

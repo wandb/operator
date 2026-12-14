@@ -7,3 +7,26 @@ resources:
 
 configurations:
   - kustomizeconfig.yaml
+
+patches:
+- target:
+    kind: ValidatingWebhookConfiguration
+  patch: |-
+    - op: add
+      path: /webhooks/-
+      value:
+        name: instance-retention.apps.wandb.com
+        admissionReviewVersions: ["v1"]
+        failurePolicy: Fail
+        matchPolicy: Exact
+        sideEffects: None
+        clientConfig:
+          service:
+            namespace: system
+            name: webhook-service
+            path: /validate-instance-retention
+        rules:
+        - apiGroups: ["apps.wandb.com"]
+          apiVersions: ["v1", "v2"]
+          operations: ["DELETE"]
+          resources: ["weightsandbiases"]

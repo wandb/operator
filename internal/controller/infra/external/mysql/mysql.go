@@ -18,10 +18,10 @@ const caCertPath = "/etc/ssl/certs/mysql_ca.pem"
 const sslCertPath = "/etc/ssl/certs/mysql_ssl_cert.pem"
 const sslKeyPath = "/etc/ssl/certs/mysql_ssl_key.pem"
 
-// connectionSecretName returns the connection secret name for an instance. The
+// ConnectionSecretNameFor returns the connection secret name for an instance. The
 // reserved default instance keeps the historical name for backward
 // compatibility; other instances are suffixed with their key.
-func connectionSecretName(key string) string {
+func ConnectionSecretNameFor(key string) string {
 	if key == "" || key == apiv2.DefaultInstanceName {
 		return ConnectionSecretName
 	}
@@ -31,7 +31,7 @@ func connectionSecretName(key string) string {
 func WriteState(
 	ctx context.Context,
 	c client.Client,
-	wandb *apiv2.WeightsAndBiases,
+	owner client.Object,
 	key string,
 	spec *apiv2.MysqlConnection,
 ) []metav1.Condition {
@@ -49,7 +49,7 @@ func WriteState(
 		"SslKey":   spec.SslKey,
 	}
 
-	data, err := external.ResolveValueFields(ctx, c, wandb.Namespace, fields)
+	data, err := external.ResolveValueFields(ctx, c, owner.GetNamespace(), fields)
 	if err != nil {
 		logger.Error(err, "failed to resolve external mysql fields")
 		return []metav1.Condition{{
@@ -85,8 +85,8 @@ func WriteState(
 
 	data["url"] = dbUrl.String()
 
-	nsName := types.NamespacedName{Namespace: wandb.Namespace, Name: connectionSecretName(key)}
-	return external.WriteConnectionSecret(ctx, c, wandb, nsName, data)
+	nsName := types.NamespacedName{Namespace: owner.GetNamespace(), Name: ConnectionSecretNameFor(key)}
+	return external.WriteConnectionSecret(ctx, c, owner, nsName, data)
 }
 
 func ReadState(
@@ -96,7 +96,7 @@ func ReadState(
 	key string,
 	newConditions []metav1.Condition,
 ) ([]metav1.Condition, *apiv2.MysqlConnection) {
-	nsName := types.NamespacedName{Namespace: wandb.Namespace, Name: connectionSecretName(key)}
+	nsName := types.NamespacedName{Namespace: wandb.Namespace, Name: ConnectionSecretNameFor(key)}
 	_, conditions, found := external.ReadConnectionSecret(ctx, c, nsName, newConditions)
 	if !found {
 		return conditions, nil
@@ -114,11 +114,4 @@ func ReadState(
 		SslCert:  apiv2.ValueFromSecret(nsName.Name, "SslCert", true),
 		SslKey:   apiv2.ValueFromSecret(nsName.Name, "SslKey", true),
 	}
-}
-
-func DeleteConnectionSecret(ctx context.Context, c client.Client, wandb *apiv2.WeightsAndBiases, key string) error {
-	return external.DeleteConnectionSecret(ctx, c, types.NamespacedName{
-		Namespace: wandb.Namespace,
-		Name:      connectionSecretName(key),
-	})
 }

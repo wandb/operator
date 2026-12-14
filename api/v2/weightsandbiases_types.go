@@ -1249,7 +1249,9 @@ type ClickHouseConfig struct {
 
 // WeightsAndBiasesStatus defines the observed state of WeightsAndBiases.
 type WeightsAndBiasesStatus struct {
-	Ready bool `json:"ready"`
+	InfraInstances map[string]InstanceRef `json:"infraInstances,omitempty"`
+	RedisInstances map[string]InstanceRef `json:"redisInstances,omitempty"`
+	Ready          bool                   `json:"ready"`
 	// Conditions includes the standard Ready condition for the current generation.
 	// +listType=map
 	// +listMapKey=type

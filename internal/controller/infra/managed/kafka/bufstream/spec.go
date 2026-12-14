@@ -73,11 +73,6 @@ func BuildWandbKafkaLabels(wandb *apiv2.WeightsAndBiases) map[string]string {
 	return common.BuildWandbLabels(wandb, KafkaModuleName)
 }
 
-// ToKafkaOnDeleteRule builds the on-delete retention rule for the Kafka module.
-func ToKafkaOnDeleteRule(wandb *apiv2.WeightsAndBiases, retentionPolicy apiv2.RetentionPolicy) common.OnDeleteRule {
-	return common.ToOnDeleteRule(wandb, retentionPolicy, KafkaModuleName)
-}
-
 // kafkaPodSecurityContext: etcd omits fixed IDs on OpenShift, pins them else.
 func kafkaPodSecurityContext() *corev1.PodSecurityContext {
 	if utils.IsOpenShift() {

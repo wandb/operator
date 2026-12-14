@@ -10,13 +10,10 @@ import (
 	redisv1beta2 "github.com/wandb/operator/pkg/vendored/redis-operator/redis/v1beta2"
 	redisreplicationv1beta2 "github.com/wandb/operator/pkg/vendored/redis-operator/redisreplication/v1beta2"
 	redissentinelv1beta2 "github.com/wandb/operator/pkg/vendored/redis-operator/redissentinel/v1beta2"
-	"github.com/wandb/operator/pkg/wandb/manifest"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 var _ = Describe("Redis vendor specs", func() {
@@ -27,7 +24,7 @@ var _ = Describe("Redis vendor specs", func() {
 	It("renders hardened standalone Redis settings", func() {
 		wandb := redisWandb(false)
 
-		redis, err := ToRedisStandaloneVendorSpec(context.Background(), wandb, wandb.Spec.Redis[apiv2.DefaultInstanceName].ManagedRedis, redisScheme(), manifest.Manifest{})
+		redis, err := ToRedisStandaloneVendorSpec(context.Background(), testRedisInstance(wandb), redisScheme())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(redis).NotTo(BeNil())
 
@@ -44,7 +41,7 @@ var _ = Describe("Redis vendor specs", func() {
 	It("renders hardened sentinel and replication Redis settings", func() {
 		wandb := redisWandb(true)
 
-		sentinel, err := ToRedisSentinelVendorSpec(context.Background(), wandb, wandb.Spec.Redis[apiv2.DefaultInstanceName].ManagedRedis, redisScheme(), manifest.Manifest{})
+		sentinel, err := ToRedisSentinelVendorSpec(context.Background(), testRedisInstance(wandb), redisScheme())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(sentinel).NotTo(BeNil())
 		expectRedisDefaultPodSecurityContext(sentinel.Spec.PodSecurityContext)
@@ -62,7 +59,7 @@ var _ = Describe("Redis vendor specs", func() {
 			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
 		}))
 
-		replication, err := ToRedisReplicationVendorSpec(context.Background(), wandb, wandb.Spec.Redis[apiv2.DefaultInstanceName].ManagedRedis, redisScheme(), manifest.Manifest{})
+		replication, err := ToRedisReplicationVendorSpec(context.Background(), testRedisInstance(wandb), redisScheme())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(replication).NotTo(BeNil())
 		expectRedisDefaultPodSecurityContext(replication.Spec.PodSecurityContext)
@@ -77,7 +74,7 @@ var _ = Describe("Redis vendor specs", func() {
 		utils.SetOpenShiftMode(true)
 
 		wandb := redisWandb(false)
-		redis, err := ToRedisStandaloneVendorSpec(context.Background(), wandb, wandb.Spec.Redis[apiv2.DefaultInstanceName].ManagedRedis, redisScheme(), manifest.Manifest{})
+		redis, err := ToRedisStandaloneVendorSpec(context.Background(), testRedisInstance(wandb), redisScheme())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(redis).NotTo(BeNil())
 
@@ -87,40 +84,13 @@ var _ = Describe("Redis vendor specs", func() {
 		expectRedisWritableTmpMount(redis.Spec.Storage.VolumeMount.MountPath)
 
 		wandb.Spec.Redis[apiv2.DefaultInstanceName].ManagedRedis.Sentinel.Enabled = true
-		sentinel, err := ToRedisSentinelVendorSpec(context.Background(), wandb, wandb.Spec.Redis[apiv2.DefaultInstanceName].ManagedRedis, redisScheme(), manifest.Manifest{})
+		sentinel, err := ToRedisSentinelVendorSpec(context.Background(), testRedisInstance(wandb), redisScheme())
 		Expect(err).NotTo(HaveOccurred())
 		expectOpenShiftPodSecurityContext(sentinel.Spec.PodSecurityContext)
 		expectOpenShiftContainerSecurityContext(sentinel.Spec.SecurityContext)
 		Expect(sentinel.Spec.VolumeMount.MountPath).To(ContainElement(corev1.VolumeMount{
 			Name: redisSentinelRunVolumeName, MountPath: "/var/run",
 		}))
-	})
-
-	It("retains ownership labels on actual standalone and replication PVCs", func() {
-		wandb := redisWandb(true)
-		labels := BuildWandbRedisLabels(wandb)
-		standalone := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "redis-redis-0", Namespace: "wandb", Labels: map[string]string{"existing": "keep"}}}
-		replication := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "custom-data-redis-replica-0", Namespace: "wandb"}}
-		retained := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "custom-data-redis-replica-3", Namespace: "wandb"}}
-		legacy := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "redis-data-legacy-0", Namespace: "wandb"}}
-		unrelated := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "redis-redis-other-0", Namespace: "wandb"}}
-		statefulSet := func(name, template string) *appsv1.StatefulSet {
-			return &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "wandb"}, Spec: appsv1.StatefulSetSpec{
-				VolumeClaimTemplates: []corev1.PersistentVolumeClaim{{ObjectMeta: metav1.ObjectMeta{Name: template}}},
-			}}
-		}
-		cl := fake.NewClientBuilder().WithScheme(redisScheme()).WithObjects(standalone, replication, retained, legacy, unrelated,
-			statefulSet("redis", "redis"), statefulSet("redis-replica", "custom-data"), statefulSet("legacy", "redis-data")).Build()
-		Expect(ensurePVCLabels(context.Background(), cl, "wandb", []string{"redis", "redis-replica", "legacy", "not-created-yet"}, labels)).To(Succeed())
-		for _, pvc := range []*corev1.PersistentVolumeClaim{standalone, replication, retained, legacy} {
-			Expect(cl.Get(context.Background(), client.ObjectKeyFromObject(pvc), pvc)).To(Succeed())
-			for key, value := range labels {
-				Expect(pvc.Labels).To(HaveKeyWithValue(key, value))
-			}
-		}
-		Expect(standalone.Labels).To(HaveKeyWithValue("existing", "keep"))
-		Expect(cl.Get(context.Background(), client.ObjectKeyFromObject(unrelated), unrelated)).To(Succeed())
-		Expect(unrelated.Labels).To(BeEmpty())
 	})
 })
 
@@ -133,6 +103,12 @@ func redisScheme() *runtime.Scheme {
 	Expect(redissentinelv1beta2.AddToScheme(scheme)).To(Succeed())
 	Expect(redisreplicationv1beta2.AddToScheme(scheme)).To(Succeed())
 	return scheme
+}
+
+func testRedisInstance(w *apiv2.WeightsAndBiases) *apiv2.RedisInstance {
+	return &apiv2.RedisInstance{ObjectMeta: metav1.ObjectMeta{Name: "redis", Namespace: w.Namespace}, Spec: apiv2.RedisInstanceSpec{
+		Managed: w.Spec.Redis[apiv2.DefaultInstanceName].ManagedRedis, Images: ResolveImages(nil, ""),
+	}}
 }
 
 func redisWandb(sentinel bool) *apiv2.WeightsAndBiases {

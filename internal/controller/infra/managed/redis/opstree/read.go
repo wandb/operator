@@ -3,199 +3,72 @@ package opstree
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	apiv2 "github.com/wandb/operator/api/v2"
 	ctrlcommon "github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/internal/logx"
-	redisv1beta2 "github.com/wandb/operator/pkg/vendored/redis-operator/redis/v1beta2"
-	redisreplicationv1beta2 "github.com/wandb/operator/pkg/vendored/redis-operator/redisreplication/v1beta2"
-	redissentinelv1beta2 "github.com/wandb/operator/pkg/vendored/redis-operator/redissentinel/v1beta2"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func ReadState(
-	ctx context.Context,
-	client client.Client,
-	specNamespacedName types.NamespacedName,
-	wandbOwner client.Object,
-	onDeleteRule ctrlcommon.OnDeleteRule,
-) ([]metav1.Condition, *apiv2.RedisConnection) {
-	ctx, _ = logx.WithSlog(ctx, logx.Redis)
-	log := logx.GetSlog(ctx)
-	var standaloneActual = &redisv1beta2.Redis{}
-	var sentinelActual = &redissentinelv1beta2.RedisSentinel{}
-	var replicationActual = &redisreplicationv1beta2.RedisReplication{}
-
-	nsnBuilder := createNsNameBuilder(specNamespacedName)
-
-	found, err := ctrlcommon.GetResource(
-		ctx, client, nsnBuilder.StandaloneNsName(), StandaloneType, standaloneActual,
-	)
+func Observe(ctx context.Context, c client.Client, i *apiv2.RedisInstance) ([]metav1.Condition, error) {
+	if i.Status.Topology == "Standalone" {
+		pods, err := observePods(ctx, c, i, "Redis/"+i.Name, i.Name, 1)
+		if err != nil {
+			return nil, err
+		}
+		return computeStandaloneReportedReadyCondition(ctx, pods), nil
+	}
+	sentinel, err := observePods(ctx, c, i, "RedisSentinel/"+i.Name, i.Name+"-sentinel", sentinelCount)
 	if err != nil {
-		return []metav1.Condition{
-			{
-				Type:   RedisStandaloneCustomResourceType,
-				Status: metav1.ConditionUnknown,
-				Reason: ctrlcommon.ApiErrorReason,
-			},
-		}, nil
+		return nil, err
 	}
-	if !found {
-		standaloneActual = nil
-	}
-
-	found, err = ctrlcommon.GetResource(
-		ctx, client, nsnBuilder.SentinelNsName(), SentinelType, sentinelActual,
-	)
+	data, err := observePods(ctx, c, i, "RedisReplication/"+i.Name+"-replica", i.Name+"-replica", replicaCount)
 	if err != nil {
-		return []metav1.Condition{
-			{
-				Type:   RedisSentinelCustomResourceType,
-				Status: metav1.ConditionUnknown,
-				Reason: ctrlcommon.ApiErrorReason,
-			},
-		}, nil
+		return nil, err
 	}
-	if !found {
-		sentinelActual = nil
+	return computeSentinelReportedReadyCondition(ctx, sentinel, data), nil
+}
+
+func observePods(ctx context.Context, c client.Client, i *apiv2.RedisInstance, root, name string, count int) (map[string]bool, error) {
+	ready := map[string]bool{}
+	sts := &appsv1.StatefulSet{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: i.Namespace, Name: name}, sts); err != nil {
+		return ready, client.IgnoreNotFound(err)
 	}
-
-	found, err = ctrlcommon.GetResource(
-		ctx, client, nsnBuilder.ReplicationNsName(), ReplicationType, replicationActual,
-	)
-	if err != nil {
-		return []metav1.Condition{
-			{
-				Type:   RedisReplicationCustomResourceType,
-				Status: metav1.ConditionUnknown,
-				Reason: ctrlcommon.ApiErrorReason,
-			},
-		}, nil
+	if len(sts.OwnerReferences) != 1 || sts.OwnerReferences[0].UID != i.Status.Resources[root] {
+		return nil, fmt.Errorf("unverified Redis StatefulSet %s", name)
 	}
-	if !found {
-		replicationActual = nil
+	labels := map[string]string{ctrlcommon.WandbNameLabel: i.Spec.Installation, ctrlcommon.WandbNamespaceLabel: i.Spec.InstallationNamespace, ctrlcommon.WandbComponentLabel: RedisModuleName}
+	for ord := range count {
+		podName := fmt.Sprintf("%s-%d", name, ord)
+		ready[podName] = false
+		pod := &corev1.Pod{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: i.Namespace, Name: podName}, pod); apierrors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		if !metav1.IsControlledBy(pod, sts) || pod.DeletionTimestamp != nil {
+			continue
+		}
+		if !ctrlcommon.HasAllLabelKeys(pod.Labels, labels) {
+			before := pod.DeepCopy()
+			if pod.Labels == nil {
+				pod.Labels = map[string]string{}
+			}
+			maps.Copy(pod.Labels, labels)
+			if err := c.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+				return nil, err
+			}
+		}
+		ready[podName] = podReady(pod)
 	}
-
-	conditions := make([]metav1.Condition, 0)
-	var connection *apiv2.RedisConnection
-
-	if standaloneActual == nil && replicationActual == nil && onDeleteRule.Policy == ctrlcommon.Purge {
-		log.Debug(
-			"Attempting to purge associated redis resources after deletion",
-			"specName", specNamespacedName.Name,
-		)
-		if err := purgeAssociatedResources(ctx, client, specNamespacedName, onDeleteRule.Selector); err != nil {
-			conditions = append(conditions, metav1.Condition{
-				Type:   RedisStandaloneCustomResourceType,
-				Status: metav1.ConditionUnknown,
-				Reason: ctrlcommon.ApiErrorReason,
-			})
-		} else {
-			conditions = append(conditions, metav1.Condition{
-				Type:   RedisStandaloneCustomResourceType,
-				Status: metav1.ConditionFalse,
-				Reason: ctrlcommon.PendingDeleteReason,
-			})
-		}
-	}
-
-	if standaloneActual != nil {
-		connInfo := readStandaloneConnectionDetails(standaloneActual)
-
-		connection, err = writeRedisConnInfo(
-			ctx, client, wandbOwner, nsnBuilder, connInfo,
-		)
-		if err != nil {
-			return []metav1.Condition{
-				{
-					Type:   RedisConnectionInfoType,
-					Status: metav1.ConditionUnknown,
-					Reason: ctrlcommon.ApiErrorReason,
-				},
-			}, nil
-		}
-		if connection == nil {
-			conditions = append(conditions, metav1.Condition{
-				Type:   RedisConnectionInfoType,
-				Status: metav1.ConditionFalse,
-				Reason: ctrlcommon.NoResourceReason,
-			})
-		} else {
-			conditions = append(conditions, metav1.Condition{
-				Type:   RedisConnectionInfoType,
-				Status: metav1.ConditionTrue,
-				Reason: ctrlcommon.ResourceExistsReason,
-			})
-		}
-
-		standalonePodsRunning, err := standalonePodsRunningStatus(ctx, client, standaloneActual)
-		if err != nil {
-			return []metav1.Condition{
-				{
-					Type:   RedisReportedReadyType,
-					Status: metav1.ConditionUnknown,
-					Reason: ctrlcommon.ApiErrorReason,
-				},
-			}, nil
-		}
-		conditions = append(conditions, computeStandaloneReportedReadyCondition(ctx, standalonePodsRunning)...)
-
-	} else if sentinelActual != nil && replicationActual != nil {
-		connInfo := readSentinelConnectionDetails(sentinelActual)
-
-		connection, err = writeRedisConnInfo(
-			ctx, client, wandbOwner, nsnBuilder, connInfo,
-		)
-		if err != nil {
-			return []metav1.Condition{
-				{
-					Type:   RedisConnectionInfoType,
-					Status: metav1.ConditionUnknown,
-					Reason: ctrlcommon.ApiErrorReason,
-				},
-			}, nil
-		}
-		if connection == nil {
-			conditions = append(conditions, metav1.Condition{
-				Type:   RedisConnectionInfoType,
-				Status: metav1.ConditionFalse,
-				Reason: ctrlcommon.NoResourceReason,
-			})
-		} else {
-			conditions = append(conditions, metav1.Condition{
-				Type:   RedisConnectionInfoType,
-				Status: metav1.ConditionTrue,
-				Reason: ctrlcommon.ResourceExistsReason,
-			})
-		}
-
-		sentinelPodsRunning, err := sentinelPodsRunningStatus(ctx, client, sentinelActual)
-		if err != nil {
-			return []metav1.Condition{
-				{
-					Type:   RedisReportedReadyType,
-					Status: metav1.ConditionUnknown,
-					Reason: ctrlcommon.ApiErrorReason,
-				},
-			}, nil
-		}
-		replicationPodsRunning, err := replicationPodsRunningStatus(ctx, client, replicationActual)
-		if err != nil {
-			return []metav1.Condition{
-				{
-					Type:   RedisReportedReadyType,
-					Status: metav1.ConditionUnknown,
-					Reason: ctrlcommon.ApiErrorReason,
-				},
-			}, nil
-		}
-		conditions = append(conditions, computeSentinelReportedReadyCondition(ctx, sentinelPodsRunning, replicationPodsRunning)...)
-	}
-
-	return conditions, connection
+	return ready, nil
 }
 
 func computeStandaloneReportedReadyCondition(
@@ -290,116 +163,14 @@ func computeSentinelReportedReadyCondition(
 	}
 }
 
-func sentinelPodsRunningStatus(
-	ctx context.Context, client client.Client, sentinel *redissentinelv1beta2.RedisSentinel,
-) (
-	map[string]bool, error,
-) {
-	var result = make(map[string]bool)
-	var found bool
-	var err error
-
-	if sentinel == nil {
-		return result, nil
+func podReady(pod *corev1.Pod) bool {
+	if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
+		return false
 	}
-
-	podCount := sentinel.Spec.Size
-	if podCount == nil || *podCount == 0 {
-		return result, nil
-	}
-
-	namespace := sentinel.Namespace
-	specName := sentinel.Name
-
-	for i := 0; i < int(*podCount); i++ {
-		podName := fmt.Sprintf("%s-sentinel-%d", specName, i)
-		var pod = &corev1.Pod{}
-		nsName := types.NamespacedName{Namespace: namespace, Name: podName}
-		if found, err = ctrlcommon.GetResource(
-			ctx, client, nsName, "RedisSentinelPod", pod,
-		); err != nil {
-			return result, err
-		}
-		if found {
-			result[podName] = pod.Status.Phase == corev1.PodRunning
-		} else {
-			result[podName] = false
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodReady {
+			return c.Status == corev1.ConditionTrue
 		}
 	}
-	return result, nil
-}
-
-func replicationPodsRunningStatus(
-	ctx context.Context, client client.Client, replication *redisreplicationv1beta2.RedisReplication,
-) (
-	map[string]bool, error,
-) {
-	var result = make(map[string]bool)
-	var found bool
-	var err error
-
-	if replication == nil {
-		return result, nil
-	}
-
-	podCount := replication.Spec.Size
-	if podCount == nil || *podCount == 0 {
-		return result, nil
-	}
-
-	namespace := replication.Namespace
-	specName := replication.Name
-
-	for i := 0; i < int(*podCount); i++ {
-		podName := fmt.Sprintf("%s-%d", specName, i)
-		var pod = &corev1.Pod{}
-		nsName := types.NamespacedName{Namespace: namespace, Name: podName}
-		if found, err = ctrlcommon.GetResource(
-			ctx, client, nsName, "RedisReplicaPod", pod,
-		); err != nil {
-			return result, err
-		}
-		if found {
-			result[podName] = pod.Status.Phase == corev1.PodRunning
-		} else {
-			result[podName] = false
-		}
-	}
-	return result, nil
-}
-
-func standalonePodsRunningStatus(
-	ctx context.Context, client client.Client, standalone *redisv1beta2.Redis,
-) (
-	map[string]bool, error,
-) {
-	var result = make(map[string]bool)
-	var found bool
-	var err error
-
-	if standalone == nil {
-		return result, nil
-	}
-
-	podCount := 1
-
-	namespace := standalone.Namespace
-	specName := standalone.Name
-
-	for i := 0; i < podCount; i++ {
-		podName := fmt.Sprintf("%s-%d", specName, i)
-		var pod = &corev1.Pod{}
-		nsName := types.NamespacedName{Namespace: namespace, Name: podName}
-		if found, err = ctrlcommon.GetResource(
-			ctx, client, nsName, "RedisPod", pod,
-		); err != nil {
-			return result, err
-		}
-		if found {
-			result[podName] = pod.Status.Phase == corev1.PodRunning
-		} else {
-			result[podName] = false
-		}
-	}
-	return result, nil
+	return false
 }
