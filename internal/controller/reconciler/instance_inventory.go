@@ -1,34 +1,18 @@
 package reconciler
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"strings"
 	"time"
 
-	mocoapi "github.com/cybozu-go/moco/api/v1beta2"
 	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
-	externalch "github.com/wandb/operator/internal/controller/infra/external/clickhouse"
-	externalmysql "github.com/wandb/operator/internal/controller/infra/external/mysql"
-	externalstore "github.com/wandb/operator/internal/controller/infra/external/objectstore"
-	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity"
-	"github.com/wandb/operator/internal/controller/infra/managed/kafka/bufstream"
-	"github.com/wandb/operator/internal/controller/infra/managed/mysql/moco"
-	"github.com/wandb/operator/internal/controller/infra/managed/objectstore/seaweedfs"
-	"github.com/wandb/operator/pkg/utils"
-	chk "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse-keeper.altinity.com/v1"
-	chi "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
-	altinitytypes "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/common/types"
-	seaweed "github.com/wandb/operator/pkg/vendored/seaweedfs-operator/seaweed.seaweedfs.com/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -36,73 +20,29 @@ import (
 // Entries are ordered for shutdown. Provider-owned children stay under their
 // native owner, even after the installation goes away.
 type serviceTarget struct {
-	obj    client.Object
-	id     string
-	parent string
-	root   bool
+	obj          client.Object
+	id           string
+	parent       string
+	root         bool
+	verifyOrphan func() error
+	beforeDelete func(context.Context, client.Client) (bool, error)
 }
 
-func (i Instance) targets() []serviceTarget {
-	var out []serviceTarget
-	add := func(obj client.Object, name string, root bool) {
-		obj.SetName(name)
-		obj.SetNamespace(i.GetNamespace())
-		out = append(out, serviceTarget{obj: obj, root: root})
-	}
-	nn := client.ObjectKeyFromObject(i.Object)
-	name := nn.Name
-	key := i.Inputs.Key
-	switch obj := i.Object.(type) {
-	case *v2.MySQLInstance:
-		if !i.managed {
-			add(&corev1.Secret{}, externalmysql.ConnectionSecretNameFor(key), false)
-			break
-		}
-		add(&mocoapi.MySQLCluster{}, name, true)
-		add(&corev1.ConfigMap{}, moco.MyCnfConfigMapName(name), false)
-		add(&corev1.Secret{}, name+"-db-password", false)
-		add(&corev1.Secret{}, moco.CreateNsNameBuilder(nn).ConnectionName(), false)
-	case *v2.ObjectStoreInstance:
-		if !i.managed {
-			add(&corev1.Secret{}, externalstore.ConnectionSecretNameFor(key), false)
-			break
-		}
-		n := seaweedfs.CreateNsNameBuilder(nn)
-		add(&seaweed.Seaweed{}, name, true)
-		add(&corev1.Secret{}, n.ConfigName(), false)
-		out[len(out)-1].parent = "Seaweed/" + name
-		add(&corev1.Secret{}, n.ConnectionName(), false)
-	case *v2.ClickHouseInstance:
-		if !i.managed {
-			add(&corev1.Secret{}, externalch.ConnectionSecretNameFor(key), false)
-			break
-		}
-		add(&chi.ClickHouseInstallation{}, name, true)
-		add(&chk.ClickHouseKeeperInstallation{}, altinity.KeeperNsName(obj.Spec.Managed).Name, true)
-		sa := obj.Spec.Managed.ServiceAccount
-		if sa.Create == nil || *sa.Create {
-			add(&corev1.ServiceAccount{}, cmp.Or(sa.ServiceAccountName, name), false)
-		}
-		add(&corev1.Secret{}, altinity.CreateNsNameBuilder(nn).ConnectionName(), false)
-	case *v2.BufstreamInstance:
-		if !i.managed {
-			return nil
-		}
-		n := bufstream.CreateNsNameBuilder(nn)
-		add(&v2.Application{}, n.BufstreamName(), true)
-		add(&v2.Application{}, n.EtcdName(), true)
-		add(&corev1.Secret{}, n.CredentialsName(), false)
-		add(&corev1.ConfigMap{}, n.ConfigMapName(), false)
-		if utils.IsOpenShift() {
-			add(&rbacv1.RoleBinding{}, n.SccRoleBindingName(), false)
-		}
-		sa := obj.Spec.Managed.ServiceAccount
-		if sa.Create == nil || *sa.Create {
-			add(&corev1.ServiceAccount{}, cmp.Or(sa.ServiceAccountName, name), false)
-		}
-		add(&corev1.Secret{}, n.ConnectionName(), false)
-	}
-	return out
+type serviceInventory struct {
+	targets     []serviceTarget
+	claimLabels map[string]string
+}
+
+func (v *serviceInventory) add(obj client.Object, name string) *serviceTarget {
+	obj.SetName(name)
+	v.targets = append(v.targets, serviceTarget{obj: obj})
+	return &v.targets[len(v.targets)-1]
+}
+
+func (v *serviceInventory) root(obj client.Object, name string) *serviceTarget {
+	t := v.add(obj, name)
+	t.root = true
+	return t
 }
 
 // Restrict existing renderers to the exact inventory discovered on this pass.
@@ -179,12 +119,13 @@ func soleOwner(obj client.Object, uid types.UID) bool {
 	return uid != "" && len(refs) == 1 && refs[0].UID == uid
 }
 
-func (c *serviceClient) discover(ctx context.Context, w *v2.WeightsAndBiases, purging bool) ([]serviceTarget, error) {
+func (c *serviceClient) discover(ctx context.Context, w *v2.WeightsAndBiases, inventory serviceInventory, purging bool) ([]serviceTarget, error) {
 	i := c.i
 	var transfer []client.Object
 	var live []serviceTarget
-	for _, t := range i.targets() {
+	for _, t := range inventory.targets {
 		obj := t.obj
+		obj.SetNamespace(i.GetNamespace())
 		id, err := c.identity(obj)
 		if err != nil {
 			return nil, err
@@ -216,11 +157,9 @@ func (c *serviceClient) discover(ctx context.Context, w *v2.WeightsAndBiases, pu
 		case soleOwner(obj, i.GetUID()):
 		case !i.State.Adopted && obj.GetNamespace() == w.Namespace && soleOwner(obj, w.UID) && obj.GetOwnerReferences()[0].Kind == "WeightsAndBiases":
 			transfer = append(transfer, obj)
-		case !i.State.Adopted && i.Kind == "MySQLInstance" && id == "Secret/"+i.GetName()+"-db-password" && len(obj.GetOwnerReferences()) == 0:
-			// The beta writer created this Secret without a controller reference.
-			required := labels.SelectorFromSet(moco.BuildWandbMysqlLabels(w))
-			if i.State.Resources["MySQLCluster/"+i.GetName()] == "" || !required.Matches(labels.Set(obj.GetLabels())) || len(obj.(*corev1.Secret).Data["password"]) == 0 || len(obj.(*corev1.Secret).Data["rootPassword"]) == 0 {
-				return nil, fmt.Errorf("cannot verify beta MySQL password Secret %s", id)
+		case !i.State.Adopted && t.verifyOrphan != nil && len(obj.GetOwnerReferences()) == 0:
+			if err := t.verifyOrphan(); err != nil {
+				return nil, err
 			}
 			transfer = append(transfer, obj)
 		default:
@@ -230,7 +169,7 @@ func (c *serviceClient) discover(ctx context.Context, w *v2.WeightsAndBiases, pu
 		live = append(live, t)
 	}
 	if i.managed {
-		if err := i.discoverStorage(ctx, c.Client, w, purging); err != nil {
+		if err := c.discoverStorage(ctx, w, inventory.claimLabels, purging); err != nil {
 			return nil, err
 		}
 	}
@@ -246,17 +185,16 @@ func (c *serviceClient) discover(ctx context.Context, w *v2.WeightsAndBiases, pu
 	return live, nil
 }
 
-func (i Instance) discoverStorage(ctx context.Context, c client.Client, w *v2.WeightsAndBiases, purge bool) error {
+func (c *serviceClient) discoverStorage(ctx context.Context, w *v2.WeightsAndBiases, claimLabels map[string]string, purge bool) error {
+	i := c.i
 	ns := client.InNamespace(i.GetNamespace())
 	workloads := &appsv1.StatefulSetList{}
 	if err := c.List(ctx, workloads, ns); err != nil {
 		return err
 	}
 	roots := map[types.UID]bool{}
-	for id, uid := range i.State.Resources {
-		kind, _, _ := strings.Cut(id, "/")
-		switch kind {
-		case "Application", "MySQLCluster", "ClickHouseInstallation", "ClickHouseKeeperInstallation", "Seaweed":
+	for id, t := range c.targets {
+		if uid := i.State.Resources[id]; t.root && uid != "" {
 			roots[uid] = true
 		}
 	}
@@ -320,12 +258,12 @@ func (i Instance) discoverStorage(ctx context.Context, c client.Client, w *v2.We
 		}
 		seen[id] = true
 		i.State.Resources[id] = pvc.UID
-		if !purge && i.Kind == "MySQLInstance" && !common.HasAllLabelKeys(pvc.Labels, moco.BuildWandbMysqlLabels(w)) {
+		if !purge && len(claimLabels) > 0 && !common.HasAllLabelKeys(pvc.Labels, claimLabels) {
 			before := pvc.DeepCopy()
 			if pvc.Labels == nil {
 				pvc.Labels = map[string]string{}
 			}
-			maps.Copy(pvc.Labels, moco.BuildWandbMysqlLabels(w))
+			maps.Copy(pvc.Labels, claimLabels)
 			if err := c.Patch(ctx, pvc, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 				return err
 			}
@@ -347,51 +285,12 @@ func deleteInstanceObject(ctx context.Context, c client.Client, obj client.Objec
 	return client.IgnoreNotFound(c.Delete(ctx, obj, client.Preconditions{UID: &uid, ResourceVersion: &rv}, client.PropagationPolicy(metav1.DeletePropagationForeground)))
 }
 
-// Keeper can finish an in-flight reconcile after its CR is gone, briefly
-// recreating the StatefulSet and allocating a new, untracked claim. Wait for
-// the provider to acknowledge a stopped generation before deleting the root.
-func (i Instance) stopKeeper(ctx context.Context, c client.Client, k *chk.ClickHouseKeeperInstallation) (bool, error) {
-	if !k.Spec.Stop.IsTrue() {
-		before := k.DeepCopy()
-		k.Spec.Stop = altinitytypes.NewStringBool(true)
-		return false, c.Patch(ctx, k, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-	}
-	if k.Status == nil || k.Status.Status != chk.StatusCompleted {
-		return false, nil
-	}
-	applied := k.Status.NormalizedCRCompleted
-	if applied == nil || applied.Generation != k.Generation || !applied.Spec.Stop.IsTrue() {
-		return false, nil
-	}
-	for id, uid := range i.State.Resources {
-		name, ok := strings.CutPrefix(id, "StatefulSet/")
-		if !ok {
-			continue
-		}
-		sts := &appsv1.StatefulSet{}
-		err := c.Get(ctx, client.ObjectKey{Namespace: i.GetNamespace(), Name: name}, sts)
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		if !soleOwner(sts, k.UID) {
-			continue
-		}
-		if sts.UID != uid || sts.Spec.Replicas == nil || *sts.Spec.Replicas != 0 || sts.Status.Replicas != 0 {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
 func (i Instance) purge(ctx context.Context, c client.Client, live []serviceTarget) (time.Duration, error) {
 	const retry = 2 * time.Second
 	for _, t := range live {
 		if t.root {
-			if k, ok := t.obj.(*chk.ClickHouseKeeperInstallation); ok && k.DeletionTimestamp.IsZero() {
-				if stopped, err := i.stopKeeper(ctx, c, k); err != nil || !stopped {
+			if t.beforeDelete != nil && t.obj.GetDeletionTimestamp().IsZero() {
+				if stopped, err := t.beforeDelete(ctx, c); err != nil || !stopped {
 					return retry, err
 				}
 			}

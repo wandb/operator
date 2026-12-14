@@ -45,8 +45,7 @@ func (r *RedisInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 }
 
 func (r *RedisInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	// Direct reads keep UID checks and conditional writes on the same object version.
-	c, err := client.New(mgr.GetConfig(), client.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper()})
+	c, err := instanceClient(mgr)
 	if err != nil {
 		return err
 	}

@@ -10,9 +10,6 @@ import (
 	"github.com/google/uuid"
 	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
-	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity"
-	"github.com/wandb/operator/internal/controller/infra/managed/mysql/moco"
-	"github.com/wandb/operator/internal/controller/infra/managed/objectstore/seaweedfs"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -24,23 +21,24 @@ const creationID = "apps.wandb.com/instance-creation-id"
 // Instance exposes only the lifecycle fields shared by the typed service controllers.
 type Instance struct {
 	client.Object
-	Kind    string
-	Inputs  *v2.InstanceInputs
-	State   *v2.InstanceStatus
-	managed bool
-	policy  v2.OnDeletePolicy
+	Kind       string
+	Inputs     *v2.InstanceInputs
+	State      *v2.InstanceStatus
+	managed    bool
+	Connection any
+	policy     v2.OnDeletePolicy
 }
 
 func InstanceFor(o client.Object) Instance {
 	switch obj := o.(type) {
 	case *v2.MySQLInstance:
-		return Instance{Object: obj, Kind: "MySQLInstance", Inputs: &obj.Spec.InstanceInputs, State: &obj.Status.InstanceStatus, managed: obj.Spec.Managed != nil}
+		return mysqlService{obj}.instance()
 	case *v2.ObjectStoreInstance:
-		return Instance{Object: obj, Kind: "ObjectStoreInstance", Inputs: &obj.Spec.InstanceInputs, State: &obj.Status.InstanceStatus, managed: obj.Spec.Managed != nil}
+		return objectStoreService{obj}.instance()
 	case *v2.ClickHouseInstance:
-		return Instance{Object: obj, Kind: "ClickHouseInstance", Inputs: &obj.Spec.InstanceInputs, State: &obj.Status.InstanceStatus, managed: obj.Spec.Managed != nil}
+		return clickHouseService{obj}.instance()
 	case *v2.BufstreamInstance:
-		return Instance{Object: obj, Kind: "BufstreamInstance", Inputs: &obj.Spec.InstanceInputs, State: &obj.Status.InstanceStatus, managed: obj.Spec.Managed != nil}
+		return bufstreamService{obj}.instance()
 	default:
 		panic(fmt.Sprintf("unsupported service instance %T", o))
 	}
@@ -70,103 +68,83 @@ func (i Instance) Matches(w *v2.WeightsAndBiases, id string) bool {
 		((ref.UID != "" && ref.UID == i.GetUID()) || (ref.UID == "" && ref.CreationID != "" && ref.CreationID == i.GetAnnotations()[creationID]))
 }
 
+// A service controller only resolves its own key. W&B uses the same functions
+// to assemble the complete plan for registration and deletion.
+type planService func(*v2.WeightsAndBiases, string, *manifest.Manifest) (Instance, bool)
+
 func instancePlan(w *v2.WeightsAndBiases, m *manifest.Manifest) map[string]Instance {
 	plan := map[string]Instance{}
 	configured := m != nil
 	if m == nil {
 		m = &manifest.Manifest{}
 	}
-	add := func(obj client.Object, key, name, namespace string, infra v2.ManagedInfraSpec, images map[string]manifest.ImageRef, dependency string) {
-		i := InstanceFor(obj)
-		i.SetName(name)
-		i.SetNamespace(namespace)
-		*i.Inputs = v2.InstanceInputs{Installation: w.Name, InstallationNamespace: w.Namespace, InstallationUID: w.UID, Key: key, Configured: configured}
-		if i.managed {
-			if dependency != "" {
-				if _, ok := w.Spec.ObjectStore[dependency]; !ok {
-					dependency = v2.DefaultInstanceName
-				}
-				i.Inputs.ObjectStoreKey = dependency
-				i.Inputs.ObjectStoreUID = w.Status.InfraInstances["ObjectStoreInstance/"+dependency].UID
-			}
-			if len(images) > 0 {
-				i.Inputs.Images = map[string]string{}
-				for k, image := range images {
-					i.Inputs.Images[k] = image.GetImage("")
-				}
-			}
-		} else {
-			i.Inputs.ExternalGeneration = w.Generation
+	add := func(i Instance, ok bool) {
+		if ok {
+			i.Inputs.Configured = configured
+			plan[i.id()] = i
 		}
-		i.policy = w.GetRetentionPolicy(infra).OnDelete
-		if i.policy != v2.PurgeOnDelete {
-			i.policy = v2.DetachOnDelete
-		}
-		plan[i.id()] = i
 	}
-	for key, sp := range w.Spec.MySQL {
-		managed := sp.ManagedMysql
-		name, ns, infra := moco.DefaultSpecName(w.Name, key), w.Namespace, v2.ManagedInfraSpec{}
-		if managed != nil {
-			name, ns, infra = managed.Name, managed.Namespace, managed.ManagedInfraSpec
-		}
-		cfg, _ := infraSizingConfig(m.Mysql, key)
-		add(&v2.MySQLInstance{Spec: v2.MySQLInstanceSpec{Managed: managed.DeepCopy()}}, key, name, ns, infra, cfg.Images, "")
+	for key := range w.Spec.MySQL {
+		add(planMySQL(w, key, m))
 	}
-	for key, sp := range w.Spec.ObjectStore {
-		managed := sp.ManagedObjectStore
-		name, ns, infra := seaweedfs.DefaultSpecName(w.Name, key), w.Namespace, v2.ManagedInfraSpec{}
-		if managed != nil {
-			name, ns, infra = managed.Name, managed.Namespace, managed.ManagedInfraSpec
-		}
-		cfg, _ := infraSizingConfig(m.Bucket, key)
-		add(&v2.ObjectStoreInstance{Spec: v2.ObjectStoreInstanceSpec{Managed: managed.DeepCopy()}}, key, name, ns, infra, cfg.Images, "")
+	for key := range w.Spec.ObjectStore {
+		add(planObjectStore(w, key, m))
 	}
-	for key, sp := range w.Spec.ClickHouse {
-		managed := sp.ManagedClickHouse
-		name, ns, infra := altinity.DefaultSpecName(w.Name, key), w.Namespace, v2.ManagedInfraSpec{}
-		if managed != nil {
-			name, ns, infra = managed.Name, managed.Namespace, managed.ManagedInfraSpec
-		}
-		cfg, _ := infraSizingConfig(m.Clickhouse, key)
-		keeper, _ := infraSizingConfig(m.ClickhouseKeeper, key)
-		images := map[string]manifest.ImageRef{"server": cfg.Images["server"], "keeper": keeper.Images["keeper"]}
-		add(&v2.ClickHouseInstance{Spec: v2.ClickHouseInstanceSpec{Managed: managed.DeepCopy()}}, key, name, ns, infra, images, clickHouseObjectStoreInstance)
+	for key := range w.Spec.ClickHouse {
+		add(planClickHouse(w, key, m))
 	}
-	if k := w.Spec.Kafka.ManagedKafka; k != nil {
-		add(&v2.BufstreamInstance{Spec: v2.BufstreamInstanceSpec{Managed: k.DeepCopy()}}, v2.DefaultInstanceName, k.Name, k.Namespace, k.ManagedInfraSpec, m.Kafka.Images, "bufstream")
-	}
+	add(planBufstream(w, v2.DefaultInstanceName, m))
 	return plan
+}
+
+func plannedInstance(w *v2.WeightsAndBiases, i Instance, key, name, namespace string, infra v2.ManagedInfraSpec, images map[string]manifest.ImageRef, dependency string) Instance {
+	i.SetName(name)
+	i.SetNamespace(namespace)
+	*i.Inputs = v2.InstanceInputs{Installation: w.Name, InstallationNamespace: w.Namespace, InstallationUID: w.UID, Key: key}
+	if i.managed {
+		if dependency != "" {
+			if _, ok := w.Spec.ObjectStore[dependency]; !ok {
+				dependency = v2.DefaultInstanceName
+			}
+			i.Inputs.ObjectStoreKey = dependency
+			i.Inputs.ObjectStoreUID = w.Status.InfraInstances["ObjectStoreInstance/"+dependency].UID
+		}
+		if len(images) > 0 {
+			i.Inputs.Images = map[string]string{}
+			for k, image := range images {
+				i.Inputs.Images[k] = image.GetImage("")
+			}
+		}
+	} else {
+		i.Inputs.ExternalGeneration = w.Generation
+	}
+	i.policy = w.GetRetentionPolicy(infra).OnDelete
+	if i.policy != v2.PurgeOnDelete {
+		i.policy = v2.DetachOnDelete
+	}
+	return i
+}
+
+func replaceSpec[T any](live *T, desired T) bool {
+	if equality.Semantic.DeepEqual(*live, desired) {
+		return false
+	}
+	*live = desired
+	return true
 }
 
 func syncInstanceSpec(live, want client.Object) bool {
 	switch obj := live.(type) {
 	case *v2.MySQLInstance:
-		desired := want.(*v2.MySQLInstance)
-		if equality.Semantic.DeepEqual(obj.Spec, desired.Spec) {
-			return false
-		}
-		obj.Spec = desired.Spec
+		return replaceSpec(&obj.Spec, want.(*v2.MySQLInstance).Spec)
 	case *v2.ObjectStoreInstance:
-		desired := want.(*v2.ObjectStoreInstance)
-		if equality.Semantic.DeepEqual(obj.Spec, desired.Spec) {
-			return false
-		}
-		obj.Spec = desired.Spec
+		return replaceSpec(&obj.Spec, want.(*v2.ObjectStoreInstance).Spec)
 	case *v2.ClickHouseInstance:
-		desired := want.(*v2.ClickHouseInstance)
-		if equality.Semantic.DeepEqual(obj.Spec, desired.Spec) {
-			return false
-		}
-		obj.Spec = desired.Spec
+		return replaceSpec(&obj.Spec, want.(*v2.ClickHouseInstance).Spec)
 	case *v2.BufstreamInstance:
-		desired := want.(*v2.BufstreamInstance)
-		if equality.Semantic.DeepEqual(obj.Spec, desired.Spec) {
-			return false
-		}
-		obj.Spec = desired.Spec
+		return replaceSpec(&obj.Spec, want.(*v2.BufstreamInstance).Spec)
 	}
-	return true
+	return false
 }
 
 func projectInstance(w *v2.WeightsAndBiases, i Instance) {
@@ -333,20 +311,6 @@ func releaseInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBias
 		}
 	}
 	return done, updateWandbStatusIfChanged(ctx, c, w, *before)
-}
-
-func (i Instance) Connection() any {
-	switch obj := i.Object.(type) {
-	case *v2.MySQLInstance:
-		return obj.Status.Connection
-	case *v2.ObjectStoreInstance:
-		return obj.Status.Connection
-	case *v2.ClickHouseInstance:
-		return obj.Status.Connection
-	case *v2.BufstreamInstance:
-		return obj.Status.Connection
-	}
-	return nil
 }
 
 // CheckInstanceDeletion rejects a partial beta migration before Kubernetes can

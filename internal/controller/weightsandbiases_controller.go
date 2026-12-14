@@ -150,8 +150,8 @@ func (r *WeightsAndBiasesReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&networkingv1.Ingress{}).
 		// Support-bundle Jobs are owned by their CronJob, so map them back through their labels.
 		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(mapSupportBundleJobToWandb))
-	for kind := range providerRoots {
-		b = b.Watches(reconciler.NewInstance(kind), handler.EnqueueRequestsFromMapFunc(instanceParent), builder.WithPredicates(predicate.Funcs{UpdateFunc: instanceSummaryChanged}))
+	for _, instance := range []client.Object{&apiv2.MySQLInstance{}, &apiv2.ObjectStoreInstance{}, &apiv2.ClickHouseInstance{}, &apiv2.BufstreamInstance{}} {
+		b = b.Watches(instance, handler.EnqueueRequestsFromMapFunc(instanceParent), builder.WithPredicates(predicate.Funcs{UpdateFunc: instanceSummaryChanged}))
 	}
 	if utils.IsRegistered(r.Scheme, &gatewayv1.Gateway{}) {
 		b = b.Watches(&gatewayv1.Gateway{}, handler.EnqueueRequestsFromMapFunc(r.mapGatewayToWandb))

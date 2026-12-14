@@ -7,17 +7,7 @@ import (
 	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/internal/controller/infra/external"
-	externalch "github.com/wandb/operator/internal/controller/infra/external/clickhouse"
-	externalmysql "github.com/wandb/operator/internal/controller/infra/external/mysql"
-	externalstore "github.com/wandb/operator/internal/controller/infra/external/objectstore"
-	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity"
-	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity/keeper"
-	"github.com/wandb/operator/internal/controller/infra/managed/kafka/bufstream"
-	"github.com/wandb/operator/internal/controller/infra/managed/mysql/moco"
-	"github.com/wandb/operator/internal/controller/infra/managed/objectstore/seaweedfs"
-	"github.com/wandb/operator/pkg/utils"
 	"github.com/wandb/operator/pkg/wandb/manifest"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -26,97 +16,20 @@ func instanceError(err error) []metav1.Condition {
 	return []metav1.Condition{{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.ControllerErrorReason, Message: err.Error()}}
 }
 
-func (i Instance) externalStatus(conditions []metav1.Condition, connected bool) {
-	i.State.State, i.State.Ready, i.State.Conditions = external.InferExternalStatus(i.State.Conditions, conditions, i.GetGeneration(), connected)
+func externalStatus(state *v2.InstanceStatus, generation int64, conditions []metav1.Condition, connected bool) {
+	state.State, state.Ready, state.Conditions = external.InferExternalStatus(state.Conditions, conditions, generation, connected)
 }
 
-func (i Instance) provision(ctx context.Context, c client.Client, w *v2.WeightsAndBiases) error {
-	key := i.Inputs.Key
-	nn := client.ObjectKeyFromObject(i.Object)
-	images := make(map[string]manifest.ImageRef, len(i.Inputs.Images))
-	for name, image := range i.Inputs.Images {
+func instanceImages(src map[string]string) map[string]manifest.ImageRef {
+	images := make(map[string]manifest.ImageRef, len(src))
+	for name, image := range src {
 		images[name] = manifest.ImageRef{Repository: image}
 	}
-	cfg := map[string]manifest.InfraConfig{v2.DefaultInstanceName: {Images: images}}
-	m := manifest.Manifest{Mysql: cfg, Bucket: cfg, Clickhouse: cfg, ClickhouseKeeper: cfg, Kafka: manifest.KafkaConfig{Images: images}}
-	old := i.State.Conditions
-	gen := i.GetGeneration()
-	if w.Spec.Tolerations == nil {
-		empty := []corev1.Toleration{}
-		w.Spec.Tolerations = &empty
-	}
-	switch obj := i.Object.(type) {
-	case *v2.MySQLInstance:
-		if obj.Spec.Managed == nil {
-			conn := w.Spec.MySQL[key].ExternalMysql
-			if conn == nil {
-				return fmt.Errorf("missing external MySQL configuration for %s", key)
-			}
-			cond := externalmysql.WriteState(ctx, c, obj, key, conn)
-			cond, output := externalmysql.ReadState(ctx, c, w, key, cond)
-			if output != nil {
-				obj.Status.Connection = *output
-			}
-			i.externalStatus(cond, output != nil)
-			break
-		}
-		cond := managedMysqlWriteState(ctx, c, obj, w, obj.Spec.Managed, m)
-		observed, conn := moco.ReadState(ctx, c, nn, obj)
-		status, _, _ := moco.ComputeStatus(ctx, true, old, append(cond, observed...), utils.Coalesce(conn, &obj.Status.Connection), gen)
-		i.State.WBInfraStatus = status.WBInfraStatus
-		obj.Status.Connection = status.Connection
-		i.State.Ready = i.State.Ready && conn != nil
-	case *v2.ObjectStoreInstance:
-		if obj.Spec.Managed == nil {
-			conn := w.Spec.ObjectStore[key].ExternalObjectStore
-			if conn == nil {
-				return fmt.Errorf("missing external object store configuration for %s", key)
-			}
-			cond, output := externalstore.WriteState(ctx, c, obj, key, conn)
-			if output != nil {
-				obj.Status.Connection = *output
-			}
-			i.externalStatus(cond, output != nil)
-			break
-		}
-		cond, conn := managedObjectStoreWriteState(ctx, c, obj, w, obj.Spec.Managed, m)
-		cond = append(cond, seaweedfs.ReadState(ctx, c, nn)...)
-		status, _, _ := seaweedfs.ComputeStatus(ctx, true, old, cond, utils.Coalesce(conn, &obj.Status.Connection), gen)
-		i.State.WBInfraStatus = status.WBInfraStatus
-		obj.Status.Connection = status.Connection
-		i.State.Ready = i.State.Ready && conn != nil
-	case *v2.ClickHouseInstance:
-		if obj.Spec.Managed == nil {
-			conn := w.Spec.ClickHouse[key].ExternalClickHouse
-			if conn == nil {
-				return fmt.Errorf("missing external ClickHouse configuration for %s", key)
-			}
-			cond := externalch.WriteState(ctx, c, obj, key, conn)
-			cond, output := externalch.ReadState(ctx, c, w, key, cond)
-			if output != nil {
-				obj.Status.Connection = *output
-			}
-			i.externalStatus(cond, output != nil)
-			break
-		}
-		cond := managedClickHouseWriteState(ctx, c, obj, w, obj.Spec.Managed, m)
-		observed, conn := altinity.ReadState(ctx, c, nn, obj)
-		cond = append(cond, observed...)
-		cond = append(cond, keeper.ReadState(ctx, c, altinity.KeeperNsName(obj.Spec.Managed))...)
-		status, _, _ := altinity.ComputeStatus(ctx, true, old, cond, utils.Coalesce(conn, &obj.Status.Connection), gen)
-		i.State.WBInfraStatus = status.WBInfraStatus
-		obj.Status.Connection = status.Connection
-		i.State.Ready = i.State.Ready && conn != nil
-	case *v2.BufstreamInstance:
-		w.Spec.Kafka.ManagedKafka = obj.Spec.Managed
-		cond := bufstream.WriteInstance(ctx, c, obj, w, m)
-		observed, conn := bufstream.ReadState(ctx, c, nn, obj)
-		status, _, _ := bufstream.ComputeStatus(ctx, true, old, append(cond, observed...), utils.Coalesce(conn, &obj.Status.Connection), gen)
-		i.State.WBInfraStatus = status.WBInfraStatus
-		obj.Status.Connection = status.Connection
-		i.State.Ready = i.State.Ready && conn != nil
-	}
-	return nil
+	return images
+}
+
+func instanceConfig(src map[string]string) map[string]manifest.InfraConfig {
+	return map[string]manifest.InfraConfig{v2.DefaultInstanceName: {Images: instanceImages(src)}}
 }
 
 // Verify the exact store selected by the planner before consuming its output.

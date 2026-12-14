@@ -34,19 +34,27 @@ interrupted registration without claiming an unrelated object by name.
 Registration and ownership transfer can proceed before the server manifest
 is available. Provisioning waits for the sized spec.
 
-| Existing W&B input | Instance kind | Managed resources |
-| --- | --- | --- |
-| `spec.mysql[key]` | `MySQLInstance` | MOCO MySQLCluster, my.cnf, password and connection Secrets |
-| `spec.objectStore[key]` | `ObjectStoreInstance` | Seaweed, its S3 configuration and connection Secret |
-| `spec.clickhouse[key]` | `ClickHouseInstance` | ClickHouseInstallation, Keeper, managed service account and connection Secret |
-| `spec.kafka.managedKafka` | `BufstreamInstance` | Bufstream and etcd Applications, configuration, managed credentials, service account, optional SCC binding and connection Secret |
-| `spec.redis[key]` | `RedisInstance` | Standalone or Sentinel roots and connection Secret |
+| Existing W&B input | API type | Controller | Managed resources |
+| --- | --- | --- | --- |
+| `spec.mysql[key]` | [`MySQLInstance`](../../../api/v2/mysqlinstance_types.go) | [`MySQLInstanceReconciler`](../../../internal/controller/mysqlinstance_controller.go) | MOCO MySQLCluster, my.cnf, password and connection Secrets |
+| `spec.objectStore[key]` | [`ObjectStoreInstance`](../../../api/v2/objectstoreinstance_types.go) | [`ObjectStoreInstanceReconciler`](../../../internal/controller/objectstoreinstance_controller.go) | Seaweed, its S3 configuration and connection Secret |
+| `spec.clickhouse[key]` | [`ClickHouseInstance`](../../../api/v2/clickhouseinstance_types.go) | [`ClickHouseInstanceReconciler`](../../../internal/controller/clickhouseinstance_controller.go) | ClickHouseInstallation, Keeper, managed service account and connection Secret |
+| `spec.kafka.managedKafka` | [`BufstreamInstance`](../../../api/v2/bufstreaminstance_types.go) | [`BufstreamInstanceReconciler`](../../../internal/controller/bufstreaminstance_controller.go) | Bufstream and etcd Applications, configuration, managed credentials, service account, optional SCC binding and connection Secret |
+| `spec.redis[key]` | [`RedisInstance`](../../../api/v2/redisinstance_types.go) | [`RedisInstanceReconciler`](../../../internal/controller/redisinstance_controller.go) | Standalone or Sentinel roots and connection Secret |
 
-The [controllers](../../../internal/controller/instance_controller.go)
-verify provider identities and record resource and volume UIDs in instance
-status. An external instance owns only the generated connection Secret.
-The [inventory](../../../internal/controller/reconciler/instance_inventory.go)
-checks direct beta ownership before transfer. It only accepts an ownerless
+The manager registers each controller separately. Each watches its own
+provider resources and reconciles one instance key at a time. The service
+files define the desired configuration, provisioning logic and shutdown
+order. For example, [ClickHouse](../../../internal/controller/reconciler/clickhouse_instance.go)
+stops Keeper after the server is gone, and [Bufstream](../../../internal/controller/reconciler/bufstream_instance.go)
+removes its broker before etcd.
+
+MySQL, ObjectStore, ClickHouse and Bufstream share the
+[adoption and release checks](../../../internal/controller/reconciler/instance_reconcile.go)
+and [resource inventory](../../../internal/controller/reconciler/instance_inventory.go).
+They record provider and volume UIDs in instance status. An external instance
+owns only the generated connection Secret. The inventory checks direct
+beta ownership before transfer. It only accepts an ownerless
 MOCO password Secret alongside a verified cluster, matching installation
 labels and both password keys. Seaweed retains ownership of its S3 config.
 

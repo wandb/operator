@@ -334,8 +334,20 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = controller.SetupInstanceControllers(mgr); err != nil {
-		setupLog.Error(err, "unable to register service instance controllers")
+	if err = (&controller.MySQLInstanceReconciler{}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "MySQLInstance")
+		os.Exit(1)
+	}
+	if err = (&controller.ObjectStoreInstanceReconciler{}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "ObjectStoreInstance")
+		os.Exit(1)
+	}
+	if err = (&controller.ClickHouseInstanceReconciler{}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "ClickHouseInstance")
+		os.Exit(1)
+	}
+	if err = (&controller.BufstreamInstanceReconciler{}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "BufstreamInstance")
 		os.Exit(1)
 	}
 	if err = (&controller.RedisInstanceReconciler{}).SetupWithManager(mgr); err != nil {
