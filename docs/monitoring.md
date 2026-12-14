@@ -61,6 +61,78 @@ Notes:
 - `helm install telemetry ./deploy/telemetry --set mode=full --set namespace=<ns>` installs just the telemetry resources and expects the VictoriaMetrics/Grafana operators and CRDs to already exist.
 - When rendering YAML manually, use `helm template <release> ./deploy/operator --include-crds ...` so the VictoriaMetrics and Grafana CRDs are present before apply.
 
+## Upgrading Grafana in full mode
+
+Upgrade the W&B Helm chart and its matching W&B operator image together. The
+pre-upgrade installer reads the Grafana resource definitions from that image.
+The full profile installs Grafana Operator 5.26.0 and requests Grafana Server
+13.2.8 for both new and existing installations.
+
+Before upgrading, record the running server image for recovery. Substitute
+your telemetry namespace for `wandb` if needed.
+
+```sh
+kubectl -n wandb get deployment grafana-deployment \
+  -o jsonpath='{.spec.template.spec.containers[?(@.name=="grafana")].image}{"\n"}'
+```
+
+To retain a custom tag, set `telemetry.grafana.version`
+in the values passed to Helm (`grafana.version` in the standalone chart).
+For a private registry, mirror `grafana/grafana:<tag>` under
+`global.image.registry`. The Grafana Operator image uses the separate
+`grafana-operator.global.imageRegistry` setting. Reconcile any custom
+repository or digest overrides before upgrading. If you manage custom Grafana
+resources, check that dashboard, library-panel, and external Grafana URLs start
+with `http://` or `https://`. Review HTTP routes that use `cookieConfig`,
+`idleTimeout`, or `sessionName` under `sessionPersistence` against the new schema.
+
+The default deployment recreates dashboards and data sources from their
+Kubernetes resources. Export any UI-only changes you need to keep. If you
+configured persistent Grafana storage, take a consistent database backup
+before upgrading. Grafana 13 migrates dashboard and folder storage on startup.
+For a rollback with persistent storage, stop Grafana writes and keep the server
+stopped until the pre-upgrade database has been restored and the old server
+image has been selected. Helm leaves the updated Kubernetes resource definitions
+in place. After rolling back the chart, check the Grafana resource's
+`spec.version`. The old chart omits that field on standard installs, so a
+controller can write a different default during rollback. Set the recorded
+version explicitly and verify the running image. These commands restore the
+standard 12.3.0 installation.
+
+```sh
+kubectl -n wandb patch grafana grafana --type=merge -p '{"spec":{"version":"12.3.0"}}'
+kubectl -n wandb wait deployment/grafana-deployment --timeout=3m \
+  --for='jsonpath={.spec.template.spec.containers[?(@.name=="grafana")].image}=docker.io/grafana/grafana:12.3.0'
+kubectl -n wandb rollout status deployment/grafana-deployment
+```
+
+For a mirrored installation, use the previously recorded full image reference.
+
+After upgrading, allow Grafana Operator to recreate the data sources and
+dashboards. They can take a reconciliation cycle to appear after Grafana starts.
+Open `/console/grafana/`, check the telemetry overview, and
+query a known metric, log line, and trace through the three Grafana data
+sources. See the [Grafana 13 upgrade guide](https://grafana.com/docs/grafana/latest/upgrade-guide/upgrade-v13/upgrade-v13.0/).
+
+### Using Drilldown
+
+In full mode, the W&B operator image includes the Grafana apps and the
+VictoriaLogs data source plugin. Mirror the matching W&B operator image for
+an air-gapped install. A custom `telemetry.grafana.pluginImage` must contain
+the same bundle. If you override the Grafana server version, check the app
+requirements. Metrics Drilldown 3.0.0 requires Grafana 13.1 or newer and
+Traces Drilldown 3.2.1 requires Grafana 13.2 or newer.
+
+- In **Drilldown → Metrics**, select **VictoriaMetrics**, choose a metric such
+  as `up`, and filter by job.
+- In **Drilldown → Traces**, select **VictoriaTraces**, filter by service, and
+  open a trace. Grafana reads the VictoriaTraces backend through its Tempo API.
+- In **Explore**, select **VictoriaLogs**, switch the query editor to **Code**,
+  and click **Drilldown**. The drawer starts with all logs in the selected time
+  range, even when the editor already has a query. Choose a field value or
+  message pattern to narrow the results. The separate Grafana Logs Drilldown
+  app requires Loki.
+
 ## Operator Runtime Values
 
 Set OTEL secret defaults under `telemetry.otel`:
