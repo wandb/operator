@@ -71,7 +71,7 @@ func main() {
 	var enableHTTP2 bool
 	var tlsOpts []func(*tls.Config)
 	var deployerAPI, isolationNamespaces string
-	var debug, airgapped, managedSpecEnabled, userSpecEnabled, deployerChannelEnabled bool
+	var debug, airgapped, managedSpecEnabled, userSpecEnabled, deployerChannelEnabled, reconcileEnabled bool
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -99,6 +99,7 @@ func main() {
 	flag.BoolVar(&managedSpecEnabled, "managed-spec-enabled", false, "Use managed spec when available, falling back to Deployer; without the Deployer channel, wait for it instead")
 	flag.BoolVar(&userSpecEnabled, "user-spec-enabled", true, "Read and apply the instance user spec")
 	flag.BoolVar(&deployerChannelEnabled, "deployer-channel-enabled", true, "Fetch the Deployer channel spec; when disabled or airgapped, managed spec has no Deployer fallback")
+	flag.BoolVar(&reconcileEnabled, "reconcile-enabled", true, "Reconcile WeightsAndBiases resources; disable to hand off resources to Argo CD")
 
 	opts := zap.Options{
 		Development: true,
@@ -109,7 +110,7 @@ func main() {
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
-	if err := operatormetrics.RegisterConfig(ctrlmetrics.Registry, userSpecEnabled, managedSpecEnabled, deployerChannelEnabled && !airgapped); err != nil {
+	if err := operatormetrics.RegisterConfig(ctrlmetrics.Registry, userSpecEnabled, managedSpecEnabled, deployerChannelEnabled && !airgapped, reconcileEnabled); err != nil {
 		setupLog.Error(err, "unable to register config metrics")
 		os.Exit(1)
 	}
@@ -248,6 +249,7 @@ func main() {
 		Debug:                  debug,
 		ManagedSpecEnabled:     managedSpecEnabled,
 		UserSpecEnabled:        userSpecEnabled,
+		ReconcileDisabled:      !reconcileEnabled,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "WeightsAndBiases")
 		os.Exit(1)

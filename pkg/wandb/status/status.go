@@ -16,6 +16,7 @@ const (
 	Completed     Status = "Completed"
 
 	WaitingForManagedSpec Status = "Waiting For Managed Spec"
+	HandedOff             Status = "Handed Off"
 )
 
 func NewManager(

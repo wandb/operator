@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"time"
 
@@ -67,6 +68,7 @@ type WeightsAndBiasesReconciler struct {
 	ManagedSpecEnabled     bool
 	UserSpecEnabled        bool
 	DeployerChannelEnabled bool
+	ReconcileDisabled      bool
 }
 
 //+kubebuilder:rbac:groups=apps.wandb.com,resources=weightsandbiases,verbs=get;list;watch;create;update;patch;delete
@@ -108,6 +110,10 @@ func (r *WeightsAndBiasesReconciler) Reconcile(ctx context.Context, req ctrl.Req
 			return ctrlqueue.DoNotRequeue()
 		}
 		return ctrlqueue.RequeueWithError(err)
+	}
+
+	if r.ReconcileDisabled {
+		return r.handOff(ctx, wandb)
 	}
 
 	log.Info("Found Weights & Biases instance, processing the spec...")
@@ -331,7 +337,27 @@ func (r *WeightsAndBiasesReconciler) Reconcile(ctx context.Context, req ctrl.Req
 
 func (r *WeightsAndBiasesReconciler) discoverAndPatchResources(ctx context.Context, wandb *apiv1.WeightsAndBiases) error {
 	log := ctrllog.FromContext(ctx)
+	managedResources, _ := r.discoverResources(ctx, wandb)
+
+	// Add owner references to discovered resources
+	for _, resource := range managedResources {
+		if err := controllerutil.SetOwnerReference(wandb, resource, r.Scheme); err != nil {
+			log.Error(err, "Failed to set owner reference", "resource", resource.GetName(), "kind", resource.GetObjectKind().GroupVersionKind().Kind)
+			continue
+		}
+		if err := r.Update(ctx, resource); err != nil {
+			log.Error(err, "Failed to update resource with owner reference", "resource", resource.GetName(), "kind", resource.GetObjectKind().GroupVersionKind().Kind)
+		} else {
+			log.Info("Owner reference added successfully", "resource", resource.GetName(), "kind", resource.GetObjectKind().GroupVersionKind().Kind)
+		}
+	}
+	return nil
+}
+
+func (r *WeightsAndBiasesReconciler) discoverResources(ctx context.Context, wandb *apiv1.WeightsAndBiases) ([]client.Object, []error) {
+	log := ctrllog.FromContext(ctx)
 	var managedResources []client.Object
+	var listErrors []error
 	resourceKinds := []struct {
 		name string
 		list client.ObjectList
@@ -357,6 +383,7 @@ func (r *WeightsAndBiasesReconciler) discoverAndPatchResources(ctx context.Conte
 		}
 		if err := r.Client.List(ctx, resourceKind.list, client.InNamespace(wandb.Namespace), labels); err != nil {
 			log.Error(err, "Failed to list resources", "kind", resourceKind.name)
+			listErrors = append(listErrors, fmt.Errorf("failed to list %s resources: %w", resourceKind.name, err))
 			continue
 		}
 
@@ -368,19 +395,52 @@ func (r *WeightsAndBiasesReconciler) discoverAndPatchResources(ctx context.Conte
 		}
 	}
 
-	// Add owner references to discovered resources
+	return managedResources, listErrors
+}
+
+func (r *WeightsAndBiasesReconciler) handOff(ctx context.Context, wandb *apiv1.WeightsAndBiases) (ctrl.Result, error) {
+	managedResources, listErrors := r.discoverResources(ctx, wandb)
+	if len(listErrors) > 0 {
+		return ctrlqueue.RequeueWithError(listErrors[0])
+	}
+
 	for _, resource := range managedResources {
-		if err := controllerutil.SetOwnerReference(wandb, resource, r.Scheme); err != nil {
-			log.Error(err, "Failed to set owner reference", "resource", resource.GetName(), "kind", resource.GetObjectKind().GroupVersionKind().Kind)
+		original := resource.DeepCopyObject().(client.Object)
+		ownerReferences := resource.GetOwnerReferences()
+		remainingOwnerReferences := ownerReferences[:0]
+		found := false
+		for _, ownerReference := range ownerReferences {
+			if ownerReference.UID == wandb.UID {
+				found = true
+				continue
+			}
+			remainingOwnerReferences = append(remainingOwnerReferences, ownerReference)
+		}
+		if !found {
 			continue
 		}
-		if err := r.Client.Update(ctx, resource); err != nil {
-			log.Error(err, "Failed to update resource with owner reference", "resource", resource.GetName(), "kind", resource.GetObjectKind().GroupVersionKind().Kind)
-		} else {
-			log.Info("Owner reference added successfully", "resource", resource.GetName(), "kind", resource.GetObjectKind().GroupVersionKind().Kind)
+		resource.SetOwnerReferences(remainingOwnerReferences)
+		if err := r.Patch(ctx, resource, client.MergeFrom(original)); err != nil {
+			return ctrlqueue.RequeueWithError(err)
 		}
 	}
-	return nil
+
+	if ctrlqueue.ContainsString(wandb.GetFinalizers(), resFinalizer) {
+		original := wandb.DeepCopy()
+		controllerutil.RemoveFinalizer(wandb, resFinalizer)
+		if err := r.Patch(ctx, wandb, client.MergeFrom(original)); err != nil {
+			return ctrlqueue.RequeueWithError(err)
+		}
+	}
+
+	if wandb.DeletionTimestamp.IsZero() {
+		if err := status.NewManager(ctx, r.Client, wandb).Set(status.HandedOff); err != nil {
+			return ctrlqueue.RequeueWithError(err)
+		}
+		r.Recorder.Event(wandb, corev1.EventTypeNormal, "HandedOff", "Resources released for Argo CD handoff")
+	}
+
+	return ctrlqueue.DoNotRequeue()
 }
 
 func (r *WeightsAndBiasesReconciler) Delete(e event.DeleteEvent) bool {
