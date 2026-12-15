@@ -53,7 +53,7 @@ If no `by {}` clause, drop the `by ()` — emit a scalar aggregate.
 
 DD filter sets look like `{$customer-ns,$env,$cloud_provider,key:value,!exclude:value}`. Apply in order:
 
-1. Drop any token starting with `$` — those are DD template variables and we don't use templating.
+1. Drop any token starting with `$` — those are DD template variables and are not carried over. (SKILL.md Step 4 then adds the house `namespace="$namespace"` or operator `job` filter.)
 2. Convert `key:value` → `key="value"`.
 3. Convert `!key:value` → `key!="value"`.
 4. Convert `key:*` → drop the token (PromQL has no glob; `*` matched everything in DD).

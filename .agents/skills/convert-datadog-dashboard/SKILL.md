@@ -1,6 +1,6 @@
 ---
 name: convert-datadog-dashboard
-description: Convert a DataDog dashboard JSON into a Grafana dashboard JSON that fits the operator's telemetry stack (VictoriaMetrics datasources, wandb-<component> UID, no templating). Trigger when the user provides DataDog dashboard JSON (inline or as a file path) and asks to port, convert, or recreate it as a Grafana dashboard, or when the user asks to add a new dashboard under deploy/telemetry/dashboards/ from a DataDog source.
+description: Convert a DataDog dashboard JSON into a Grafana dashboard JSON that fits the operator's telemetry stack (VictoriaMetrics datasources, wandb-<component> UID, the shared `namespace` variable only). Trigger when the user provides DataDog dashboard JSON (inline or as a file path) and asks to port, convert, or recreate it as a Grafana dashboard, or when the user asks to add a new dashboard under deploy/telemetry/dashboards/ from a DataDog source.
 ---
 
 # Convert DataDog dashboard → Grafana dashboard
@@ -15,7 +15,7 @@ It explicitly refuses **fleet / multi-tenant** DataDog dashboards (anything shar
 
 ## Inputs to collect
 
-If the user hasn't provided these, ask once via `AskUserQuestion`:
+If the user hasn't provided these, ask the user once:
 
 1. **DataDog dashboard JSON** — accept as a file path, pasted content, or already-parsed object. Validate it contains both `title` and `widgets` keys before proceeding.
 2. **Target component name** — kebab-case, single token describing the service or component this dashboard covers (e.g. `api-deep-dive`, `mysql-deep-dive`, `kafka-deep-dive`). This becomes both the UID suffix (`wandb-<component>`) and the filename (`wandb-<component>.json`). If the user gives a multi-word phrase, propose a slug and confirm.
@@ -56,7 +56,7 @@ If none of the rules fire, the source is per-CR — continue to Step 1.
 
 ### Step 1 — Read the canonical references
 
-Read `deploy/telemetry/dashboards/wandb-telemetry-overview.json` and `deploy/telemetry/dashboards/wandb-mysql.json` to refresh the exact shape of the target JSON (especially `__inputs`, panel structures, and `gridPos` conventions). Do not skip this — schema 39 details change subtly across Grafana releases.
+Read `deploy/telemetry/dashboards/AGENTS.md` (house conventions, datasources, where each metric comes from), then `deploy/telemetry/dashboards/wandb-application.json` to refresh the exact shape of the target JSON (especially `__inputs`, the `namespace` variable, the header and `About:` text panels, and `gridPos` conventions). Do not skip this — schema 39 details change subtly across Grafana releases.
 
 ### Step 2 — Build the skeleton
 
@@ -83,7 +83,7 @@ Use this skeleton, filling in `<component>` and the title:
   "schemaVersion": 39,
   "style": "dark",
   "tags": ["wandb", "<component>", "observability"],
-  "templating": { "list": [] },
+  "templating": { "list": [ <copy the "namespace" variable verbatim from wandb-application.json> ] },
   "time": { "from": "now-6h", "to": "now" },
   "timezone": "browser",
   "title": "W&B <Component Title-Cased>",
@@ -92,15 +92,17 @@ Use this skeleton, filling in `<component>` and the title:
 }
 ```
 
-**Datasource inclusion rule:** add `DS_VICTORIALOGS` to `__inputs` only if at least one converted panel queries logs (DD `data_source: "logs"` or `data_source: "logs_pattern_stream"`). Add `DS_VICTORIATRACES` only if a panel references traces or you preserve a "Open Traces in Explore" link. Mirror the per-dashboard pattern: `wandb-mysql.json` declares Metrics + Logs only; `wandb-telemetry-overview.json` declares Metrics + Traces only. The Helm wiring (`deploy/telemetry/templates/telemetry-ui.yaml`) passes all three regardless, so declaring fewer is safe.
+**Datasource inclusion rule:** add `DS_VICTORIALOGS` to `__inputs` only if at least one converted panel queries logs (DD `data_source: "logs"` or `data_source: "logs_pattern_stream"`). Add `DS_VICTORIATRACES` only if a panel references traces or you preserve a "Open Traces in Explore" link. Mirror the per-dashboard pattern: `wandb-operator-health.json` declares Metrics only; `wandb-telemetry-overview.json` declares Metrics + Traces. Every input you declare must also be mapped in the dashboard's `datasources:` list in `deploy/telemetry/templates/telemetry-ui.yaml` (Step 9) or its panels error; mapping one the JSON doesn't use is harmless.
+
+**Explanations:** put a full-width (w=24) markdown `text` header panel first: what question the board answers, who it is for, how to read its sections, and the **W&B Namespace** dropdown. Use converted DD `note` widgets as the 8-wide `About: <panel title>` notes. Where a section has no DD note, leave a TODO note for the user rather than inventing explanations.
 
 ### Step 3 — Walk the widget tree
 
-DataDog `widgets` is a flat array of objects, but `definition.type == "group"` widgets contain a nested `widgets` array. Emit a Grafana `row` panel per group, then recurse into its children. For each leaf widget look up the type in `references/widget-mapping.md` and build the matching Grafana panel.
+DataDog `widgets` is a flat array of objects, but `definition.type == "group"` widgets contain a nested `widgets` array. Emit a Grafana `row` panel per group, then recurse into its children. For each leaf widget look up the type in `references/widget-mapping.md` and build the matching Grafana panel. The house panel set is `row`, `stat`, `timeseries`, `table`, `bargauge`, `text`; if the mapping produces anything else (`barchart`, `piechart`, `histogram`, `logs`), keep it but list those panels in the final report so the user can decide.
 
 ### Step 4 — Translate queries
 
-For each `definition.requests[].queries[]` and `definition.requests[].formulas[]`, apply the rules in `references/query-mapping.md`. Drop DD template variables (`$customer-ns`, `$env`, `$cloud_provider`, `$size`, etc.) from filter sets — do not map them to Grafana variables; we follow the no-templating convention.
+For each `definition.requests[].queries[]` and `definition.requests[].formulas[]`, apply the rules in `references/query-mapping.md`. Drop DD template variables (`$customer-ns`, `$env`, `$cloud_provider`, `$size`, etc.) from filter sets — do not map them to Grafana variables. The only variable is the house `namespace` one: add `namespace="$namespace"` to every install-scoped query (W&B app, infra exporters, cAdvisor, KSM). Operator metrics (`controller_runtime_*`, `workqueue_*`, `rest_client_*`) get `job=~"(.*/)?wandb-operator"` instead.
 
 Per-query routing — substitutions take precedence over TODOs:
 
@@ -132,7 +134,7 @@ Before writing, validate the in-memory JSON:
 - `uid == "wandb-<component>"` and matches the planned filename
 - Every panel `datasource.uid` is one of `${DS_VICTORIAMETRICS}`, `${DS_VICTORIALOGS}`, `${DS_VICTORIATRACES}`
 - `tags` contains `"wandb"`, `<component>`, `"observability"`
-- `templating.list` is empty
+- `templating.list` contains only the `namespace` variable, identical to `wandb-application.json`'s
 - No string in any `expr` contains `$customer-ns`, `$env`, `$cloud_provider`, `$size`, `$kube_namespace`, `$kube_deployment`, `$kube_daemon_set`, `$kube_stateful_set`, `$image_tag`, `$kafka.topic.name`, `$helm_chart_name`, or `$helm_chart_version`
 
 ### Step 8 — Write the file
@@ -149,21 +151,26 @@ Dashboard written to deploy/telemetry/dashboards/wandb-<component>.json
 Wire it into the Helm chart manually (this skill does not edit templates):
 
   1. Open deploy/telemetry/templates/telemetry-ui.yaml
-  2. Find the line beginning with:    {{- range $component := list "operator" "api" "mysql"
-  3. Add "<component>" to the list (any position is fine)
-  4. Verify with:    helm template deploy/telemetry/ --set mode=full | grep "uid: wandb-<component>"
-     (--set mode=full is required — the chart's UI templates are gated on telemetry.uiEnabled, which is true only when mode=full. Without the flag, the command renders nothing and the wiring will look broken even when it isn't.)
+  2. Copy an existing `kind: GrafanaDashboard` block (e.g. wandb-operator-health)
+  3. Set metadata.name and spec.uid to wandb-<component>, keep folder: W&B,
+     list every ${DS_...} input the JSON declares under datasources:, and point
+     .Files.Get at "dashboards/wandb-<component>.json"
+  4. Verify with:
+     helm template t deploy/telemetry --set mode=full --set grafana.pluginImage=x | grep "uid: wandb-<component>"
+     (mode=full is required: the UI templates are gated on telemetry.uiEnabled.
+      grafana.pluginImage is required in full mode when rendering the chart standalone.)
 
-Then visually inspect the dashboard in Grafana and address any TODO descriptions left on panels whose source metrics aren't yet scraped.
+Then load it into a live Grafana (deploy/telemetry/dashboards/AGENTS.md, "Verify live")
+and address any TODO descriptions left on panels whose source metrics aren't yet scraped.
 ```
 
-Confirm the `range` line exists before printing — if `grep -n 'range \$component' deploy/telemetry/templates/telemetry-ui.yaml` returns nothing, the template has changed and the reminder needs to be re-derived.
+Confirm the wiring shape before printing — if `grep -c 'kind: GrafanaDashboard' deploy/telemetry/templates/telemetry-ui.yaml` returns 0, the template has changed and the reminder needs to be re-derived.
 
 ## When NOT to use this skill
 
 - The user has a Grafana dashboard already and just wants to edit it — use the file directly.
 - The user wants to add panels to an existing dashboard — open the JSON and edit.
-- The user wants a new dashboard from scratch (no DD source) — write the Grafana JSON directly, following the skeleton above.
+- The user wants a new dashboard from scratch (no DD source) — write the Grafana JSON directly, following `deploy/telemetry/dashboards/AGENTS.md`.
 - The DD source uses log analytics, security signals, RUM, or APM features that have no metric/log equivalent in this stack — flag this up front and ask if a partial port is acceptable.
 
 ## References (load on demand)

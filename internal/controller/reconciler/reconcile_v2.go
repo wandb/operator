@@ -39,6 +39,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -86,8 +87,6 @@ func Reconcile(
 	var err error
 
 	var errorCount int
-
-	wandb.Status.TelemetryStatus = telemetry.SummarizeTelemetryInfraStatus(ctx, client, telemetryConfig)
 
 	/////////////////////////
 	// Retention Finalizer
@@ -172,7 +171,15 @@ func Reconcile(
 		return ctrl.Result{}, nil
 	}
 
-	supportBundleResult := reconcileSupportBundle(ctx, client, wandb, telemetryConfig)
+	statusBefore := wandb.DeepCopy().Status
+	telemetryStatus, telemetryErr := telemetry.SummarizeTelemetryInfraStatus(ctx, client, telemetryConfig)
+	wandb.Status.TelemetryStatus = telemetryStatus
+	if err := updateWandbStatusIfChanged(ctx, client, wandb, statusBefore); err != nil {
+		return ctrl.Result{}, fmt.Errorf("update telemetry status: %w", err)
+	}
+
+	// Run before installation checks so diagnosis and cleanup can proceed even if the install cannot.
+	ctrlResults := []ctrl.Result{reconcileSupportBundle(ctx, client, wandb, telemetryConfig)}
 
 	/////////////////////////
 	// Migrate legacy v1 conversion annotations into typed spec fields
@@ -233,7 +240,6 @@ func Reconcile(
 	/////////////////////////
 	// WandB Status Inference
 	var res ctrl.Result
-	var ctrlResults []ctrl.Result
 
 	if res, err = redisInferStatus(ctx, client, recorder, wandb, redisConditions, redisInfraConn); err != nil {
 		errorCount++
@@ -281,8 +287,6 @@ func Reconcile(
 	}
 	ctrlResults = append(ctrlResults, res)
 
-	ctrlResults = append(ctrlResults, supportBundleResult)
-
 	redisReady := redisAllReady(wandb)
 	mysqlReady := mysqlAllReady(wandb)
 	kafkaReady := wandb.Status.KafkaStatus.Ready
@@ -303,7 +307,12 @@ func Reconcile(
 	}
 	ctrlResults = append(ctrlResults, res)
 
-	return consolidateResults(ctrlResults), nil
+	result := consolidateResults(ctrlResults)
+	// Watch startup already retries missing optional APIs and permissions.
+	if result.RequeueAfter == 0 && telemetryErr != nil && !apimeta.IsNoMatchError(telemetryErr) && !apiErrors.IsForbidden(telemetryErr) {
+		return result, telemetryErr
+	}
+	return result, nil
 }
 
 func consolidateResults(results []ctrl.Result) ctrl.Result {
