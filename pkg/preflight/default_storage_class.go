@@ -65,23 +65,26 @@ func usesManagedStorage(spec *apiv2.WeightsAndBiasesSpec) bool {
 	if spec == nil {
 		return false
 	}
+	if len(spec.MySQL) == 0 || len(spec.Redis) == 0 || len(spec.ObjectStore) == 0 || len(spec.ClickHouse) == 0 {
+		return true
+	}
 	for _, instance := range spec.MySQL {
-		if instance.ManagedMysql != nil {
+		if instance.ExternalMysql == nil {
 			return true
 		}
 	}
 	for _, instance := range spec.Redis {
-		if instance.ManagedRedis != nil {
+		if instance.ExternalRedis == nil {
 			return true
 		}
 	}
 	for _, instance := range spec.ObjectStore {
-		if instance.ManagedObjectStore != nil {
+		if instance.ExternalObjectStore == nil {
 			return true
 		}
 	}
 	for _, instance := range spec.ClickHouse {
-		if instance.ManagedClickHouse != nil {
+		if instance.ExternalClickHouse == nil {
 			return true
 		}
 	}

@@ -32,12 +32,33 @@ func TestDefaultStorageClassCheckTags(t *testing.T) {
 }
 
 func TestRunDefaultStorageClassCheckSkipsExternalInfrastructure(t *testing.T) {
-	spec := &apiv2.WeightsAndBiasesSpec{MySQL: map[string]apiv2.MySQLSpec{
-		apiv2.DefaultInstanceName: {ExternalMysql: &apiv2.MysqlConnection{}},
-	}}
+	spec := externalOnlyStorageSpec()
 	result := RunDefaultStorageClassCheck(context.Background(), spec, Env{})
 	if result.Outcome != OutcomeSkipped || !strings.Contains(result.Message, "no managed infrastructure") {
 		t.Fatalf("result = %+v, want skipped external-only configuration", result)
+	}
+}
+
+func TestRunDefaultStorageClassCheckUsesEffectiveManagedDefaults(t *testing.T) {
+	reader := storageClassReader(t)
+	tests := []struct {
+		name string
+		spec *apiv2.WeightsAndBiasesSpec
+	}{
+		{name: "omitted backend maps", spec: &apiv2.WeightsAndBiasesSpec{}},
+		{name: "empty MySQL instance", spec: func() *apiv2.WeightsAndBiasesSpec {
+			spec := externalOnlyStorageSpec()
+			spec.MySQL[apiv2.DefaultInstanceName] = apiv2.MySQLSpec{}
+			return spec
+		}()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := RunDefaultStorageClassCheck(context.Background(), tt.spec, Env{Reader: reader})
+			if result.Outcome != OutcomeFail || !strings.Contains(result.Message, "requires a default StorageClass") {
+				t.Fatalf("result = %+v, want effective managed backend to require a default StorageClass", result)
+			}
+		})
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 
 const (
 	awsLoadBalancerControllerName = "ingress.k8s.aws/alb"
+	ingressNginxControllerName    = "k8s.io/ingress-nginx"
 	awsTargetTypeAnnotation       = "alb.ingress.kubernetes.io/target-type"
 	awsHealthCheckPathAnnotation  = "alb.ingress.kubernetes.io/healthcheck-path"
 )
@@ -315,7 +316,7 @@ func findControllerWorkload(
 func controllerWorkloadIdentifiers(controllerName string) ([]string, bool) {
 	known := map[string][]string{
 		awsLoadBalancerControllerName:          {"aws-load-balancer-controller"},
-		"k8s.io/ingress-nginx":                 {"ingress-nginx-controller", "ingress-nginx"},
+		ingressNginxControllerName:             {"ingress-nginx/controller"},
 		"nginx.org/ingress-controller":         {"nginx-ingress-controller"},
 		"traefik.io/ingress-controller":        {"traefik"},
 		"haproxy.org/ingress-controller":       {"haproxy-ingress"},
@@ -358,6 +359,9 @@ func controllerWorkloadMatches(
 	if resolvedControllerClass && !unresolvedControllerClass {
 		return false
 	}
+	if controllerName == ingressNginxControllerName && ingressNginxControllerLabelsMatch(labels) {
+		return true
+	}
 	for _, container := range containers {
 		arguments := append(append([]string{}, container.Command...), container.Args...)
 		for _, argument := range arguments {
@@ -373,6 +377,18 @@ func controllerWorkloadMatches(
 		}
 	}
 	return false
+}
+
+func ingressNginxControllerLabelsMatch(labels map[string]string) bool {
+	component := labels["app.kubernetes.io/component"]
+	if component == "" {
+		component = labels["component"]
+	}
+	name := labels["app.kubernetes.io/name"]
+	if name == "" {
+		name = labels["app"]
+	}
+	return strings.EqualFold(component, "controller") && strings.EqualFold(name, "ingress-nginx")
 }
 
 func controllerClassArgument(arguments []string) (string, bool) {

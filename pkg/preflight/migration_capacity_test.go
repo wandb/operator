@@ -124,6 +124,85 @@ func TestRunMigrationCapacityCheckRejectsFragmentedCapacityAroundBoundLegacyPods
 	}
 }
 
+func TestRunMigrationCapacityCheckRejectsSharedEligiblePoolShortfall(t *testing.T) {
+	spec := migrationCapacitySpec(t)
+	deployment := legacyCapacityDeployment("wandb-app-bc", "wandb", 2, "2", "1Gi")
+	deployment.Status.Replicas = 2
+	bound := legacyCapacityPod("legacy-app-bound", "wandb-app-bc", "node-general", "2", "1Gi")
+	pending := legacyCapacityPod("legacy-app-pending", "wandb-app-bc", "", "2", "1Gi")
+	pending.Status.Phase = corev1.PodPending
+	dedicated := migrationCapacityNode("node-dedicated", "4", "4Gi")
+	dedicated.Spec.Taints = []corev1.Taint{{
+		Key: "dedicated", Value: "true", Effect: corev1.TaintEffectNoSchedule,
+	}}
+	reader := migrationCapacityReader(t,
+		migrationCapacityNode("node-general", "4", "4Gi"),
+		dedicated,
+		deployment,
+		bound,
+		pending,
+	)
+
+	result := RunMigrationCapacityCheck(context.Background(), spec, Env{
+		Reader: reader, CRName: "wandb", Namespace: "wandb",
+	})
+	if result.Outcome != OutcomeFail ||
+		!strings.Contains(result.Message, "sharing the same eligible nodes") {
+		t.Fatalf("result = %+v, want shared eligible-node capacity failure", result)
+	}
+}
+
+func TestRunMigrationCapacityCheckReturnsUnknownForPartiallyOverlappingPools(t *testing.T) {
+	spec := migrationCapacitySpec(t)
+	deployment := legacyCapacityDeployment("wandb-app-bc", "wandb", 1, "2", "1Gi")
+	deployment.Status.Replicas = 1
+	pending := legacyCapacityPod("legacy-app-pending", "wandb-app-bc", "", "2", "1Gi")
+	pending.Status.Phase = corev1.PodPending
+	pending.Spec.Tolerations = []corev1.Toleration{{
+		Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "true", Effect: corev1.TaintEffectNoSchedule,
+	}}
+	dedicated := migrationCapacityNode("node-dedicated", "2", "2Gi")
+	dedicated.Spec.Taints = []corev1.Taint{{
+		Key: "dedicated", Value: "true", Effect: corev1.TaintEffectNoSchedule,
+	}}
+	reader := migrationCapacityReader(t,
+		migrationCapacityNode("node-general", "2", "2Gi"),
+		dedicated,
+		deployment,
+		pending,
+	)
+
+	result := RunMigrationCapacityCheck(context.Background(), spec, Env{
+		Reader: reader, CRName: "wandb", Namespace: "wandb",
+	})
+	if result.Outcome != OutcomeUnknown || !strings.Contains(result.Message, "partially overlapping") {
+		t.Fatalf("result = %+v, want partially overlapping pools to be unknown", result)
+	}
+}
+
+func TestRunMigrationCapacityCheckEvaluatesDisjointPoolsIndependently(t *testing.T) {
+	spec := migrationCapacitySpec(t)
+	spec.Tolerations = &[]corev1.Toleration{{
+		Key: "pool", Operator: corev1.TolerationOpEqual, Value: "v2", Effect: corev1.TaintEffectNoSchedule,
+	}}
+	deployment := legacyCapacityDeployment("wandb-app-bc", "wandb", 1, "2", "1Gi")
+	deployment.Spec.Template.Spec.Tolerations = []corev1.Toleration{{
+		Key: "pool", Operator: corev1.TolerationOpEqual, Value: "v1", Effect: corev1.TaintEffectNoSchedule,
+	}}
+	v1Node := migrationCapacityNode("node-v1", "2", "2Gi")
+	v1Node.Spec.Taints = []corev1.Taint{{Key: "pool", Value: "v1", Effect: corev1.TaintEffectNoSchedule}}
+	v2Node := migrationCapacityNode("node-v2", "2", "2Gi")
+	v2Node.Spec.Taints = []corev1.Taint{{Key: "pool", Value: "v2", Effect: corev1.TaintEffectNoSchedule}}
+	reader := migrationCapacityReader(t, v1Node, v2Node, deployment)
+
+	result := RunMigrationCapacityCheck(context.Background(), spec, Env{
+		Reader: reader, CRName: "wandb", Namespace: "wandb",
+	})
+	if result.Outcome != OutcomePass {
+		t.Fatalf("result = %+v, want disjoint eligible node pools to pass independently", result)
+	}
+}
+
 func TestRunMigrationCapacityCheckDoesNotDoubleCountBoundLegacyPods(t *testing.T) {
 	spec := migrationCapacitySpec(t)
 	deployment := legacyCapacityDeployment("wandb-app-bc", "wandb", 1, "1", "1Gi")

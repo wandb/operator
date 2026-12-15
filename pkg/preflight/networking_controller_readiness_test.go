@@ -111,6 +111,22 @@ func TestRunNetworkingControllerReadinessCheckRejectsReadyControllerForDifferent
 	}
 }
 
+func TestRunNetworkingControllerReadinessCheckRejectsReadyIngressDefaultBackend(t *testing.T) {
+	class := ingressClass("nginx", ingressNginxControllerName)
+	controller := controllerDeployment("ingress-nginx", "ingress-nginx-controller", false)
+	defaultBackend := controllerDeployment("ingress-nginx", "ingress-nginx-defaultbackend", true)
+	defaultBackend.Labels["app.kubernetes.io/component"] = "default-backend"
+	defaultBackend.Spec.Template.Spec.Containers[0].Name = "default-backend"
+	defaultBackend.Spec.Template.Spec.Containers[0].Image = "registry.k8s.io/defaultbackend-amd64:1.5"
+
+	reader := newNetworkingReadinessReader(t, class, controller, defaultBackend)
+	result := RunNetworkingControllerReadinessCheck(context.Background(),
+		pointerToSpec(ingressReadinessSpec("nginx", true)), Env{Reader: reader})
+	if result.Outcome != OutcomeFail || !strings.Contains(result.Message, "no ready workload") {
+		t.Fatalf("result = %+v, want ready default backend to be ignored", result)
+	}
+}
+
 func TestRunNetworkingControllerReadinessCheckResolvesEnvironmentBackedControllerClass(t *testing.T) {
 	class := ingressClass("nginx", "k8s.io/ingress-nginx")
 	tests := []struct {
@@ -357,10 +373,17 @@ func controllerDeployment(namespace, name string, ready bool) *appsv1.Deployment
 		status = corev1.ConditionTrue
 		availableReplicas = 1
 	}
+	image := name + ":latest"
+	labels := map[string]string{}
+	if namespace == "ingress-nginx" {
+		image = "registry.k8s.io/ingress-nginx/controller:v1"
+		labels["app.kubernetes.io/name"] = "ingress-nginx"
+		labels["app.kubernetes.io/component"] = "controller"
+	}
 	return &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels},
 		Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-			Containers: []corev1.Container{{Name: "controller", Image: name + ":latest"}},
+			Containers: []corev1.Container{{Name: "controller", Image: image}},
 		}}},
 		Status: appsv1.DeploymentStatus{
 			AvailableReplicas: availableReplicas,

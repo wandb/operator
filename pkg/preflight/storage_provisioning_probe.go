@@ -41,7 +41,7 @@ func RunStorageProvisioningProbeCheck(
 		return NewResult(StorageProvisioningProbeCheck, OutcomeSkipped,
 			"creating storage probe resources is not enabled")
 	}
-	if !storageProvisioningProbeUsesManagedStorage(spec) {
+	if !usesManagedStorage(spec) {
 		return NewResult(StorageProvisioningProbeCheck, OutcomeSkipped,
 			"no managed storage backend is selected")
 	}
@@ -140,36 +140,6 @@ func RunStorageProvisioningProbeCheck(
 	return NewResult(StorageProvisioningProbeCheck, OutcomePass,
 		fmt.Sprintf("StorageClass %q provisioned volume %q for PVC %s/%s%s",
 			storageClass.Name, pvc.Spec.VolumeName, env.Namespace, pvc.Name, modeDetail))
-}
-
-func storageProvisioningProbeUsesManagedStorage(spec *apiv2.WeightsAndBiasesSpec) bool {
-	if spec == nil {
-		return false
-	}
-	if len(spec.MySQL) == 0 || len(spec.Redis) == 0 || len(spec.ObjectStore) == 0 || len(spec.ClickHouse) == 0 {
-		return true
-	}
-	for _, mysql := range spec.MySQL {
-		if mysql.ExternalMysql == nil {
-			return true
-		}
-	}
-	for _, redis := range spec.Redis {
-		if redis.ExternalRedis == nil {
-			return true
-		}
-	}
-	for _, objectStore := range spec.ObjectStore {
-		if objectStore.ExternalObjectStore == nil {
-			return true
-		}
-	}
-	for _, clickHouse := range spec.ClickHouse {
-		if clickHouse.ExternalClickHouse == nil {
-			return true
-		}
-	}
-	return spec.Kafka.ManagedKafka != nil
 }
 
 func storageProvisioningProbeDefaultClasses(classes []storagev1.StorageClass) []storagev1.StorageClass {
