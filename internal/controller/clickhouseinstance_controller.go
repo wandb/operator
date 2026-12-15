@@ -39,7 +39,7 @@ func (r *ClickHouseInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error 
 	r.Client = c
 	b := ctrl.NewControllerManagedBy(mgr).For(&v2.ClickHouseInstance{}).
 		Owns(&corev1.Secret{}, builder.MatchEveryOwner).
-		Watches(&v2.WeightsAndBiases{}, handler.EnqueueRequestsFromMapFunc(instanceRequests("ClickHouseInstance")), builder.WithPredicates(predicate.Funcs{UpdateFunc: storeConsumerChanged}))
+		Watches(&v2.WeightsAndBiases{}, handler.EnqueueRequestsFromMapFunc(instanceRequests("ClickHouseInstance")), builder.WithPredicates(predicate.Funcs{UpdateFunc: instanceParentChanged("ClickHouseInstance")}))
 	for _, root := range []client.Object{&chi.ClickHouseInstallation{}, &chk.ClickHouseKeeperInstallation{}} {
 		if utils.IsRegistered(mgr.GetScheme(), root) {
 			b = b.Owns(root, builder.MatchEveryOwner)

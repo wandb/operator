@@ -1,18 +1,31 @@
 package v2
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// InstanceRef survives removal of a spec key so cleanup cannot lose its target.
-type InstanceRef struct {
-	Name       string         `json:"name"`
-	Namespace  string         `json:"namespace"`
-	UID        types.UID      `json:"uid,omitempty"`
-	CreationID string         `json:"creationID,omitempty"`
-	OnDelete   OnDeletePolicy `json:"onDelete"`
-	Release    OnDeletePolicy `json:"release,omitempty"`
-	Purged     bool           `json:"purged,omitempty"`
+// InstanceReference binds a logical key to one object. CreationID protects
+// retries until the apiserver has assigned a UID.
+type InstanceReference struct {
+	Name       string    `json:"name,omitempty"`
+	Namespace  string    `json:"namespace,omitempty"`
+	UID        types.UID `json:"uid,omitempty"`
+	CreationID string    `json:"creationID,omitempty"`
+}
+
+// InstanceSummary persists through removal of a spec key. Older installations
+// have health fields but no reference until the first successful registration.
+type InstanceSummary struct {
+	Ref                 InstanceReference            `json:"ref,omitempty"`
+	Ready               bool                         `json:"ready"`
+	State               string                       `json:"state,omitempty"`
+	ConnectionSecretRef *corev1.LocalObjectReference `json:"connectionSecretRef,omitempty"`
+	OnDelete            OnDeletePolicy               `json:"onDelete,omitempty"`
+	// Release is the requested action. The instance acknowledges it in status.released.
+	Release OnDeletePolicy `json:"release,omitempty"`
+	// Purged checkpoints the acknowledgement before the instance itself is deleted.
+	Purged bool `json:"purged,omitempty"`
 }
 
 // InstanceInputs identifies the requesting installation and its resolved, non-secret inputs.
@@ -29,9 +42,10 @@ type InstanceInputs struct {
 }
 
 type InstanceStatus struct {
-	WBInfraStatus      `json:",inline"`
-	ObservedGeneration int64                `json:"observedGeneration,omitempty"`
-	Resources          map[string]types.UID `json:"resources,omitempty"`
-	Adopted            bool                 `json:"adopted,omitempty"`
-	Released           OnDeletePolicy       `json:"released,omitempty"`
+	WBInfraStatus       `json:",inline"`
+	ConnectionSecretRef *corev1.LocalObjectReference `json:"connectionSecretRef,omitempty"`
+	ObservedGeneration  int64                        `json:"observedGeneration,omitempty"`
+	Resources           map[string]types.UID         `json:"resources,omitempty"`
+	Adopted             bool                         `json:"adopted,omitempty"`
+	Released            OnDeletePolicy               `json:"released,omitempty"`
 }

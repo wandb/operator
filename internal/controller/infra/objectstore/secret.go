@@ -52,12 +52,23 @@ func (c ConnInfo) ToSecretData() map[string]string {
 // the rest are optional (external configs omit provider-dependent keys).
 func (c ConnInfo) ToObjectStoreConnection(secretName string, requireAll bool) *apiv2.ObjectStoreConnection {
 	data := c.ToSecretData()
+	return selectors(secretName, requireAll, func(key string) bool { _, ok := data[key]; return ok })
+}
 
+// ConnectionFromSummary uses the same keys as the writer. Resolve reads the
+// Secret once and treats missing provider-specific keys as absent.
+func ConnectionFromSummary(status apiv2.InstanceSummary) *apiv2.ObjectStoreConnection {
+	if status.ConnectionSecretRef == nil || status.ConnectionSecretRef.Name == "" {
+		return nil
+	}
+	return selectors(status.ConnectionSecretRef.Name, false, func(string) bool { return true })
+}
+
+func selectors(secretName string, requireAll bool, has func(string) bool) *apiv2.ObjectStoreConnection {
 	sel := func(key string) apiv2.ValueOrSecret {
 		optional := !requireAll && !connectionRequiredKeys[key]
 		return apiv2.ValueFromSecret(secretName, key, optional)
 	}
-	has := func(key string) bool { _, ok := data[key]; return ok }
 
 	conn := &apiv2.ObjectStoreConnection{}
 	if has("url") {
@@ -157,6 +168,10 @@ func Resolve(
 	// A half-configured pair silently picks the wrong credential mode downstream.
 	if (info.AccessKey == "") != (info.SecretKey == "") {
 		return ConnInfo{}, fmt.Errorf("object store access key and secret key must be configured together")
+	}
+	if info.AccessKey == "" {
+		info.AccessKeyRef = corev1.SecretKeySelector{}
+		info.SecretKeyRef = corev1.SecretKeySelector{}
 	}
 	if info.Path, err = resolver.ValueOrSecret(ctx, conn.Path); err != nil {
 		return ConnInfo{}, err

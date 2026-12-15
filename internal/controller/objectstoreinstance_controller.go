@@ -38,7 +38,7 @@ func (r *ObjectStoreInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error
 	r.Client = c
 	b := ctrl.NewControllerManagedBy(mgr).For(&v2.ObjectStoreInstance{}).
 		Owns(&corev1.Secret{}, builder.MatchEveryOwner).
-		Watches(&v2.WeightsAndBiases{}, handler.EnqueueRequestsFromMapFunc(instanceRequests("ObjectStoreInstance")), builder.WithPredicates(predicate.Funcs{UpdateFunc: instanceParentChanged}))
+		Watches(&v2.WeightsAndBiases{}, handler.EnqueueRequestsFromMapFunc(instanceRequests("ObjectStoreInstance")), builder.WithPredicates(predicate.Funcs{UpdateFunc: instanceParentChanged("ObjectStoreInstance")}))
 	if utils.IsRegistered(mgr.GetScheme(), &seaweed.Seaweed{}) {
 		b = b.Owns(&seaweed.Seaweed{}, builder.MatchEveryOwner)
 	}

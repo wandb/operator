@@ -52,8 +52,8 @@ func DefaultBucketConnection(wandb *apiv2.WeightsAndBiases) (BucketConnection, e
 		return BucketConnection{}, fmt.Errorf("default object store connection is not available yet")
 	}
 	conn := BucketConnection{
-		URL:    status.Connection.URL.SecretKeyRef(),
-		Region: status.Connection.Region.SecretKeyRef(),
+		URL:    status.ConnectionKey("url", false),
+		Region: status.ConnectionKey("Region", true),
 	}
 	if conn.URL == nil {
 		return BucketConnection{}, fmt.Errorf("default object store connection has no url secret")

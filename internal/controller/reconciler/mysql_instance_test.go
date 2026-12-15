@@ -33,7 +33,7 @@ func TestMySQLInstanceExternalCredentials(t *testing.T) {
 	out := &corev1.Secret{}
 	key := client.ObjectKey{Namespace: w.Namespace, Name: "wandb-mysql-connection"}
 	require.NoError(t, c.Get(ctx, key, out))
-	require.True(t, soleOwner(out, w.Status.InfraInstances[id].UID))
+	require.True(t, soleOwner(out, w.Status.MySQLStatus["default"].Ref.UID))
 	require.NoError(t, c.Delete(ctx, w))
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(w), w))
 	_, err := releaseInstances(ctx, c, w)

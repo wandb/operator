@@ -54,7 +54,7 @@ func (s *redisService) claims(ctx context.Context, topology string) error {
 			return fmt.Errorf("unverified Redis StatefulSet %s", name)
 		}
 		i.Status.Resources[id] = sts.UID
-	} else if s.ref.Release == v2.PurgeOnDelete {
+	} else if s.release == v2.PurgeOnDelete {
 		delete(i.Status.Resources, id)
 	}
 	// A leftover standalone claim is evidence of an earlier installation even when its CR is missing.
@@ -118,7 +118,7 @@ func (s *redisService) claims(ctx context.Context, topology string) error {
 			return fmt.Errorf("unverified Redis claim %s", pvc.Name)
 		}
 		i.Status.Resources[key] = pvc.UID
-		if !labelled && s.ref.Release == "" && i.Status.Adopted {
+		if !labelled && s.release == "" && i.Status.Adopted {
 			original := pvc.DeepCopy()
 			if pvc.Labels == nil {
 				pvc.Labels = map[string]string{}
@@ -129,7 +129,7 @@ func (s *redisService) claims(ctx context.Context, topology string) error {
 			}
 		}
 	}
-	if s.ref.Release != v2.PurgeOnDelete {
+	if s.release != v2.PurgeOnDelete {
 		for id := range i.Status.Resources {
 			if strings.HasPrefix(id, "PersistentVolumeClaim/") && !seen[id] {
 				return fmt.Errorf("recorded Redis claim %s disappeared", id)

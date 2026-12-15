@@ -85,14 +85,7 @@ func Reconcile(
 	if isFlaggedForDeletion && !wandb.GetDeletionTimestamp().IsZero() {
 		if ctrlqueue.ContainsString(wandb.GetFinalizers(), CleanupFinalizer) {
 
-			done, err := releaseRedisInstances(ctx, client, wandb)
-			if err != nil {
-				return ctrl.Result{}, err
-			}
-			if !done {
-				return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
-			}
-			done, err = releaseInstances(ctx, client, wandb)
+			done, err := releaseInstances(ctx, client, wandb)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -137,9 +130,6 @@ func Reconcile(
 	}
 
 	if err := reconcileInstances(ctx, client, wandb, nil); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := reconcileRedisInstances(ctx, client, wandb, nil); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -190,10 +180,6 @@ func Reconcile(
 	// Write Infra State
 	// A status update returns the persisted CR, which lacks in-memory manifest sizing.
 	sizedSpec := wandb.Spec
-	if err := reconcileRedisInstances(ctx, client, wandb, &manifest); err != nil {
-		return ctrl.Result{}, err
-	}
-	wandb.Spec = sizedSpec
 	if err := reconcileInstances(ctx, client, wandb, &manifest); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -217,7 +203,7 @@ func Reconcile(
 
 	redisReady := redisAllReady(wandb)
 	mysqlReady := mysqlAllReady(wandb)
-	kafkaReady := wandb.Status.KafkaStatus.Ready
+	kafkaReady := wandb.Status.KafkaStatus != nil && wandb.Status.KafkaStatus.Ready
 	objectStoreReady := objectStoreAllReady(wandb)
 	clickHouseReady := clickHouseAllReady(wandb)
 
@@ -340,7 +326,7 @@ func ReconcileWandbManifest(
 
 	redisReady := redisAllReady(wandb)
 	mysqlReady := mysqlAllReady(wandb)
-	kafkaReady := wandb.Status.KafkaStatus.Ready
+	kafkaReady := wandb.Status.KafkaStatus != nil && wandb.Status.KafkaStatus.Ready
 	objectStoreReady := objectStoreAllReady(wandb)
 	clickHouseReady := clickHouseAllReady(wandb)
 
@@ -1329,9 +1315,9 @@ func resolveCRFieldSecretSelector(obj any, path string) (corev1.SecretKeySelecto
 
 // allInstancesReady reports whether every instance (managed or external) has a
 // ready status.
-func allInstancesReady[S any, T any](specs map[string]S, statuses map[string]T, ready func(T) bool) bool {
+func allInstancesReady[S any](specs map[string]S, statuses map[string]apiv2.InstanceSummary) bool {
 	for key := range specs {
-		if !ready(statuses[key]) {
+		if !statuses[key].Ready {
 			return false
 		}
 	}
@@ -1339,19 +1325,19 @@ func allInstancesReady[S any, T any](specs map[string]S, statuses map[string]T, 
 }
 
 func redisAllReady(wandb *apiv2.WeightsAndBiases) bool {
-	return allInstancesReady(wandb.Spec.Redis, wandb.Status.RedisStatus, func(s apiv2.RedisInfraStatus) bool { return s.Ready })
+	return allInstancesReady(wandb.Spec.Redis, wandb.Status.RedisStatus)
 }
 
 func mysqlAllReady(wandb *apiv2.WeightsAndBiases) bool {
-	return allInstancesReady(wandb.Spec.MySQL, wandb.Status.MySQLStatus, func(s apiv2.MysqlInfraStatus) bool { return s.Ready })
+	return allInstancesReady(wandb.Spec.MySQL, wandb.Status.MySQLStatus)
 }
 
 func objectStoreAllReady(wandb *apiv2.WeightsAndBiases) bool {
-	return allInstancesReady(wandb.Spec.ObjectStore, wandb.Status.ObjectStoreStatus, func(s apiv2.ObjectStoreInfraStatus) bool { return s.Ready })
+	return allInstancesReady(wandb.Spec.ObjectStore, wandb.Status.ObjectStoreStatus)
 }
 
 func clickHouseAllReady(wandb *apiv2.WeightsAndBiases) bool {
-	return allInstancesReady(wandb.Spec.ClickHouse, wandb.Status.ClickHouseStatus, func(s apiv2.ClickHouseInfraStatus) bool { return s.Ready })
+	return allInstancesReady(wandb.Spec.ClickHouse, wandb.Status.ClickHouseStatus)
 }
 
 // recordInfraStateMetrics publishes the current state of each dependency as
@@ -1370,7 +1356,7 @@ func recordInfraStateMetrics(wandb *apiv2.WeightsAndBiases) {
 	for key, s := range wandb.Status.ClickHouseStatus {
 		wmetrics.SetInfraState(ns, name, "clickhouse", key, s.State)
 	}
-	if wandb.Spec.Kafka.ManagedKafka != nil {
+	if wandb.Spec.Kafka.ManagedKafka != nil && wandb.Status.KafkaStatus != nil {
 		wmetrics.SetInfraState(ns, name, "kafka", "", wandb.Status.KafkaStatus.State)
 	}
 }

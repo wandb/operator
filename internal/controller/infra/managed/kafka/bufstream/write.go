@@ -176,12 +176,12 @@ func resolveStorage(
 	wandb *apiv2.WeightsAndBiases,
 	spec *apiv2.ManagedKafkaSpec,
 ) (objectstore.ConnInfo, bool, error) {
-	status, ok := apiv2.ResolveInstance(wandb.Status.ObjectStoreStatus, bufstreamObjectStoreInstance)
+	status, ok := apiv2.ResolveSummary(wandb.Status.ObjectStoreStatus, bufstreamObjectStoreInstance)
 	if !ok || !status.Ready {
 		return objectstore.ConnInfo{}, false, nil
 	}
 
-	connInfo, err := objectstore.Resolve(ctx, cl, spec.Namespace, &status.Connection)
+	connInfo, err := objectstore.Resolve(ctx, cl, spec.Namespace, objectstore.ConnectionFromSummary(status))
 	if err != nil {
 		return objectstore.ConnInfo{}, true, err
 	}

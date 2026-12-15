@@ -11,7 +11,6 @@ import (
 	externalch "github.com/wandb/operator/internal/controller/infra/external/clickhouse"
 	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity"
 	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity/keeper"
-	"github.com/wandb/operator/pkg/utils"
 	chk "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse-keeper.altinity.com/v1"
 	chi "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
 	altinitytypes "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/common/types"
@@ -48,12 +47,11 @@ func planClickHouse(w *v2.WeightsAndBiases, key string, m *manifest.Manifest) (I
 
 func (s clickHouseService) instance() Instance {
 	return Instance{
-		Object:     s.ClickHouseInstance,
-		Kind:       "ClickHouseInstance",
-		Inputs:     &s.Spec.InstanceInputs,
-		State:      &s.Status.InstanceStatus,
-		Connection: s.Status.Connection,
-		managed:    s.Spec.Managed != nil,
+		Object:  s.ClickHouseInstance,
+		Kind:    "ClickHouseInstance",
+		Inputs:  &s.Spec.InstanceInputs,
+		State:   &s.Status,
+		managed: s.Spec.Managed != nil,
 	}
 }
 
@@ -100,9 +98,9 @@ func (s clickHouseService) provision(ctx context.Context, c client.Client, w *v2
 		cond := externalch.WriteState(ctx, c, obj, key, conn)
 		cond, output := externalch.ReadState(ctx, c, w, key, cond)
 		if output != nil {
-			obj.Status.Connection = *output
+			obj.Status.ConnectionSecretRef = connectionSecretRef(output.URL)
 		}
-		externalStatus(&obj.Status.InstanceStatus, obj.Generation, cond, output != nil)
+		externalStatus(&obj.Status, obj.Generation, cond, output != nil && obj.Status.ConnectionSecretRef != nil)
 		return nil
 	}
 	cfg := instanceConfig(obj.Spec.Images)
@@ -111,10 +109,12 @@ func (s clickHouseService) provision(ctx context.Context, c client.Client, w *v2
 	observed, conn := altinity.ReadState(ctx, c, nn, obj)
 	cond = append(cond, observed...)
 	cond = append(cond, keeper.ReadState(ctx, c, altinity.KeeperNsName(obj.Spec.Managed))...)
-	status, _, _ := altinity.ComputeStatus(ctx, true, old, cond, utils.Coalesce(conn, &obj.Status.Connection), gen)
-	obj.Status.WBInfraStatus = status.WBInfraStatus
-	obj.Status.Connection = status.Connection
-	obj.Status.Ready = obj.Status.Ready && conn != nil
+	status, _, _ := altinity.ComputeStatus(ctx, true, old, cond, gen)
+	obj.Status.WBInfraStatus = status
+	if conn != nil {
+		obj.Status.ConnectionSecretRef = connectionSecretRef(conn.URL)
+	}
+	obj.Status.Ready = status.Ready && conn != nil && obj.Status.ConnectionSecretRef != nil
 	return nil
 }
 

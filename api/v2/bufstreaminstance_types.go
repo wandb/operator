@@ -7,11 +7,6 @@ type BufstreamInstanceSpec struct {
 	Managed        *ManagedKafkaSpec `json:"managed,omitempty"`
 }
 
-type BufstreamInstanceStatus struct {
-	InstanceStatus `json:",inline"`
-	Connection     KafkaConnection `json:"connection,omitempty"`
-}
-
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=bufstreaminstances,scope=Namespaced
@@ -22,8 +17,8 @@ type BufstreamInstanceStatus struct {
 type BufstreamInstance struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
-	Spec              BufstreamInstanceSpec   `json:"spec"`
-	Status            BufstreamInstanceStatus `json:"status,omitempty"`
+	Spec              BufstreamInstanceSpec `json:"spec"`
+	Status            InstanceStatus        `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true

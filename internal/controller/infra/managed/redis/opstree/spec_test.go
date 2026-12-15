@@ -107,7 +107,7 @@ func redisScheme() *runtime.Scheme {
 
 func testRedisInstance(w *apiv2.WeightsAndBiases) *apiv2.RedisInstance {
 	return &apiv2.RedisInstance{ObjectMeta: metav1.ObjectMeta{Name: "redis", Namespace: w.Namespace}, Spec: apiv2.RedisInstanceSpec{
-		Managed: w.Spec.Redis[apiv2.DefaultInstanceName].ManagedRedis, Images: ResolveImages(nil, ""),
+		Managed: w.Spec.Redis[apiv2.DefaultInstanceName].ManagedRedis, InstanceInputs: apiv2.InstanceInputs{Images: ResolveImages(nil, "")},
 	}}
 }
 

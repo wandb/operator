@@ -98,8 +98,7 @@ func createTopicIdempotent(ctx context.Context, admin *kadm.Client, topicName st
 // resolveKafkaBootstrap reads the managed Kafka connection secret to obtain the
 // in-cluster broker host:port used by the admin client.
 func resolveKafkaBootstrap(ctx context.Context, cl client.Client, wandb *apiv2.WeightsAndBiases) (string, error) {
-	conn := wandb.Status.KafkaStatus.Connection
-	ref := conn.Host.SecretKeyRef()
+	ref := wandb.Status.KafkaStatus.ConnectionKey("Host", false)
 	if ref == nil || ref.Name == "" {
 		return "", fmt.Errorf("kafka connection secret not set in status")
 	}

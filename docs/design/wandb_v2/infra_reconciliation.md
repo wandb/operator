@@ -14,16 +14,15 @@ and data, and blocks W&B deletion until ownership is verified. Customers
 keep the same W&B CR and server version.
 
 For [retention](resource_retention.md), each instance owns its service
-resources and records their UIDs and claims locally. W&B keeps a reference,
-policy and dependencies for each instance. **No instance is a Kubernetes
-dependent of W&B.** This protects detach during controller downtime. Direct
-deletion of an instance can have a separate, optional guard.
+resources and records their UIDs and claims locally. W&B keeps one
+summary per instance. **No instance is a Kubernetes dependent of W&B.**
+This protects detach during controller downtime. The current admission
+guard covers deletion of W&B. Direct instance deletion is separate work.
 
-I propose **a pre-GA change to the v2 status contract** once readers are
-ready. Application summaries can ship independently of the infrastructure
-controllers. With one connection Secret reference per instance and basic
-retention records, the estimated median status drops from 16,947 to 3,332
-bytes. Separate controllers isolate retries.
+The [pre-GA status change](#v2-compatibility-contract) replaces individual
+connection selectors with one Secret reference. **Update WSM and the copy
+bundled with Watchtower before release.** Reducing Application status is
+a separate proposal. The estimates below model both changes together.
 
 ## Implemented service controllers
 
@@ -49,21 +48,20 @@ order. For example, [ClickHouse](../../../internal/controller/reconciler/clickho
 stops Keeper after the server is gone, and [Bufstream](../../../internal/controller/reconciler/bufstream_instance.go)
 removes its broker before etcd.
 
-MySQL, ObjectStore, ClickHouse and Bufstream share the
-[adoption and release checks](../../../internal/controller/reconciler/instance_reconcile.go)
-and [resource inventory](../../../internal/controller/reconciler/instance_inventory.go).
-They record provider and volume UIDs in instance status. An external instance
-owns only the generated connection Secret. The inventory checks direct
-beta ownership before transfer. It only accepts an ownerless
+All five services share [registration and deletion checks](../../../internal/controller/reconciler/instances.go)
+and the [adoption and release protocol](../../../internal/controller/reconciler/instance_reconcile.go).
+Each records provider and volume UIDs in instance status. Redis discovers its
+own topology and claims. The other four share a [resource inventory](../../../internal/controller/reconciler/instance_inventory.go).
+An external instance owns only the generated connection Secret. The inventory
+checks direct beta ownership before transfer. It only accepts an ownerless
 MOCO password Secret alongside a verified cluster, matching installation
 labels and both password keys. Seaweed retains ownership of its S3 config.
 
-W&B stores `status.infraInstances` keyed by `Kind/key` and
-`status.redisInstances` keyed by Redis instance name. Each service summary
-still publishes state, readiness and connection selectors. Detailed provider
-conditions live on the instance. The two reference maps add 1,434 bytes to
-the generated W&B CRD YAML relative to `9067529b`. The larger status
-reduction discussed below remains a proposal.
+W&B stores each instance's identity, deletion policy, readiness and connection
+Secret reference in one [summary](../../../api/v2/infra_instance_types.go).
+Detailed conditions and resource identities stay on the instance. Consolidation
+reduced the generated W&B CRD from 387,617 to 334,733 bytes of YAML with
+the same v2 spec schema. Individual installations vary in size.
 
 ClickHouse and Bufstream bind to the UID of their selected object store.
 The [DELETE guard](../../../internal/webhook/v2/instance_retention.go)
@@ -273,9 +271,9 @@ will require a way to resolve those inputs for its parent kind.
    Check the recorded UID, current desired inputs, `observedGeneration` and
    readiness before advancing. Handle deletion, replacement and connection
    changes even if readiness stays true. Coalesce ordinary changes into one
-   parent status update per pass, skipping unchanged results. Keep durable
-   cleanup checkpoints separate. Filter detail-only updates after the
-   corresponding status summary ships.
+   parent status update per pass, skipping unchanged results. Preserve the
+   registration and release fields when refreshing health. Filter updates
+   to provider details that do not affect the parent summary.
 
 ### Deletion is an explicit handoff
 
@@ -308,78 +306,59 @@ operator-created instances without rewriting user spec or requiring users
 to apply child manifests. No reference-based spec or new API version is
 needed for this proposal.
 
-**The proposed status change breaks readers of detailed fields.** This
-example shows the parent summaries for one Application and one MySQL
-instance. Other status fields are omitted for clarity.
+### Infrastructure status
+
+The pre-GA status contract changes for all five services. The maps
+`mysqlStatus`, `redisStatus`, `objectStoreStatus` and `clickhouseStatus` keep
+the keys from the spec. The singleton `kafkaStatus` describes a
+`BufstreamInstance` directly. Existing `ready` and `state` paths are stable.
+Application and telemetry status are unchanged.
 
 ```yaml
 status:
-  observedGeneration: 12
-  ready: true
-  wandb:
-    applications:
-      api: {ready: true}
   mysqlStatus:
     default:
+      ref: {name: wandb-mysql, namespace: ml, uid: i-21}
+      onDelete: detach
       ready: true
       state: Healthy
       connectionSecretRef: {name: wandb-mysql-connection}
 ```
 
-- Keep installation conditions, readiness, migration and init progress,
-  networking, telemetry, generated Secret references and support tooling.
-  Preserve the four keyed `*Status` maps and flat `kafkaStatus`, so the
-  [kubectl columns](../../../api/v2/weightsandbiases_types.go#L31-L38) and
-  Watchtower's `backend/api/crstatus/crstatus.go` retain their state paths.
-- Stop mirroring workload details into `status.wandb.applications`. Read them
-  from the Application. Keep provider conditions, generation and rotation
-  details on each instance. Report blockers in the parent Ready condition.
-- Replace per-field `connection` selectors with one reference to the generated
-  Secret in the W&B namespace. Define required and optional keys per service.
-  Consumers must handle absent optional keys, including TLS and ClickHouse
-  topology. A missing required output blocks readiness. Keep customer-supplied
-  Secret references in spec. Never copy credential values into status.
-- Keep [`status.retention`](resource_retention.md#how-the-operator-recognizes-its-resources)
-  separate from health summaries. Preserve verified UIDs, dependencies,
-  retired instances and pending work across upgrades, status writes and
-  retries. Loss of a health field never authorizes deletion.
+- W&B reserves `ref.creationID` before creation. It replaces that token with
+  the verified instance UID. An old beta health entry alone cannot authorize
+  adoption or deletion.
+- The instance publishes `connectionSecretRef` for its generated Secret in
+  the W&B namespace. W&B projects the reference and health only after
+  adoption at the current instance generation. Credentials stay in Secrets.
+  The [pod resolver](../../../internal/controller/reconciler/pods.go) also
+  handles older manifests that read dotted ClickHouse topology fields.
+- Removing a key sets `state: Retired` and clears readiness and the Secret
+  reference. W&B keeps the UID and last effective policy for cleanup.
+  Health updates preserve these fields and any release checkpoints.
+- During deletion, W&B requests `release` on the summary and waits for
+  `status.released` on the instance. W&B records `purged: true` before
+  deleting an empty instance so retries can distinguish a completed purge
+  from an unexpected loss.
 
-## Rollout and decision gates
+## Release prerequisites
 
-1. **Prepare readers first.** Add optional status fields to the CRD. Teach
-   WSM (`pkg/appadmin/mysql.go`), including the version in Watchtower, to
-   read the new Secret reference and fall back to old selectors on older
-   clusters. Share key mappings across [pod configuration](../../../internal/controller/reconciler/pods.go#L233-L340),
-   [custom CAs](../../../internal/controller/reconciler/custom_ca.go),
-   [support bundles](../../../internal/observability/supportbundle/workload.go)
-   and provider dependencies. Test published manifests that use dotted
-   [ClickHouse status paths](../../../hack/testing-manifests/server-manifest/0.86.0/manifest.yaml#L409-L418).
-   Resolve those inputs through the connection mapping so old manifests
-   continue to work. Audit dashboards, scripts and Application detail readers.
-2. **Switch writers before GA if approved.** Publish the changed paths and
-   minimum reader versions. Batch ordinary status writes. Reduce Application
-   entries first. Switch each provider to its summary as its instance
-   controller takes over in the following step. Avoid permanent dual
-   publication. If the status break is deferred, keep publishing the current
-   fields and measure the cost.
-3. **Pilot Redis with two keys.** Cover standalone, replication, Sentinel
-   and external mode. Redis has no object store dependency. Stop the legacy
-   writer before [transferring ownership](resource_retention.md#upgrades-and-recovery).
-   Do not promise installation-wide detach until all legacy owner paths are
-   gone. Require zero unrelated provider passes on retry, zero provider
-   writes on Application-only changes and correct Secret rotation. Measure
-   writes, conflicts and bytes across parent and children. Test shared stores,
-   mixed policies and [retention scenarios](resource_retention.md#acceptance-criteria)
-   before expanding.
-4. **Prove direct upgrades from both betas.** The
-   [upgrade matrix](resource_retention.md#beta-upgrade-matrix) must pass
-   from beta.9 and beta.10 before enabling this design for existing installs.
-   Test unchanged manifests and defaults, v1 round trips, new readers on old
-   status and missing or stale summaries. Keep the legacy status available
-   until each service's inventory and replacement outputs are verified.
-   Helm rollback leaves the newer CRD installed. Keep old fields optional
-   while a supported rollback target writes them. Once ownership transfer
-   starts, recovery requires a migration-aware manager. Retire obsolete
-   fields only after the rollback window closes and schema removal is
-   explicitly approved.
-
+1. **Update WSM and Watchtower before shipping.** WSM's MySQL admin commands
+   in `pkg/appadmin/mysql.go` read `status.mysqlStatus.default.connection`.
+   Update WSM to read `status.mysqlStatus.default.connectionSecretRef.name`
+   in the W&B namespace, then refresh the WSM version bundled with Watchtower.
+   Read `Host`, `Port`, `Database`, `Username` and `Password` from the Secret.
+   Preserve optional `Tls`, `SslCa`, `SslCert` and `SslKey` handling. Fall back
+   to the old selectors for beta.9 and beta.10. Test both shapes with TLS,
+   without TLS and while a connection is pending. The operator publishes
+   only the new shape.
+2. **Validate both direct upgrades.** Run the
+   [upgrade matrix](resource_retention.md#beta-upgrade-matrix) against
+   beta.9 and beta.10. Check v1 conversion, old manifests, data and resource
+   identity, mixed deletion policies, shared stores and interrupted adoption.
+   Helm rollback leaves the newer CRD installed. Prevent a beta writer
+   from restarting after transfer begins.
+3. **Verify installation-wide retention.** Cover manifest Secrets and
+   the [remaining migration safeguards](resource_retention.md#upgrades-and-recovery).
+   Measure status size, writes, retries and conflicts before deciding whether
+   to reduce Application entries.

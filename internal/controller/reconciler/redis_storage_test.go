@@ -60,7 +60,7 @@ func TestRedisClaimInventory(t *testing.T) {
 				require.Equal(t, parent.Name, p.Labels[common.WandbNameLabel])
 			}
 			require.NoError(t, c.Delete(ctx, sts))
-			s.ref.Release = v2.PurgeOnDelete
+			s.release = v2.PurgeOnDelete
 			require.NoError(t, s.claims(ctx, tc.topology))
 			_, err := s.purge(ctx)
 			require.NoError(t, err)
@@ -82,7 +82,7 @@ func TestRedisClaimConflicts(t *testing.T) {
 	pvc.UID = "new"
 	i.Status.Resources = map[string]types.UID{"Redis/cache": "provider", "PersistentVolumeClaim/" + pvc.Name: "original"}
 	parent := &v2.WeightsAndBiases{ObjectMeta: metav1.ObjectMeta{Name: "pilot", Namespace: "default"}}
-	s := redisService{instance: i, parent: parent, ref: v2.InstanceRef{Release: v2.PurgeOnDelete}}
+	s := redisService{instance: i, parent: parent, release: v2.PurgeOnDelete}
 	check := func(msg string) {
 		s.Client = fake.NewClientBuilder().WithObjects(pvc).Build()
 		require.ErrorContains(t, s.claims(ctx, redisStandalone), msg)

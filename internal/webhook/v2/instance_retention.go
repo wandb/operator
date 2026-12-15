@@ -3,9 +3,7 @@ package v2
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"slices"
 
 	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/reconciler"
@@ -34,28 +32,6 @@ func (g instanceDeleteGuard) Handle(ctx context.Context, req admission.Request) 
 	}
 	if err := reconciler.CheckInstanceDeletion(ctx, g.reader, w); err != nil {
 		return admission.Denied(err.Error())
-	}
-	if len(w.Spec.Redis) == 0 && len(w.Status.RedisInstances) == 0 && len(w.Status.InfraInstances) == 0 {
-		return admission.Allowed("no service instances")
-	}
-	if !slices.Contains(w.Finalizers, reconciler.CleanupFinalizer) {
-		return admission.Denied("waiting for the W&B cleanup finalizer")
-	}
-	for key := range w.Spec.Redis {
-		if w.Status.RedisInstances[key].UID == "" {
-			return admission.Denied(fmt.Sprintf("waiting for Redis %q to be registered", key))
-		}
-	}
-	for key, ref := range w.Status.RedisInstances {
-		i := &v2.RedisInstance{}
-		if err := g.reader.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, i); err != nil {
-			return admission.Errored(http.StatusConflict, err)
-		}
-		if ref.UID == "" || ref.UID != i.UID || i.Spec.InstallationUID != w.UID || i.Spec.Key != key ||
-			i.Spec.Installation != w.Name || i.Spec.InstallationNamespace != w.Namespace || !i.Status.Adopted ||
-			len(i.OwnerReferences) > 0 || !i.DeletionTimestamp.IsZero() || i.Status.Released != "" {
-			return admission.Denied(fmt.Sprintf("Redis %q ownership transfer is incomplete, retry deletion after adoption", key))
-		}
 	}
 	return admission.Allowed("service instances are independent")
 }

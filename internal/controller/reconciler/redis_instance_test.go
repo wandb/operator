@@ -87,7 +87,7 @@ func TestRedisInstances(t *testing.T) {
 		second.ManagedRedis.RetentionPolicy = &v2.RetentionPolicy{OnDelete: v2.PurgeOnDelete}
 		second.ManagedRedis.Sentinel.Config.MasterName = "custom"
 		w := parent(t, "two", map[string]v2.RedisSpec{"default": managed("cache"), "reports": second})
-		require.NoError(t, reconcileRedisInstances(ctx, c, w, m))
+		require.NoError(t, reconcileInstances(ctx, c, w, m))
 		for _, name := range []string{"cache", "reports"} {
 			reconcile(t, name)
 			i := reconcile(t, name)
@@ -125,7 +125,7 @@ func TestRedisInstances(t *testing.T) {
 		first := instance(t, "cache")
 		w.Spec.Size = v2.SizeSmall
 		require.NoError(t, c.Update(ctx, w))
-		require.NoError(t, reconcileRedisInstances(ctx, c, w, m))
+		require.NoError(t, reconcileInstances(ctx, c, w, m))
 		require.Equal(t, first.UID, reconcile(t, "cache").UID)
 		require.NoError(t, c.Delete(ctx, w))
 		require.NoError(t, c.Get(ctx, key(w.Name), w))
@@ -146,7 +146,7 @@ func TestRedisInstances(t *testing.T) {
 					require.NoError(t, c.Delete(ctx, sts))
 				}
 			}
-			done, err := releaseRedisInstances(ctx, c, w)
+			done, err := releaseInstances(ctx, c, w)
 			require.NoError(t, err)
 			if done {
 				break
@@ -154,12 +154,20 @@ func TestRedisInstances(t *testing.T) {
 			for _, name := range []string{"cache", "reports"} {
 				child := &v2.RedisInstance{}
 				if c.Get(ctx, key(name), child) == nil {
+					if !child.DeletionTimestamp.IsZero() {
+						require.Equal(t, v2.PurgeOnDelete, child.Status.Released)
+						require.True(t, w.Status.RedisStatus[child.Spec.Key].Purged)
+						require.Equal(t, []string{metav1.FinalizerDeleteDependents}, child.Finalizers)
+						child.Finalizers = nil
+						require.NoError(t, c.Update(ctx, child))
+						continue
+					}
 					_, err := ReconcileRedis(ctx, c, child)
 					require.NoError(t, err)
 				}
 			}
 		}
-		done, err := releaseRedisInstances(ctx, c, w)
+		done, err := releaseInstances(ctx, c, w)
 		require.NoError(t, err)
 		require.True(t, done)
 		require.True(t, apierrors.IsNotFound(c.Get(ctx, key(pvc.Name), &corev1.PersistentVolumeClaim{})))
@@ -185,7 +193,7 @@ func TestRedisInstances(t *testing.T) {
 			require.NoError(t, ctrl.SetControllerReference(w, obj, scheme))
 			require.NoError(t, c.Create(ctx, obj))
 		}
-		require.NoError(t, reconcileRedisInstances(ctx, c, w, nil))
+		require.NoError(t, reconcileInstances(ctx, c, w, nil))
 		pvc := testRedisPVC("data-legacy-0", "legacy")
 		createWorkload(t, old, pvc)
 		initial := reconcile(t, "legacy")
@@ -200,7 +208,7 @@ func TestRedisInstances(t *testing.T) {
 		sized := manifest.Manifest{Redis: map[string]manifest.InfraConfig{"default": {Sizing: map[v2.Size]manifest.SizingConfig{v2.SizeSmall: {Resources: &corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")}}, VolumeSize: "4Gi"}}}}}
 		w.Spec.Redis["default"].ManagedRedis.StorageSize = ""
 		ApplyInfraSizing(w, sized)
-		require.NoError(t, reconcileRedisInstances(ctx, c, w, &sized))
+		require.NoError(t, reconcileInstances(ctx, c, w, &sized))
 		for range 2 {
 			reconcile(t, "legacy")
 		}
@@ -241,7 +249,7 @@ func TestRedisInstances(t *testing.T) {
 			require.NoError(t, controllerutil.SetOwnerReference(w, obj, scheme))
 			require.NoError(t, c.Create(ctx, obj))
 		}
-		require.NoError(t, reconcileRedisInstances(ctx, c, w, nil))
+		require.NoError(t, reconcileInstances(ctx, c, w, nil))
 		i := instance(t, "existing-ha")
 		repl.SetOwnerReferences(nil)
 		require.NoError(t, ctrl.SetControllerReference(i, repl, scheme))
@@ -256,7 +264,7 @@ func TestRedisInstances(t *testing.T) {
 			require.Equal(t, uid, obj.GetUID())
 		}
 		require.Equal(t, "no", monitor.Spec.RedisSentinelConfig.ResolveHostnames)
-		require.NoError(t, reconcileRedisInstances(ctx, c, w, m))
+		require.NoError(t, reconcileInstances(ctx, c, w, m))
 		reconcile(t, i.Name)
 		require.NoError(t, c.Get(ctx, key(monitor.Name), monitor))
 		require.Equal(t, "yes", monitor.Spec.RedisSentinelConfig.ResolveHostnames)
@@ -264,13 +272,13 @@ func TestRedisInstances(t *testing.T) {
 	})
 	t.Run("resize waits for an elected primary and ready Sentinel pods", func(t *testing.T) {
 		w := parent(t, "sizing", map[string]v2.RedisSpec{"default": managed("starting")})
-		require.NoError(t, reconcileRedisInstances(ctx, c, w, m))
+		require.NoError(t, reconcileInstances(ctx, c, w, m))
 		reconcile(t, "starting")
 		reconcile(t, "starting")
 		w.Spec.Size = v2.SizeSmall
 		w.Spec.Redis["default"].ManagedRedis.Config.Resources.Requests = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")}
 		require.NoError(t, c.Update(ctx, w))
-		require.NoError(t, reconcileRedisInstances(ctx, c, w, m))
+		require.NoError(t, reconcileInstances(ctx, c, w, m))
 		pending := reconcile(t, "starting")
 		require.False(t, pending.Status.Ready)
 		root := &replication.RedisReplication{}
@@ -314,7 +322,7 @@ func TestRedisInstances(t *testing.T) {
 			require.NoError(t, ctrl.SetControllerReference(w, obj, scheme))
 			require.NoError(t, c.Create(ctx, obj))
 		}
-		require.NoError(t, reconcileRedisInstances(ctx, c, w, m))
+		require.NoError(t, reconcileInstances(ctx, c, w, m))
 		_, err = ReconcileRedis(ctx, c, instance(t, "both"))
 		require.ErrorContains(t, err, "both standalone")
 		for _, obj := range []client.Object{root, monitor} {
@@ -327,7 +335,7 @@ func TestRedisInstances(t *testing.T) {
 		w := parent(t, "orphan", map[string]v2.RedisSpec{"default": managed("orphaned")})
 		pvc := testRedisPVC("data-orphaned-0", "orphaned")
 		require.NoError(t, c.Create(ctx, pvc))
-		require.NoError(t, reconcileRedisInstances(ctx, c, w, m))
+		require.NoError(t, reconcileInstances(ctx, c, w, m))
 		_, err := ReconcileRedis(ctx, c, instance(t, "orphaned"))
 		require.ErrorContains(t, err, "standalone Redis claim")
 		require.True(t, apierrors.IsNotFound(c.Get(ctx, key("orphaned-replica"), &replication.RedisReplication{})))
@@ -337,7 +345,7 @@ func TestRedisInstances(t *testing.T) {
 		w := parent(t, "foreign", map[string]v2.RedisSpec{"default": managed("reuse")})
 		w.Spec.RetentionPolicy.OnDelete = v2.PurgeOnDelete
 		require.NoError(t, c.Update(ctx, w))
-		require.NoError(t, reconcileRedisInstances(ctx, c, w, m))
+		require.NoError(t, reconcileInstances(ctx, c, w, m))
 		reconcile(t, "reuse")
 		i := reconcile(t, "reuse")
 		copy := i.DeepCopy()
@@ -348,7 +356,7 @@ func TestRedisInstances(t *testing.T) {
 		require.NoError(t, c.Create(ctx, monitor))
 		require.NoError(t, c.Delete(ctx, w))
 		require.NoError(t, c.Get(ctx, key(w.Name), w))
-		_, err = releaseRedisInstances(ctx, c, w)
+		_, err = releaseInstances(ctx, c, w)
 		require.NoError(t, err)
 		_, err = ReconcileRedis(ctx, c, i)
 		require.ErrorContains(t, err, "replaced")
@@ -358,14 +366,14 @@ func TestRedisInstances(t *testing.T) {
 	t.Run("external credentials stay out of the instance", func(t *testing.T) {
 		source := &v2.RedisConnection{Host: v2.ValueOrSecret{Value: "external.example"}, Port: v2.ValueOrSecret{Value: "6379"}, Password: v2.ValueOrSecret{Value: "test"}}
 		w := parent(t, "external", map[string]v2.RedisSpec{"default": {ExternalRedis: source}})
-		require.NoError(t, reconcileRedisInstances(ctx, c, w, m))
-		name := w.Status.RedisInstances["default"].Name
+		require.NoError(t, reconcileInstances(ctx, c, w, m))
+		name := w.Status.RedisStatus["default"].Ref.Name
 		reconcile(t, name)
 		i := reconcile(t, name)
 		require.Nil(t, i.Spec.Managed)
 		require.True(t, i.Status.Ready)
 		require.Equal(t, redisExternal, i.Status.Topology)
-		require.NoError(t, reconcileRedisInstances(ctx, c, w, m))
+		require.NoError(t, reconcileInstances(ctx, c, w, m))
 		require.True(t, w.Status.RedisStatus["default"].Ready)
 		require.True(t, apierrors.IsNotFound(c.Get(ctx, key(name), &redis.Redis{})))
 	})

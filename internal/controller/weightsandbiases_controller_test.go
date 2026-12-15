@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -60,12 +59,17 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 		redis := &apiv2.RedisInstance{ObjectMeta: metav1.ObjectMeta{Name: WandbName + "-redis", Namespace: WandbNamespace}}
 		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, redis))).To(Succeed())
 		if err := k8sClient.Get(ctx, wandbLookupKey, wandb); err == nil {
-			for id, ref := range wandb.Status.InfraInstances {
-				kind, _, _ := strings.Cut(id, "/")
-				instance := v2.NewInstance(kind)
-				key := client.ObjectKey{Name: ref.Name, Namespace: ref.Namespace}
-				if err := k8sClient.Get(ctx, key, instance); err == nil && instance.GetUID() == ref.UID {
-					Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, instance))).To(Succeed())
+			for _, kind := range []string{"MySQLInstance", "ObjectStoreInstance", "ClickHouseInstance", "BufstreamInstance"} {
+				for _, summary := range v2.InstanceSummaries(wandb, kind) {
+					ref := summary.Ref
+					if ref.UID == "" {
+						continue
+					}
+					instance := v2.NewInstance(kind)
+					key := client.ObjectKey{Name: ref.Name, Namespace: ref.Namespace}
+					if err := k8sClient.Get(ctx, key, instance); err == nil && instance.GetUID() == ref.UID {
+						Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, instance))).To(Succeed())
+					}
 				}
 			}
 		}
@@ -197,11 +201,11 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 			Expect(k8sClient.Create(ctx, wandb)).Should(Succeed())
 
 			By("Setting infra to ready")
-			wandb.Status.MySQLStatus = map[string]apiv2.MysqlInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.RedisStatus = map[string]apiv2.RedisInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.KafkaStatus.Ready = true
-			wandb.Status.ObjectStoreStatus = map[string]apiv2.ObjectStoreInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.ClickHouseStatus = map[string]apiv2.ClickHouseInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
+			wandb.Status.MySQLStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.RedisStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.KafkaStatus = &apiv2.InstanceSummary{Ready: true}
+			wandb.Status.ObjectStoreStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.ClickHouseStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
 			Expect(k8sClient.Status().Update(ctx, wandb)).Should(Succeed())
 
 			By("Creating the db-password secret")
@@ -236,16 +240,16 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 			By("Setting infrastructure status to ready")
 			Expect(k8sClient.Get(ctx, wandbLookupKey, wandb)).Should(Succeed())
 
-			wandb.Status.MySQLStatus = map[string]apiv2.MysqlInfraStatus{apiv2.DefaultInstanceName: {
-				WBInfraStatus: apiv2.WBInfraStatus{Ready: true},
-				Connection:    apiv2.MysqlConnection{URL: apiv2.ValueFromSecret(WandbName, "test", false)},
+			wandb.Status.MySQLStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {
+				Ready:               true,
+				ConnectionSecretRef: &v1.LocalObjectReference{Name: WandbName},
 			}}
-			wandb.Status.RedisStatus = map[string]apiv2.RedisInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.KafkaStatus.Ready = true
-			wandb.Status.ObjectStoreStatus = map[string]apiv2.ObjectStoreInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.ClickHouseStatus = map[string]apiv2.ClickHouseInfraStatus{apiv2.DefaultInstanceName: {
-				WBInfraStatus: apiv2.WBInfraStatus{Ready: true},
-				Connection:    apiv2.ClickHouseConnection{URL: apiv2.ValueFromSecret(WandbName, "test", false)},
+			wandb.Status.RedisStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.KafkaStatus = &apiv2.InstanceSummary{Ready: true}
+			wandb.Status.ObjectStoreStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.ClickHouseStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {
+				Ready:               true,
+				ConnectionSecretRef: &v1.LocalObjectReference{Name: WandbName},
 			}}
 
 			Expect(k8sClient.Status().Update(ctx, wandb)).Should(Succeed())
@@ -321,16 +325,16 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 			By("Setting infrastructure status to ready")
 			Expect(k8sClient.Get(ctx, wandbLookupKey, wandb)).Should(Succeed())
 
-			wandb.Status.MySQLStatus = map[string]apiv2.MysqlInfraStatus{apiv2.DefaultInstanceName: {
-				WBInfraStatus: apiv2.WBInfraStatus{Ready: true},
-				Connection:    apiv2.MysqlConnection{URL: apiv2.ValueFromSecret(WandbName, "test", false)},
+			wandb.Status.MySQLStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {
+				Ready:               true,
+				ConnectionSecretRef: &v1.LocalObjectReference{Name: WandbName},
 			}}
-			wandb.Status.RedisStatus = map[string]apiv2.RedisInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.KafkaStatus.Ready = true
-			wandb.Status.ObjectStoreStatus = map[string]apiv2.ObjectStoreInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.ClickHouseStatus = map[string]apiv2.ClickHouseInfraStatus{apiv2.DefaultInstanceName: {
-				WBInfraStatus: apiv2.WBInfraStatus{Ready: true},
-				Connection:    apiv2.ClickHouseConnection{URL: apiv2.ValueFromSecret(WandbName, "test", false)},
+			wandb.Status.RedisStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.KafkaStatus = &apiv2.InstanceSummary{Ready: true}
+			wandb.Status.ObjectStoreStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.ClickHouseStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {
+				Ready:               true,
+				ConnectionSecretRef: &v1.LocalObjectReference{Name: WandbName},
 			}}
 
 			Expect(k8sClient.Status().Update(ctx, wandb)).Should(Succeed())
@@ -405,16 +409,16 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 			Expect(wandb.Status.ObservedGeneration).Should(BeZero())
 
 			By("Marking infrastructure, mysql init, and migrations ready")
-			wandb.Status.MySQLStatus = map[string]apiv2.MysqlInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.RedisStatus = map[string]apiv2.RedisInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.KafkaStatus.Ready = true
-			wandb.Status.ObjectStoreStatus = map[string]apiv2.ObjectStoreInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.ClickHouseStatus = map[string]apiv2.ClickHouseInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
+			wandb.Status.MySQLStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.RedisStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.KafkaStatus = &apiv2.InstanceSummary{Ready: true}
+			wandb.Status.ObjectStoreStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.ClickHouseStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
 			mysqlStatus := wandb.Status.MySQLStatus[apiv2.DefaultInstanceName]
-			mysqlStatus.Connection.URL = apiv2.ValueFromSecret(WandbName, "test", false)
+			mysqlStatus.ConnectionSecretRef = &v1.LocalObjectReference{Name: WandbName}
 			wandb.Status.MySQLStatus[apiv2.DefaultInstanceName] = mysqlStatus
 			clickHouseStatus := wandb.Status.ClickHouseStatus[apiv2.DefaultInstanceName]
-			clickHouseStatus.Connection.URL = apiv2.ValueFromSecret(WandbName, "test", false)
+			clickHouseStatus.ConnectionSecretRef = &v1.LocalObjectReference{Name: WandbName}
 			wandb.Status.ClickHouseStatus[apiv2.DefaultInstanceName] = clickHouseStatus
 			wandb.Status.Wandb.Migration.Version = wandb.Spec.Wandb.Version
 			wandb.Status.Wandb.Migration.LastSuccessVersion = wandb.Spec.Wandb.Version
@@ -513,16 +517,16 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 
 			By("Marking infrastructure, mysql init, and migrations ready")
 			Expect(k8sClient.Get(ctx, wandbLookupKey, wandb)).Should(Succeed())
-			wandb.Status.MySQLStatus = map[string]apiv2.MysqlInfraStatus{apiv2.DefaultInstanceName: {
-				WBInfraStatus: apiv2.WBInfraStatus{Ready: true},
-				Connection:    apiv2.MysqlConnection{URL: apiv2.ValueFromSecret(WandbName, "test", false)},
+			wandb.Status.MySQLStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {
+				Ready:               true,
+				ConnectionSecretRef: &v1.LocalObjectReference{Name: WandbName},
 			}}
-			wandb.Status.RedisStatus = map[string]apiv2.RedisInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.KafkaStatus.Ready = true
-			wandb.Status.ObjectStoreStatus = map[string]apiv2.ObjectStoreInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.ClickHouseStatus = map[string]apiv2.ClickHouseInfraStatus{apiv2.DefaultInstanceName: {
-				WBInfraStatus: apiv2.WBInfraStatus{Ready: true},
-				Connection:    apiv2.ClickHouseConnection{URL: apiv2.ValueFromSecret(WandbName, "test", false)},
+			wandb.Status.RedisStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.KafkaStatus = &apiv2.InstanceSummary{Ready: true}
+			wandb.Status.ObjectStoreStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.ClickHouseStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {
+				Ready:               true,
+				ConnectionSecretRef: &v1.LocalObjectReference{Name: WandbName},
 			}}
 			wandb.Status.Wandb.Migration.Version = wandb.Spec.Wandb.Version
 			wandb.Status.Wandb.Migration.LastSuccessVersion = wandb.Spec.Wandb.Version
@@ -631,11 +635,11 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 			Expect(k8sClient.Get(ctx, wandbLookupKey, wandb)).Should(Succeed())
 
 			// Mark infra as ready
-			wandb.Status.MySQLStatus = map[string]apiv2.MysqlInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.RedisStatus = map[string]apiv2.RedisInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.KafkaStatus.Ready = true
-			wandb.Status.ObjectStoreStatus = map[string]apiv2.ObjectStoreInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.ClickHouseStatus = map[string]apiv2.ClickHouseInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
+			wandb.Status.MySQLStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.RedisStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.KafkaStatus = &apiv2.InstanceSummary{Ready: true}
+			wandb.Status.ObjectStoreStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.ClickHouseStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
 			Expect(k8sClient.Status().Update(ctx, wandb)).Should(Succeed())
 
 			wandbManifest, err := manifest.GetServerManifest(ctx, wandb.Spec.Wandb.ManifestRepository, wandb.Spec.Wandb.Version, nil)
@@ -647,10 +651,10 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 			wandb.Status.Wandb.Migration.Ready = false
 			wandb.Status.Wandb.Migration.Reason = "Running"
 			mysqlStatus := wandb.Status.MySQLStatus[apiv2.DefaultInstanceName]
-			mysqlStatus.Connection.URL = apiv2.ValueFromSecret(WandbName, "test", false)
+			mysqlStatus.ConnectionSecretRef = &v1.LocalObjectReference{Name: WandbName}
 			wandb.Status.MySQLStatus[apiv2.DefaultInstanceName] = mysqlStatus
 			clickHouseStatus := wandb.Status.ClickHouseStatus[apiv2.DefaultInstanceName]
-			clickHouseStatus.Connection.URL = apiv2.ValueFromSecret(WandbName, "test", false)
+			clickHouseStatus.ConnectionSecretRef = &v1.LocalObjectReference{Name: WandbName}
 			wandb.Status.ClickHouseStatus[apiv2.DefaultInstanceName] = clickHouseStatus
 			Expect(k8sClient.Status().Update(ctx, wandb)).Should(Succeed())
 
@@ -712,16 +716,16 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 			Expect(k8sClient.Get(ctx, wandbLookupKey, wandb)).Should(Succeed())
 
 			// Mark infra as ready and migration as complete for old version
-			wandb.Status.MySQLStatus = map[string]apiv2.MysqlInfraStatus{apiv2.DefaultInstanceName: {
-				WBInfraStatus: apiv2.WBInfraStatus{Ready: true},
-				Connection:    apiv2.MysqlConnection{URL: apiv2.ValueFromSecret(WandbName, "test", false)},
+			wandb.Status.MySQLStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {
+				Ready:               true,
+				ConnectionSecretRef: &v1.LocalObjectReference{Name: WandbName},
 			}}
-			wandb.Status.RedisStatus = map[string]apiv2.RedisInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.KafkaStatus.Ready = true
-			wandb.Status.ObjectStoreStatus = map[string]apiv2.ObjectStoreInfraStatus{apiv2.DefaultInstanceName: {WBInfraStatus: apiv2.WBInfraStatus{Ready: true}}}
-			wandb.Status.ClickHouseStatus = map[string]apiv2.ClickHouseInfraStatus{apiv2.DefaultInstanceName: {
-				WBInfraStatus: apiv2.WBInfraStatus{Ready: true},
-				Connection:    apiv2.ClickHouseConnection{URL: apiv2.ValueFromSecret(WandbName, "test", false)},
+			wandb.Status.RedisStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.KafkaStatus = &apiv2.InstanceSummary{Ready: true}
+			wandb.Status.ObjectStoreStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
+			wandb.Status.ClickHouseStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {
+				Ready:               true,
+				ConnectionSecretRef: &v1.LocalObjectReference{Name: WandbName},
 			}}
 			wandb.Status.Wandb.Migration.Version = oldVersion
 			wandb.Status.Wandb.Migration.LastSuccessVersion = oldVersion

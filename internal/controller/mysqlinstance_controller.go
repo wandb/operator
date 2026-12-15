@@ -39,7 +39,7 @@ func (r *MySQLInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).For(&v2.MySQLInstance{}).
 		Owns(&corev1.Secret{}, builder.MatchEveryOwner).
 		Owns(&corev1.ConfigMap{}, builder.MatchEveryOwner).
-		Watches(&v2.WeightsAndBiases{}, handler.EnqueueRequestsFromMapFunc(instanceRequests("MySQLInstance")), builder.WithPredicates(predicate.Funcs{UpdateFunc: instanceParentChanged}))
+		Watches(&v2.WeightsAndBiases{}, handler.EnqueueRequestsFromMapFunc(instanceRequests("MySQLInstance")), builder.WithPredicates(predicate.Funcs{UpdateFunc: instanceParentChanged("MySQLInstance")}))
 	if utils.IsRegistered(mgr.GetScheme(), &moco.MySQLCluster{}) {
 		b = b.Owns(&moco.MySQLCluster{}, builder.MatchEveryOwner)
 	}

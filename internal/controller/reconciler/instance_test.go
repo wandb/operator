@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
+	externalredis "github.com/wandb/operator/internal/controller/infra/external/redis"
 	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity"
 	"github.com/wandb/operator/internal/controller/infra/managed/mysql/moco"
 	chk "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse-keeper.altinity.com/v1"
@@ -44,7 +45,7 @@ func serviceFixture(t *testing.T) (client.Client, *v2.WeightsAndBiases) {
 	w.Spec.ClickHouse = map[string]v2.ClickHouseSpec{"default": {ManagedClickHouse: &v2.ManagedClickHouseSpec{Name: "example-clickhouse", Namespace: w.Namespace}}}
 	w.Spec.Kafka.ManagedKafka = &v2.ManagedKafkaSpec{Name: "broker", Namespace: w.Namespace}
 	w.Spec.ObjectStore = map[string]v2.ObjectStoreSpec{"default": {ManagedObjectStore: &v2.ManagedObjectStoreSpec{Name: "store", Namespace: w.Namespace}}}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(w, &v2.MySQLInstance{}, &v2.ObjectStoreInstance{}, &v2.ClickHouseInstance{}, &v2.BufstreamInstance{}).WithInterceptorFuncs(interceptor.Funcs{
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(w, &v2.RedisInstance{}, &v2.MySQLInstance{}, &v2.ObjectStoreInstance{}, &v2.ClickHouseInstance{}, &v2.BufstreamInstance{}).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
 			o.SetUID(types.UID(uuid.NewString()))
 			return c.Create(ctx, o, opts...)
@@ -56,7 +57,7 @@ func serviceFixture(t *testing.T) (client.Client, *v2.WeightsAndBiases) {
 
 func runService(t *testing.T, c client.Client, w *v2.WeightsAndBiases, id string) (Instance, error) {
 	t.Helper()
-	ref := w.Status.InfraInstances[id]
+	ref := summaryFor(w, id).Ref
 	kind, _, _ := strings.Cut(id, "/")
 	obj := NewInstance(kind)
 	err := c.Get(t.Context(), client.ObjectKey{Name: ref.Name, Namespace: ref.Namespace}, obj)
@@ -64,6 +65,8 @@ func runService(t *testing.T, c client.Client, w *v2.WeightsAndBiases, id string
 		return Instance{}, err
 	}
 	switch i := obj.(type) {
+	case *v2.RedisInstance:
+		_, err = ReconcileRedis(t.Context(), c, i)
 	case *v2.MySQLInstance:
 		_, err = ReconcileMySQL(t.Context(), c, i)
 	case *v2.ObjectStoreInstance:
@@ -83,6 +86,7 @@ func TestBetaInstanceTransfer(t *testing.T) {
 		t.Run(string(policy), func(t *testing.T) {
 			ctx := t.Context()
 			c, w := serviceFixture(t)
+			w.Spec.Redis = map[string]v2.RedisSpec{"default": {ExternalRedis: &v2.RedisConnection{Host: v2.LiteralValue("example.test")}}}
 			w.Spec.RetentionPolicy.OnDelete = policy
 			require.NoError(t, c.Update(ctx, w))
 			create := func(o client.Object, name string, owner client.Object) {
@@ -94,6 +98,8 @@ func TestBetaInstanceTransfer(t *testing.T) {
 				}
 				require.NoError(t, c.Create(ctx, o))
 			}
+			redisConn := &corev1.Secret{}
+			create(redisConn, externalredis.ConnectionSecretNameFor("default"), w)
 			mysql := &mocoapi.MySQLCluster{}
 			create(mysql, "db", w)
 			sts := &appsv1.StatefulSet{}
@@ -119,18 +125,18 @@ func TestBetaInstanceTransfer(t *testing.T) {
 			create(etcd, "broker-etcd", w)
 			require.Error(t, CheckInstanceDeletion(ctx, c, w))
 			require.NoError(t, reconcileInstances(ctx, c, w, nil))
-			require.Len(t, w.Status.InfraInstances, 4)
+			require.Len(t, registeredInstances(w), 5)
 			require.Error(t, CheckInstanceDeletion(ctx, c, w))
-			for id, ref := range w.Status.InfraInstances {
+			for id, summary := range registeredInstances(w) {
 				i, err := runService(t, c, w, id)
 				require.NoError(t, err)
 				require.True(t, i.State.Adopted)
-				require.Equal(t, ref.UID, i.GetUID())
+				require.Equal(t, summary.Ref.UID, i.GetUID())
 				require.Empty(t, i.GetOwnerReferences())
 				require.Equal(t, w.Annotations[trackingID], i.GetAnnotations()[trackingID])
 			}
 			require.NoError(t, CheckInstanceDeletion(ctx, c, w))
-			ownerByResource := map[client.Object]string{mysql: "MySQLInstance", pw: "MySQLInstance", store: "ObjectStoreInstance", ch: "ClickHouseInstance", keeper: "ClickHouseInstance", etcd: "BufstreamInstance", broker: "BufstreamInstance"}
+			ownerByResource := map[client.Object]string{redisConn: "RedisInstance", mysql: "MySQLInstance", pw: "MySQLInstance", store: "ObjectStoreInstance", ch: "ClickHouseInstance", keeper: "ClickHouseInstance", etcd: "BufstreamInstance", broker: "BufstreamInstance"}
 			unchanged := func(o client.Object) {
 				t.Helper()
 				uid := o.GetUID()
@@ -140,7 +146,7 @@ func TestBetaInstanceTransfer(t *testing.T) {
 			check := func() {
 				for o, kind := range ownerByResource {
 					unchanged(o)
-					require.True(t, soleOwner(o, w.Status.InfraInstances[kind+"/default"].UID))
+					require.True(t, soleOwner(o, summaryFor(w, kind+"/default").Ref.UID))
 				}
 				unchanged(config)
 				require.True(t, soleOwner(config, store.UID))
@@ -161,10 +167,10 @@ func TestBetaInstanceTransfer(t *testing.T) {
 				done, err = releaseInstances(ctx, c, w)
 				require.NoError(t, err)
 				if round == 0 && policy == v2.PurgeOnDelete {
-					require.Empty(t, w.Status.InfraInstances["ObjectStoreInstance/default"].Release)
+					require.Empty(t, w.Status.ObjectStoreStatus["default"].Release)
 				}
-				for id, ref := range w.Status.InfraInstances {
-					if ref.Purged || ref.Release == "" {
+				for id, summary := range registeredInstances(w) {
+					if summary.Purged || summary.Release == "" {
 						continue
 					}
 					i, err := runService(t, c, w, id)
@@ -242,7 +248,7 @@ func TestManagedProviderCreation(t *testing.T) {
 	k.Replicas = 1
 	require.NoError(t, c.Create(ctx, w))
 	require.NoError(t, reconcileInstances(ctx, c, w, nil))
-	for id := range w.Status.InfraInstances {
+	for id := range registeredInstances(w) {
 		_, err := runService(t, c, w, id)
 		require.NoError(t, err)
 	}
@@ -283,6 +289,6 @@ func TestManagedProviderCreation(t *testing.T) {
 	}
 	require.NoError(t, reconcileInstances(ctx, c, w, &manifest.Manifest{}))
 	require.True(t, w.Status.ObjectStoreStatus["default"].Ready)
-	require.Empty(t, w.Status.ObjectStoreStatus["default"].Conditions)
+	require.Equal(t, "store-objectstore-connection", w.Status.ObjectStoreStatus["default"].ConnectionSecretRef.Name)
 	require.NoError(t, CheckInstanceDeletion(ctx, c, w))
 }

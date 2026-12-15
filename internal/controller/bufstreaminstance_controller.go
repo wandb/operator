@@ -37,7 +37,7 @@ func (r *BufstreamInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).For(&v2.BufstreamInstance{}).
 		Owns(&corev1.Secret{}, builder.MatchEveryOwner).
 		Owns(&corev1.ConfigMap{}, builder.MatchEveryOwner).
-		Watches(&v2.WeightsAndBiases{}, handler.EnqueueRequestsFromMapFunc(instanceRequests("BufstreamInstance")), builder.WithPredicates(predicate.Funcs{UpdateFunc: storeConsumerChanged}))
+		Watches(&v2.WeightsAndBiases{}, handler.EnqueueRequestsFromMapFunc(instanceRequests("BufstreamInstance")), builder.WithPredicates(predicate.Funcs{UpdateFunc: instanceParentChanged("BufstreamInstance")}))
 	b = b.Owns(&v2.Application{}, builder.MatchEveryOwner)
 	return b.Complete(r)
 }

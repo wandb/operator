@@ -31,12 +31,11 @@ func planBufstream(w *v2.WeightsAndBiases, key string, m *manifest.Manifest) (In
 
 func (s bufstreamService) instance() Instance {
 	return Instance{
-		Object:     s.BufstreamInstance,
-		Kind:       "BufstreamInstance",
-		Inputs:     &s.Spec.InstanceInputs,
-		State:      &s.Status.InstanceStatus,
-		Connection: s.Status.Connection,
-		managed:    s.Spec.Managed != nil,
+		Object:  s.BufstreamInstance,
+		Kind:    "BufstreamInstance",
+		Inputs:  &s.Spec.InstanceInputs,
+		State:   &s.Status,
+		managed: s.Spec.Managed != nil,
 	}
 }
 
@@ -74,9 +73,11 @@ func (s bufstreamService) provision(ctx context.Context, c client.Client, w *v2.
 	w.Spec.Kafka.ManagedKafka = obj.Spec.Managed
 	cond := bufstream.WriteInstance(ctx, c, obj, w, m)
 	observed, conn := bufstream.ReadState(ctx, c, nn, obj)
-	status, _, _ := bufstream.ComputeStatus(ctx, true, old, append(cond, observed...), utils.Coalesce(conn, &obj.Status.Connection), gen)
-	obj.Status.WBInfraStatus = status.WBInfraStatus
-	obj.Status.Connection = status.Connection
-	obj.Status.Ready = obj.Status.Ready && conn != nil
+	status, _, _ := bufstream.ComputeStatus(ctx, true, old, append(cond, observed...), gen)
+	obj.Status.WBInfraStatus = status
+	if conn != nil {
+		obj.Status.ConnectionSecretRef = connectionSecretRef(conn.URL)
+	}
+	obj.Status.Ready = status.Ready && conn != nil && obj.Status.ConnectionSecretRef != nil
 	return nil
 }

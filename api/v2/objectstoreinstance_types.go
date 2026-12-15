@@ -7,11 +7,6 @@ type ObjectStoreInstanceSpec struct {
 	Managed        *ManagedObjectStoreSpec `json:"managed,omitempty"`
 }
 
-type ObjectStoreInstanceStatus struct {
-	InstanceStatus `json:",inline"`
-	Connection     ObjectStoreConnection `json:"connection,omitempty"`
-}
-
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=objectstoreinstances,scope=Namespaced
@@ -22,8 +17,8 @@ type ObjectStoreInstanceStatus struct {
 type ObjectStoreInstance struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
-	Spec              ObjectStoreInstanceSpec   `json:"spec"`
-	Status            ObjectStoreInstanceStatus `json:"status,omitempty"`
+	Spec              ObjectStoreInstanceSpec `json:"spec"`
+	Status            InstanceStatus          `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true

@@ -128,30 +128,32 @@ metadata:
     argocd.argoproj.io/sync-options: Prune=false,Delete=false
 ```
 
-Add an optional `status.retention` field to the v2 hub. Record one reference
-per instance, the effective policy, resolved dependencies and any separate
-installation-wide targets. Keep the exact key even when names are shortened.
-For example, W&B records this instance.
+W&B records the exact logical key in a [service summary](infra_reconciliation.md#infrastructure-status).
+The service field determines the kind. The reference binds the key to an
+object even when the name is shortened. Keep the reference and policy after
+a key is removed so cleanup can still verify the instance.
 
 ```yaml
 status:
-  retention:
-    instances:
-      - component: mysql
-        key: reporting
-        onDelete: purge
-        ref: {kind: MySQLInstance, namespace: ml, name: team-reporting, uid: i-21}
+  mysqlStatus:
+    reporting:
+      ref: {namespace: ml, name: analytics, uid: i-21}
+      onDelete: purge
+      ready: true
+      state: Healthy
+      connectionSecretRef: {name: analytics-mysql-connection}
 ```
 
-The `MySQLInstance` controller records the underlying targets in its own status.
+The instance records its own resource UIDs. Consumers of object storage
+also pin the selected store's key and UID in their instance spec.
 
 ```yaml
 status:
-  retention:
-    resources:
-      - {group: moco.cybozu.com, kind: MySQLCluster, namespace: ml, name: analytics, uid: m-29}
-      - {group: "", kind: ConfigMap, namespace: ml, name: analytics-mycnf, uid: c-18}
-      - {group: "", kind: PersistentVolumeClaim, namespace: ml, name: mysql-data-moco-analytics-0, uid: p-65}
+  adopted: true
+  resources:
+    MySQLCluster/analytics: m-29
+    ConfigMap/analytics-mycnf: c-18
+    PersistentVolumeClaim/mysql-data-moco-analytics-0: p-65
 ```
 
 These examples are partial. Keep provider labels such as `moco` on the actual
@@ -325,8 +327,9 @@ MySQL passwords too.
 ### Migrate each installation in place
 
 Run this before ordinary provisioning, including [telemetry loading](../../../internal/controller/weightsandbiases_controller.go)
-and manifest fetch. Persist a migration revision, installation UID, observed
-generation and phase under `status.retention`. Keep the cleanup finalizer.
+and manifest fetch. The proposed installation-wide migration would track
+revision, installation UID, observed generation and phase separately from
+the implemented per-service summaries. Keep the cleanup finalizer.
 Missing migration state triggers discovery, even if the health summaries are
 empty. Use live reads and version-checked writes throughout. Only provision
 a fresh installation once discovery rules out existing resources.
@@ -334,7 +337,7 @@ a fresh installation once discovery rules out existing resources.
 | Phase | Durable checkpoint and restart behavior |
 | --- | --- |
 | Discover | Set `RetentionReady=False`. Find existing roots, companions, generated outputs, actual dependencies and claims using beta naming helpers, exact keys, namespaces and ownership evidence. Check removed keys and legacy W&B references outside the current spec. Separate disposable clients and supplied inputs. Do no creation or purge from a missing-root read. |
-| Prepare | Reserve each instance identity before creation. Create it independently with provisioning suspended. Persist its UID on W&B and verified resource UIDs in instance status. Preserve current names, Secret data, provider defaults and PVC identities. Keep existing summaries until the replacement outputs are verified. |
+| Prepare | Reserve each instance identity before creation. Create it independently with provisioning suspended. Persist its UID on W&B and verified resource UIDs in instance status. Preserve current names, Secret data, provider defaults and PVC identities. Clear unverified beta health and republish outputs after adoption. |
 | Transfer | Record the start of transfer before the first patch. Test UID, resource version and current ownership in a single metadata patch per object. Replace the W&B owner with the instance where legal. Preserve provider ownership and unrelated metadata. Move Argo tracking to independent roots. Record installation-wide and cross-namespace targets before unlinking them. Reread each object. |
 | Verify | Confirm unchanged UIDs, dependency policies, claim coverage, credentials and the absence of any remaining path to W&B for retained resources. Store verified identities before activating any instance. A missing manifest may delay ordinary reconciliation but must not prevent inventory or cleanup of proven resources. |
 | Activate | Enable each verified controller once, then resume normal reconciliation. Publish compact summaries only after reader and output checks. Set `RetentionReady=True` for the current generation, tracking metadata and migration revision after every instance and installation-wide target is safe. Server health remains a separate condition. |

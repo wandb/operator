@@ -8,7 +8,6 @@ import (
 	v2 "github.com/wandb/operator/api/v2"
 	externalstore "github.com/wandb/operator/internal/controller/infra/external/objectstore"
 	"github.com/wandb/operator/internal/controller/infra/managed/objectstore/seaweedfs"
-	"github.com/wandb/operator/pkg/utils"
 	seaweed "github.com/wandb/operator/pkg/vendored/seaweedfs-operator/seaweed.seaweedfs.com/v1"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	corev1 "k8s.io/api/core/v1"
@@ -39,12 +38,11 @@ func planObjectStore(w *v2.WeightsAndBiases, key string, m *manifest.Manifest) (
 
 func (s objectStoreService) instance() Instance {
 	return Instance{
-		Object:     s.ObjectStoreInstance,
-		Kind:       "ObjectStoreInstance",
-		Inputs:     &s.Spec.InstanceInputs,
-		State:      &s.Status.InstanceStatus,
-		Connection: s.Status.Connection,
-		managed:    s.Spec.Managed != nil,
+		Object:  s.ObjectStoreInstance,
+		Kind:    "ObjectStoreInstance",
+		Inputs:  &s.Spec.InstanceInputs,
+		State:   &s.Status,
+		managed: s.Spec.Managed != nil,
 	}
 }
 
@@ -84,17 +82,19 @@ func (s objectStoreService) provision(ctx context.Context, c client.Client, w *v
 		}
 		cond, output := externalstore.WriteState(ctx, c, obj, key, conn)
 		if output != nil {
-			obj.Status.Connection = *output
+			obj.Status.ConnectionSecretRef = connectionSecretRef(output.URL)
 		}
-		externalStatus(&obj.Status.InstanceStatus, obj.Generation, cond, output != nil)
+		externalStatus(&obj.Status, obj.Generation, cond, output != nil && obj.Status.ConnectionSecretRef != nil)
 		return nil
 	}
 	m := manifest.Manifest{Bucket: instanceConfig(obj.Spec.Images)}
 	cond, conn := managedObjectStoreWriteState(ctx, c, obj, w, obj.Spec.Managed, m)
 	cond = append(cond, seaweedfs.ReadState(ctx, c, nn)...)
-	status, _, _ := seaweedfs.ComputeStatus(ctx, true, old, cond, utils.Coalesce(conn, &obj.Status.Connection), gen)
-	obj.Status.WBInfraStatus = status.WBInfraStatus
-	obj.Status.Connection = status.Connection
-	obj.Status.Ready = obj.Status.Ready && conn != nil
+	status, _, _ := seaweedfs.ComputeStatus(ctx, true, old, cond, gen)
+	obj.Status.WBInfraStatus = status
+	if conn != nil {
+		obj.Status.ConnectionSecretRef = connectionSecretRef(conn.URL)
+	}
+	obj.Status.Ready = status.Ready && conn != nil && obj.Status.ConnectionSecretRef != nil
 	return nil
 }

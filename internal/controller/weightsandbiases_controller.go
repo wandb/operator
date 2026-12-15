@@ -139,7 +139,6 @@ func (r *WeightsAndBiasesReconciler) Delete(e event.DeleteEvent) bool {
 func (r *WeightsAndBiasesReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	var b = ctrl.NewControllerManagedBy(mgr).
 		For(&apiv2.WeightsAndBiases{}).
-		Watches(&apiv2.RedisInstance{}, handler.EnqueueRequestsFromMapFunc(redisParent), builder.WithPredicates(predicate.Funcs{UpdateFunc: redisSummaryChanged})).
 		// Applications carry plain (non-controller) owner refs; without
 		// MatchEveryOwner this watch never fires and app status changes stop
 		// refreshing status.wandb.applications once the estate settles.
@@ -150,7 +149,7 @@ func (r *WeightsAndBiasesReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&networkingv1.Ingress{}).
 		// Support-bundle Jobs are owned by their CronJob, so map them back through their labels.
 		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(mapSupportBundleJobToWandb))
-	for _, instance := range []client.Object{&apiv2.MySQLInstance{}, &apiv2.ObjectStoreInstance{}, &apiv2.ClickHouseInstance{}, &apiv2.BufstreamInstance{}} {
+	for _, instance := range []client.Object{&apiv2.RedisInstance{}, &apiv2.MySQLInstance{}, &apiv2.ObjectStoreInstance{}, &apiv2.ClickHouseInstance{}, &apiv2.BufstreamInstance{}} {
 		b = b.Watches(instance, handler.EnqueueRequestsFromMapFunc(instanceParent), builder.WithPredicates(predicate.Funcs{UpdateFunc: instanceSummaryChanged}))
 	}
 	if utils.IsRegistered(r.Scheme, &gatewayv1.Gateway{}) {

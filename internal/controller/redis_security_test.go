@@ -18,7 +18,7 @@ var _ = Describe("Redis rendered security API", func() {
 		spec := &apiv2.ManagedRedisSpec{
 			Name: "redis-security", Namespace: "default", StorageSize: "1Gi",
 		}
-		owner.Spec = apiv2.RedisInstanceSpec{Managed: spec, Images: opstree.ResolveImages(nil, "")}
+		owner.Spec = apiv2.RedisInstanceSpec{Managed: spec, InstanceInputs: apiv2.InstanceInputs{Images: opstree.ResolveImages(nil, "")}}
 		standalone, err := opstree.ToRedisStandaloneVendorSpec(ctx, owner, scheme.Scheme)
 		Expect(err).NotTo(HaveOccurred())
 		spec.Sentinel.Enabled = true

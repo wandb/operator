@@ -48,15 +48,15 @@ func TestRedisDeleteGuard(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v2.AddToScheme(scheme))
 	w := &v2.WeightsAndBiases{ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default", UID: "installation", ResourceVersion: "1", Finalizers: []string{"wandb.apps.wandb.com/cleanup"}}}
-	w.Spec.Redis = map[string]v2.RedisSpec{"default": {ManagedRedis: &v2.ManagedRedisSpec{}}}
-	i := &v2.RedisInstance{ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: w.Namespace, UID: "redis"}, Spec: v2.RedisInstanceSpec{Installation: w.Name, InstallationNamespace: w.Namespace, InstallationUID: w.UID, Key: "default"}}
+	w.Spec.Redis = map[string]v2.RedisSpec{"default": {ManagedRedis: &v2.ManagedRedisSpec{Name: "cache", Namespace: w.Namespace}}}
+	i := &v2.RedisInstance{ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: w.Namespace, UID: "redis"}, Spec: v2.RedisInstanceSpec{InstanceInputs: v2.InstanceInputs{Installation: w.Name, InstallationNamespace: w.Namespace, InstallationUID: w.UID, Key: "default"}, Managed: w.Spec.Redis["default"].ManagedRedis}}
 	allowed := func(req admission.Request) bool {
 		reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(w, i).Build()
 		return (instanceDeleteGuard{reader: reader}).Handle(t.Context(), req).Allowed
 	}
 	req := redisAdmission(t, w)
 	require.False(t, allowed(req))
-	w.Status.RedisInstances = map[string]v2.InstanceRef{"default": {Name: i.Name, Namespace: i.Namespace, UID: i.UID}}
+	w.Status.RedisStatus = map[string]v2.InstanceSummary{"default": {Ref: v2.InstanceReference{Name: i.Name, Namespace: i.Namespace, UID: i.UID}}}
 	require.False(t, allowed(req))
 	i.Status.Adopted = true
 	require.True(t, allowed(req))

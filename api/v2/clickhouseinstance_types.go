@@ -7,11 +7,6 @@ type ClickHouseInstanceSpec struct {
 	Managed        *ManagedClickHouseSpec `json:"managed,omitempty"`
 }
 
-type ClickHouseInstanceStatus struct {
-	InstanceStatus `json:",inline"`
-	Connection     ClickHouseConnection `json:"connection,omitempty"`
-}
-
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=clickhouseinstances,scope=Namespaced
@@ -22,8 +17,8 @@ type ClickHouseInstanceStatus struct {
 type ClickHouseInstance struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
-	Spec              ClickHouseInstanceSpec   `json:"spec"`
-	Status            ClickHouseInstanceStatus `json:"status,omitempty"`
+	Spec              ClickHouseInstanceSpec `json:"spec"`
+	Status            InstanceStatus         `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true

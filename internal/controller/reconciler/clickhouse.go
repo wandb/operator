@@ -3,6 +3,8 @@ package reconciler
 import (
 	"context"
 
+	"github.com/wandb/operator/internal/controller/infra/objectstore"
+
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity"
@@ -51,12 +53,12 @@ func managedClickHouseWriteState(
 
 	// ClickHouse table data lives in the object store: use the "clickhouse"
 	// instance when provisioned, otherwise the default instance.
-	objStoreStatus, _ := apiv2.ResolveInstance(wandb.Status.ObjectStoreStatus, clickHouseObjectStoreInstance)
+	objStoreStatus, _ := apiv2.ResolveSummary(wandb.Status.ObjectStoreStatus, clickHouseObjectStoreInstance)
 	objStoreSpec, _ := apiv2.ResolveInstance(wandb.Spec.ObjectStore, clickHouseObjectStoreInstance)
 	waitForObjectStore := objStoreSpec.ManagedObjectStore != nil
 
 	// Resolve the bucket connection; wait and requeue if it isn't ready yet.
-	objStorage, objStorageEndpoint, err := altinity.ResolveObjectStorage(ctx, client, spec, &objStoreStatus.Connection)
+	objStorage, objStorageEndpoint, err := altinity.ResolveObjectStorage(ctx, client, spec, objectstore.ConnectionFromSummary(objStoreStatus))
 	if err != nil {
 		log.Error(err, "object storage not ready for ClickHouse")
 		return []metav1.Condition{

@@ -17,15 +17,10 @@ func ComputeStatus(
 	ctx context.Context,
 	enabled bool,
 	oldConditions, currentConditions []metav1.Condition,
-	connection *apiv2.KafkaConnection,
 	currentGeneration int64,
-) (apiv2.KafkaInfraStatus, []corev1.Event, ctrl.Result) {
+) (apiv2.WBInfraStatus, []corev1.Event, ctrl.Result) {
 	ctx, _ = logx.WithSlog(ctx, logx.Kafka)
-	result := apiv2.KafkaInfraStatus{}
-
-	if connection != nil {
-		result.Connection = *connection
-	}
+	result := apiv2.WBInfraStatus{}
 
 	currentConditions = applyDefaultConditions(currentConditions)
 

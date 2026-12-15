@@ -36,6 +36,8 @@ spec:
             type: object
           spec:
             properties:
+              configured:
+                type: boolean
               externalGeneration:
                 format: int64
                 type: integer
@@ -623,6 +625,10 @@ spec:
                       type: object
                     type: array
                 type: object
+              objectStoreKey:
+                type: string
+              objectStoreUID:
+                type: string
             required:
             - installation
             - installationNamespace
@@ -669,8 +675,13 @@ spec:
                   - type
                   type: object
                 type: array
-              connectionSecret:
-                type: string
+              connectionSecretRef:
+                properties:
+                  name:
+                    default: ""
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
               observedGeneration:
                 format: int64
                 type: integer

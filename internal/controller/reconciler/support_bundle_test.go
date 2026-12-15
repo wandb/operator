@@ -93,13 +93,8 @@ func createSupportBundleWandb(t *testing.T, c ctrlClient.Client, name string) *a
 
 	wandb.Status.TelemetryStatus.Ready = true
 	wandb.Status.TelemetryStatus.Connection = telemetry.SummarizeTelemetryInfraStatus(ctx, c, supportBundleTelemetry).Connection
-	wandb.Status.ObjectStoreStatus = map[string]apiv2.ObjectStoreInfraStatus{
-		apiv2.DefaultInstanceName: {Connection: apiv2.ObjectStoreConnection{
-			URL: apiv2.ValueOrSecret{ValueFrom: &apiv2.SecretValueSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: name + "-objectstore-connection"},
-				Key:                  "url",
-			}}},
-		}},
+	wandb.Status.ObjectStoreStatus = map[string]apiv2.InstanceSummary{
+		apiv2.DefaultInstanceName: {ConnectionSecretRef: &corev1.LocalObjectReference{Name: name + "-objectstore-connection"}},
 	}
 	require.NoError(t, c.Status().Update(ctx, wandb))
 	return wandb

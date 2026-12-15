@@ -31,7 +31,7 @@ func TestInferStateBlocksOnExternalInfrastructure(t *testing.T) {
 		Status: apiv2.WeightsAndBiasesStatus{
 			Ready:              true,
 			ObservedGeneration: 2,
-			RedisStatus: map[string]apiv2.RedisInfraStatus{
+			RedisStatus: map[string]apiv2.InstanceSummary{
 				apiv2.DefaultInstanceName: {},
 			},
 		},

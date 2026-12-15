@@ -7,11 +7,6 @@ type MySQLInstanceSpec struct {
 	Managed        *ManagedMysqlSpec `json:"managed,omitempty"`
 }
 
-type MySQLInstanceStatus struct {
-	InstanceStatus `json:",inline"`
-	Connection     MysqlConnection `json:"connection,omitempty"`
-}
-
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=mysqlinstances,scope=Namespaced
@@ -22,8 +17,8 @@ type MySQLInstanceStatus struct {
 type MySQLInstance struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
-	Spec              MySQLInstanceSpec   `json:"spec"`
-	Status            MySQLInstanceStatus `json:"status,omitempty"`
+	Spec              MySQLInstanceSpec `json:"spec"`
+	Status            InstanceStatus    `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true

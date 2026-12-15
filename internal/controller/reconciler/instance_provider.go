@@ -39,7 +39,7 @@ func (i Instance) loadStorage(ctx context.Context, c client.Client, w *v2.Weight
 		return true, nil
 	}
 	id := "ObjectStoreInstance/" + key
-	ref := w.Status.InfraInstances[id]
+	ref := w.Status.ObjectStoreStatus[key].Ref
 	if ref.UID == "" || i.Inputs.ObjectStoreUID == "" {
 		return false, nil
 	}
@@ -54,12 +54,7 @@ func (i Instance) loadStorage(ctx context.Context, c client.Client, w *v2.Weight
 	if !dep.Matches(w, id) || !store.DeletionTimestamp.IsZero() || dep.State.Released != "" {
 		return false, fmt.Errorf("unverified object store %s", key)
 	}
-	if !dep.State.Ready || dep.State.ObservedGeneration != store.Generation {
-		return false, nil
-	}
-	// ResolveInstance prefers a named key over the fallback. A retired
-	// key in the parent summary must not override this verified binding.
-	w.Status.ObjectStoreStatus = nil
-	projectInstance(w, dep)
-	return true, nil
+	// A retired key must never override the verified fallback binding.
+	w.Status.ObjectStoreStatus = map[string]v2.InstanceSummary{key: w.Status.ObjectStoreStatus[key]}
+	return projectInstance(w, dep), nil
 }

@@ -3,7 +3,6 @@ package reconciler
 import (
 	"context"
 	"fmt"
-	"maps"
 	"time"
 
 	v2 "github.com/wandb/operator/api/v2"
@@ -18,7 +17,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -34,89 +32,32 @@ type redisService struct {
 	client.Client
 	instance *v2.RedisInstance
 	parent   *v2.WeightsAndBiases
-	ref      v2.InstanceRef
+	release  v2.OnDeletePolicy
 	live     map[string]client.Object
 }
 
 func ReconcileRedis(ctx context.Context, c client.Client, i *v2.RedisInstance) (time.Duration, error) {
-	w := &v2.WeightsAndBiases{}
-	if err := c.Get(ctx, client.ObjectKey{Namespace: i.Spec.InstallationNamespace, Name: i.Spec.Installation}, w); err != nil {
-		return 0, client.IgnoreNotFound(err)
+	valid := i.Namespace == i.Spec.InstallationNamespace
+	if spec := i.Spec.Managed; spec != nil {
+		valid = spec.Name == i.Name && spec.Namespace == i.Namespace
 	}
-	ref := w.Status.RedisInstances[i.Spec.Key]
-	if ref.UID == "" || !matchesRedisRef(w, i.Spec.Key, i) || i.Status.Released != "" || !i.DeletionTimestamp.IsZero() {
-		return 0, nil
+	return reconcileInstance(ctx, c, redisInstance(i), valid, planRedis, func(w *v2.WeightsAndBiases, release v2.OnDeletePolicy) instanceOperations {
+		return &redisService{Client: c, instance: i, parent: w, release: release, live: map[string]client.Object{}}
+	})
+}
+
+func (s *redisService) discoverAndAdopt(ctx context.Context) error {
+	if err := s.discover(ctx); err != nil {
+		return err
 	}
-	if ref.Release != "" && w.DeletionTimestamp.IsZero() {
-		return 0, fmt.Errorf("cannot release Redis for a running installation")
+	if !s.instance.Status.Adopted {
+		return s.adopt(ctx)
 	}
-	if !w.DeletionTimestamp.IsZero() && ref.Release == "" {
-		return 0, nil
-	}
-	spec, active := w.Spec.Redis[i.Spec.Key]
-	if !active && ref.Release == "" {
-		return 0, nil
-	}
-	if active && (redisAddress(w, i.Spec.Key) != client.ObjectKeyFromObject(i) || (spec.ManagedRedis == nil) != (i.Spec.Managed == nil)) {
-		return 0, fmt.Errorf("unexpected Redis instance for installation")
-	}
-	if m := i.Spec.Managed; m != nil && (m.Name != i.Name || m.Namespace != i.Namespace) {
-		return 0, fmt.Errorf("configured Redis address does not match instance")
-	}
-	s := redisService{Client: c, instance: i, parent: w, ref: ref, live: map[string]client.Object{}}
-	before := i.Status.DeepCopy()
-	if i.Status.Resources == nil {
-		i.Status.Resources = map[string]types.UID{}
-	}
-	delay, err := s.sync(ctx)
-	if err != nil {
-		i.Status.Ready = false
-		i.Status.State = common.ErrorState
-		meta.SetStatusCondition(&i.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "ReconcileFailed", Message: err.Error(), ObservedGeneration: i.Generation})
-	} else {
-		meta.RemoveStatusCondition(&i.Status.Conditions, "Ready")
-	}
-	if len(i.Status.Resources) == 0 {
-		i.Status.Resources = nil
-	}
-	i.Status.ObservedGeneration = i.Generation
-	if !equality.Semantic.DeepEqual(before, &i.Status) {
-		if statusErr := c.Status().Update(ctx, i); statusErr != nil {
-			return 0, statusErr
-		}
-	}
-	return delay, err
+	return nil
 }
 
 func (s *redisService) sync(ctx context.Context) (time.Duration, error) {
 	i := s.instance
-	previous := maps.Clone(i.Status.Resources)
-	if err := s.discover(ctx); err != nil {
-		return 0, err
-	}
-	if !i.Status.Adopted {
-		if err := s.adopt(ctx); err != nil {
-			return 0, err
-		}
-		i.Status.Adopted = true
-		i.Status.State = common.PendingState
-		return time.Second, nil
-	}
-	switch s.ref.Release {
-	case v2.DetachOnDelete:
-		trackInstance(i, nil)
-		if err := s.Update(ctx, i); err != nil {
-			return 0, err
-		}
-		i.Status.Released = v2.DetachOnDelete
-		return 0, nil
-	case v2.PurgeOnDelete:
-		// Persist newly discovered claims before removing the workload that proves their identity.
-		if !maps.Equal(previous, i.Status.Resources) {
-			return time.Second, nil
-		}
-		return s.purge(ctx)
-	}
 	if i.Spec.Managed != nil && len(i.Spec.Images) == 0 {
 		return 0, nil
 	}
@@ -144,7 +85,7 @@ func (s *redisService) sync(ctx context.Context) (time.Duration, error) {
 	if err := s.apply(ctx, "Secret", secret); err != nil {
 		return 0, err
 	}
-	i.Status.ConnectionSecret = name
+	i.Status.ConnectionSecretRef = &corev1.LocalObjectReference{Name: name}
 	if i.Spec.Managed == nil {
 		i.Status.Ready = true
 		i.Status.State = common.HealthyState
@@ -155,7 +96,7 @@ func (s *redisService) sync(ctx context.Context) (time.Duration, error) {
 		return 0, err
 	}
 	conditions = append(conditions, metav1.Condition{Type: opstree.RedisConnectionInfoType, Status: metav1.ConditionTrue, Reason: common.ResourceExistsReason})
-	status, _, _ := opstree.ComputeStatus(ctx, true, i.Status.Conditions, conditions, nil, i.Generation)
+	status, _, _ := opstree.ComputeStatus(ctx, true, i.Status.Conditions, conditions, i.Generation)
 	i.Status.State = status.State
 	for _, cond := range conditions {
 		cond.ObservedGeneration = i.Generation
@@ -228,7 +169,7 @@ func (s *redisService) lookup(ctx context.Context, kind string, key client.Objec
 	expected := i.Status.Resources[id]
 	err := s.Get(ctx, key, obj)
 	if apierrors.IsNotFound(err) {
-		if expected != "" && s.ref.Release != v2.PurgeOnDelete {
+		if expected != "" && s.release != v2.PurgeOnDelete {
 			return fmt.Errorf("recorded %s %s disappeared", kind, key)
 		}
 		return nil
@@ -239,7 +180,7 @@ func (s *redisService) lookup(ctx context.Context, kind string, key client.Objec
 	if expected != "" && expected != obj.GetUID() {
 		return fmt.Errorf("%s %s was replaced", kind, key)
 	}
-	if obj.GetDeletionTimestamp() != nil && s.ref.Release != v2.PurgeOnDelete {
+	if obj.GetDeletionTimestamp() != nil && s.release != v2.PurgeOnDelete {
 		return fmt.Errorf("%s %s is terminating", kind, key)
 	}
 	refs := obj.GetOwnerReferences()
