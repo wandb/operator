@@ -359,7 +359,8 @@ func controllerWorkloadMatches(
 	if resolvedControllerClass && !unresolvedControllerClass {
 		return false
 	}
-	if controllerName == ingressNginxControllerName && ingressNginxControllerLabelsMatch(labels) {
+	if controllerName == ingressNginxControllerName &&
+		ingressNginxControllerWorkloadMatches(name, labels, containers) {
 		return true
 	}
 	for _, container := range containers {
@@ -379,7 +380,11 @@ func controllerWorkloadMatches(
 	return false
 }
 
-func ingressNginxControllerLabelsMatch(labels map[string]string) bool {
+func ingressNginxControllerWorkloadMatches(
+	workloadName string,
+	labels map[string]string,
+	containers []corev1.Container,
+) bool {
 	component := labels["app.kubernetes.io/component"]
 	if component == "" {
 		component = labels["component"]
@@ -388,7 +393,24 @@ func ingressNginxControllerLabelsMatch(labels map[string]string) bool {
 	if name == "" {
 		name = labels["app"]
 	}
-	return strings.EqualFold(component, "controller") && strings.EqualFold(name, "ingress-nginx")
+	if strings.EqualFold(component, "controller") && strings.EqualFold(name, "ingress-nginx") {
+		return true
+	}
+
+	workloadName = strings.ToLower(workloadName)
+	controllerShapedName := workloadName == "ingress-nginx-controller" ||
+		strings.HasSuffix(workloadName, "-ingress-nginx-controller") ||
+		strings.Contains(workloadName, "-ingress-nginx-controller-") ||
+		strings.HasPrefix(workloadName, "ingress-nginx-controller-")
+	if !controllerShapedName {
+		return false
+	}
+	for _, container := range containers {
+		if strings.EqualFold(container.Name, "controller") {
+			return true
+		}
+	}
+	return false
 }
 
 func controllerClassArgument(arguments []string) (string, bool) {

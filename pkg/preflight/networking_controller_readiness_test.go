@@ -127,6 +127,20 @@ func TestRunNetworkingControllerReadinessCheckRejectsReadyIngressDefaultBackend(
 	}
 }
 
+func TestRunNetworkingControllerReadinessCheckAcceptsRenamedIngressControllerImage(t *testing.T) {
+	class := ingressClass("nginx", ingressNginxControllerName)
+	controller := controllerDeployment("ingress-nginx", "ingress-nginx-controller", true)
+	controller.Labels = nil
+	controller.Spec.Template.Spec.Containers[0].Image = "registry.example.com/platform/renamed-controller:v1"
+
+	reader := newNetworkingReadinessReader(t, class, controller)
+	result := RunNetworkingControllerReadinessCheck(context.Background(),
+		pointerToSpec(ingressReadinessSpec("nginx", true)), Env{Reader: reader})
+	if result.Outcome != OutcomePass {
+		t.Fatalf("result = %+v, want controller-specific name and container to identify the ready workload", result)
+	}
+}
+
 func TestRunNetworkingControllerReadinessCheckResolvesEnvironmentBackedControllerClass(t *testing.T) {
 	class := ingressClass("nginx", "k8s.io/ingress-nginx")
 	tests := []struct {
