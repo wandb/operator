@@ -6,6 +6,53 @@ metadata:
     app.kubernetes.io/name: weightsandbiases
     app.kubernetes.io/part-of: wandb-operator
     app.kubernetes.io/managed-by: olm
+# Legacy shape, converted to apps.wandb.com/v2 on admission. The conversion
+# needs a server version and resolves its manifest; prefer v2 for new installs.
 spec:
   chart: {}
-  values: {}
+  values:
+    app:
+      image:
+        # Pin to a published W&B Server version.
+        tag: "0.86.3"
+    # Front the `frontend` Service with your own ingress/Route.
+    ingress:
+      install: false
+    global:
+      host: https://wandb.example.com
+      # Moco (MySQL) is not in the OLM catalog: connect to an existing MySQL 8 instance.
+      mysql:
+        host:
+          valueFrom:
+            secretKeyRef:
+              name: wandb-mysql
+              key: host
+        port:
+          valueFrom:
+            secretKeyRef:
+              name: wandb-mysql
+              key: port
+        database:
+          valueFrom:
+            secretKeyRef:
+              name: wandb-mysql
+              key: database
+        user:
+          valueFrom:
+            secretKeyRef:
+              name: wandb-mysql
+              key: username
+        password:
+          valueFrom:
+            secretKeyRef:
+              name: wandb-mysql
+              key: password
+      # SeaweedFS is not in the OLM catalog: connect to an existing S3-compatible bucket.
+      bucket:
+        provider: s3
+        name: wandb
+        region: us-east-1
+        secret:
+          secretName: wandb-object-store
+          accessKeyName: accessKey
+          secretKeyName: secretKey

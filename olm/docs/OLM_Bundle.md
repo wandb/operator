@@ -58,7 +58,9 @@ This stamps community-only metadata onto `./bundle` and copies the result to
 
 `operator-sdk bundle validate` only requires the default-channel annotation to
 be non-empty, so `channels=beta` with `default=stable` is a valid bundle even
-though `stable` does not contain this version.
+though `stable` does not contain this version. A catalog needs the `stable`
+channel from another bundle, though; see
+[Build a test catalog](#build-a-test-catalog).
 
 ### Publishing a GA 2.x
 
@@ -93,6 +95,25 @@ Optionally build the staged image to prove the Dockerfile is self-contained:
 
 ```bash
 (cd $D && docker build -f bundle.Dockerfile -t wandb-operator-bundle:<VERSION> .)
+```
+
+## Build a test catalog
+
+`make catalog-build` adds a pushed bundle image to an `opm` index. `opm`
+rejects a package whose default channel is not in the catalog, and the default
+knobs put this bundle in `beta` only while naming `stable` as the default. So
+`catalog-build` stops unless one of these holds:
+
+```bash
+# On top of a catalog that already has the stable channel, as in production.
+make catalog-build CATALOG_BASE_IMG=<catalog-with-stable> \
+  BUNDLE_IMGS=<bundle-image> CATALOG_IMG=<catalog-image>
+
+# Standalone, to test this bundle alone. Do not submit a bundle built this way.
+make bundle bundle-build DEFAULT_CHANNEL=beta BUNDLE_IMG=<bundle-image>
+docker push <bundle-image>
+make catalog-build DEFAULT_CHANNEL=beta \
+  BUNDLE_IMGS=<bundle-image> CATALOG_IMG=<catalog-image>
 ```
 
 ## Submit a community-operators-prod PR
@@ -175,6 +196,15 @@ must be one example per owned CRD version or the pipeline flags it. The
 `WeightsAndBiases` v2 sample must satisfy the validating webhook:
 `spec.wandb.hostname` and `spec.wandb.version` (a published W&B Server version)
 are required, and secret references use `valueFrom.secretKeyRef`.
+
+The v1 sample is converted to v2 on admission and then validated like any v2
+object. The conversion needs a server version (`values.app.image.tag`), and
+v1 defaults to an operator-managed Ingress, which v2 rejects without an
+ingress class, so the sample sets `values.ingress.install: false`.
+
+`TestOLMSamplesAreAdmitted` runs every sample through conversion, defaulting
+and validation. The Application sample's image must run under OpenShift's
+`restricted-v2` SCC (arbitrary non-root UID).
 
 ## Upgrade from 1.22.0
 

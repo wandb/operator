@@ -37,9 +37,12 @@ bundle: manifests kustomize ## Generate bundle manifests and metadata, then vali
 		exit 1; \
 	}
 	operator-sdk generate kustomize manifests -q
-	cd config/manager && $(KUSTOMIZE) edit set image controller=$(BUNDLE_CONTROLLER_IMG)
+	@# Setting the image edits config/manager, which `make deploy` also builds
+	@# from. Put the file back as it was, local edits included, even on failure.
+	orig=$$(mktemp); cp config/manager/kustomization.yaml "$$orig"; \
+	trap 'cp "$$orig" config/manager/kustomization.yaml; rm -f "$$orig"' EXIT; \
+	(cd config/manager && $(KUSTOMIZE) edit set image controller=$(BUNDLE_CONTROLLER_IMG)); \
 	$(KUSTOMIZE) build config/manifests | operator-sdk generate bundle $(BUNDLE_GEN_FLAGS)
-	printf 'resources:\n- manager.yaml\n' > config/manager/kustomization.yaml
 	operator-sdk bundle validate ./bundle
 
 .PHONY: bundle-community
@@ -92,11 +95,23 @@ ifneq ($(origin CATALOG_BASE_IMG), undefined)
 FROM_INDEX_OPT := --from-index $(CATALOG_BASE_IMG)
 endif
 
+comma := ,
+
 # Build a catalog image by adding bundle images to an empty catalog using the operator package manager tool, 'opm'.
 # This recipe invokes 'opm' in 'semver' bundle add mode. For more information on add modes, see:
 # https://github.com/operator-framework/community-operators/blob/7f1438c/docs/packaging-operator.md#updating-your-existing-operator
 .PHONY: catalog-build
 catalog-build: opm ## Build a catalog image.
+# opm rejects a package whose default channel is missing from the catalog, and
+# the default knobs put the bundle in `beta` with `stable` as the default.
+ifeq ($(origin CATALOG_BASE_IMG), undefined)
+ifeq ($(filter $(DEFAULT_CHANNEL),$(subst $(comma), ,$(CHANNELS))),)
+	@echo "Error: DEFAULT_CHANNEL=$(DEFAULT_CHANNEL) is not one of CHANNELS=$(CHANNELS), so a catalog built from this bundle alone has no default channel."; \
+	echo "Set CATALOG_BASE_IMG to a catalog that already has the '$(DEFAULT_CHANNEL)' channel, or for a standalone test catalog"; \
+	echo "rebuild and push the bundle with DEFAULT_CHANNEL set to one of its channels and pass the same value here."; \
+	exit 1
+endif
+endif
 	$(OPM) index add --container-tool docker --mode semver --tag $(CATALOG_IMG) --bundles $(BUNDLE_IMGS) $(FROM_INDEX_OPT)
 
 # Push the catalog image.

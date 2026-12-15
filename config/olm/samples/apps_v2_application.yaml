@@ -12,7 +12,8 @@ spec:
     spec:
       containers:
       - name: app
-        image: nginx:1.27
+        # The stock nginx image needs root; OpenShift's restricted-v2 SCC runs an arbitrary UID.
+        image: nginxinc/nginx-unprivileged:1.27
   triage:
     containerName: app
     command: ["/bin/echo"]
