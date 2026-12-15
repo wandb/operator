@@ -7,8 +7,8 @@ under `operators/wandb-operator/<version>/`.
 
 The published 1.x packages (`1.0.0`, `1.21.2`, `1.22.0`) are the Helm-era
 operator and live in [`olm/olm-catalog/`](../olm-catalog/) as a snapshot. Do not
-generate into that directory. New versions are produced from current sources
-with `make bundle` / `make bundle-community`.
+generate into that directory. New versions are produced with `make bundle` /
+`make bundle-community`.
 
 ## Generate the bundle
 
@@ -25,6 +25,25 @@ make bundle VERSION=2.0.0-beta.10 IMG=us-docker.pkg.dev/wandb-production/public/
 
 This writes `./bundle` (manifests, metadata, scorecard tests) and
 `bundle.Dockerfile` at the repo root, then runs `operator-sdk bundle validate`.
+Both are regenerated from scratch on every run.
+
+### CRDs follow the manager image
+
+OLM installs the CRDs in the bundle, so they have to be the ones the manager
+image was built with. A newer schema would accept fields that manager never
+reads.
+
+- With the released image (the default, `<repo>:<VERSION>`), the CRDs are
+  taken from the git tag `v<VERSION>`, not from the checkout. The tag must be
+  present locally (`git fetch --tags`).
+- With any other `IMG`, the CRDs come from the checkout, so `IMG` must be an
+  image built from it.
+- `BUNDLE_CRD_REF` overrides the git ref, for example for a mirrored copy of
+  a released image: `IMG=<mirror>/operator:2.0.0-beta.10 BUNDLE_CRD_REF=v2.0.0-beta.10`.
+
+Only the CRDs are swapped. RBAC, webhooks and the manager Deployment still
+come from the checkout, so build a release bundle from a checkout close to
+its tag.
 
 ## Stage a community-operators-prod directory
 
@@ -50,6 +69,7 @@ This stamps community-only metadata onto `./bundle` and copies the result to
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `VERSION` | chart `appVersion` | Bundle/CSV version (no leading `v`). |
+| `BUNDLE_CRD_REF` | `v<VERSION>` for the released image, else empty | Git ref the bundled CRDs are taken from; empty uses the checkout. See [CRDs follow the manager image](#crds-follow-the-manager-image). |
 | `CHANNELS` | `beta` | Channel(s) this bundle is added to. Prereleases go to `beta`. |
 | `DEFAULT_CHANNEL` | `stable` | Package default channel. Stays `stable` so 1.x installs are not auto-upgraded onto a beta. |
 | `BUNDLE_MATURITY` | `beta` | CSV `spec.maturity`. Use `stable` for GA. |
@@ -205,6 +225,18 @@ ingress class, so the sample sets `values.ingress.install: false`.
 `TestOLMSamplesAreAdmitted` runs every sample through conversion, defaulting
 and validation. The Application sample's image must run under OpenShift's
 `restricted-v2` SCC (arbitrary non-root UID).
+
+The ActionRun sample runs the Application sample's triage command, which must
+print at least one JSON result line or the run ends in `InvalidResults`
+(`TestOLMApplicationSampleTriageEmitsResult`).
+
+## Metrics
+
+An OLM install serves manager metrics on `:8443` over HTTPS with a
+self-signed certificate, and checks each request with TokenReview and
+SubjectAccessReview. To scrape it, bind the bundle's `operator-metrics-reader`
+ClusterRole to the scraper's ServiceAccount and send its token. The Helm chart
+serves the same port as plain HTTP for the bundled telemetry stack.
 
 ## Upgrade from 1.22.0
 

@@ -16,7 +16,9 @@ spec:
         image: nginxinc/nginx-unprivileged:1.27
   triage:
     containerName: app
+    # An action reports one JSON result per line; a run with none is InvalidResults.
     command: ["/bin/echo"]
+    args: ['{"name":"sample","severity":"pass"}']
     timeoutSeconds: 60
     actions:
       - name: default

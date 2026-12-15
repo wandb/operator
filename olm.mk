@@ -17,6 +17,13 @@ else
 BUNDLE_CONTROLLER_IMG := $(IMG)
 endif
 
+# OLM installs the bundle's CRDs, so they must be the ones the manager image
+# was built with: a newer schema accepts fields that manager never reads. The
+# released image gets the CRDs of its tag; any other image, this checkout's.
+ifeq ($(BUNDLE_CONTROLLER_IMG),$(IMAGE_TAG_BASE):$(VERSION))
+BUNDLE_CRD_REF ?= v$(VERSION)
+endif
+
 BUNDLE_GEN_FLAGS ?= -q --overwrite --version $(VERSION) --package wandb-operator $(BUNDLE_METADATA_OPTS)
 
 # Floor, not a pin: OpenShift 4.19 is Kubernetes 1.32, the CSV minKubeVersion.
@@ -37,12 +44,25 @@ bundle: manifests kustomize ## Generate bundle manifests and metadata, then vali
 		exit 1; \
 	}
 	operator-sdk generate kustomize manifests -q
-	@# Setting the image edits config/manager, which `make deploy` also builds
-	@# from. Put the file back as it was, local edits included, even on failure.
-	orig=$$(mktemp); cp config/manager/kustomization.yaml "$$orig"; \
-	trap 'cp "$$orig" config/manager/kustomization.yaml; rm -f "$$orig"' EXIT; \
-	(cd config/manager && $(KUSTOMIZE) edit set image controller=$(BUNDLE_CONTROLLER_IMG)); \
-	$(KUSTOMIZE) build config/manifests | operator-sdk generate bundle $(BUNDLE_GEN_FLAGS)
+	@# ./bundle is generated output. Start clean so metadata that an earlier
+	@# bundle-community added does not carry over into a plain bundle.
+	rm -rf bundle bundle.Dockerfile
+	@# Build from a copy: setting the image and swapping the CRDs must not touch
+	@# config/, which `make deploy` also builds from.
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	cp -R config "$$tmp/config"; \
+	(cd "$$tmp/config/manager" && $(KUSTOMIZE) edit set image controller=$(BUNDLE_CONTROLLER_IMG)); \
+	if [ -n "$(BUNDLE_CRD_REF)" ]; then \
+		git rev-parse -q --verify "$(BUNDLE_CRD_REF)^{commit}" >/dev/null || { \
+			echo "Error: git ref $(BUNDLE_CRD_REF) not found. The bundle takes its CRDs from the source of $(BUNDLE_CONTROLLER_IMG)."; \
+			echo "Fetch it (git fetch --tags), or set IMG to an image built from this checkout."; \
+			exit 1; \
+		}; \
+		echo "Bundling the CRDs of $(BUNDLE_CRD_REF), the source of $(BUNDLE_CONTROLLER_IMG)"; \
+		rm -rf "$$tmp/config/crd/bases"; \
+		git archive "$(BUNDLE_CRD_REF)" config/crd/bases | tar -x -C "$$tmp"; \
+	fi; \
+	$(KUSTOMIZE) build "$$tmp/config/manifests" | operator-sdk generate bundle $(BUNDLE_GEN_FLAGS)
 	operator-sdk bundle validate ./bundle
 
 .PHONY: bundle-community

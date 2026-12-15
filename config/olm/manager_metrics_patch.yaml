@@ -1,4 +1,13 @@
-# This patch adds the args to allow exposing the metrics endpoint using HTTPS
+# Serve metrics on :8443 over HTTPS, behind TokenReview/SubjectAccessReview.
 - op: add
   path: /spec/template/spec/containers/0/args/0
   value: --metrics-bind-address=:8443
+# config/manager sets METRICS_SECURE=false, which would serve this port as
+# plain HTTP with no authentication. The test op fails the build if the env
+# list is reordered.
+- op: test
+  path: /spec/template/spec/containers/0/env/1/name
+  value: METRICS_SECURE
+- op: replace
+  path: /spec/template/spec/containers/0/env/1/value
+  value: "true"
