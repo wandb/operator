@@ -72,15 +72,16 @@ func RunExternalObjectStoreCheck(ctx context.Context, conn *apiv2.ObjectStoreCon
 		return resolveFailure(ExternalObjectStoreCheck, err)
 	}
 	provider = strings.TrimSpace(provider)
-	switch apiv2.ObjectStoreProvider(provider) {
-	case apiv2.ObjectStoreProviderS3, "": // AWS S3, SeaweedFS, MinIO: any S3-compatible endpoint
+	switch normalizedObjectStoreProvider(provider) {
+	case apiv2.ObjectStoreProviderS3: // AWS S3, SeaweedFS, MinIO: any S3-compatible endpoint
 		return checkS3Bucket(ctx, conn, env, ExternalObjectStoreCheck)
 	case apiv2.ObjectStoreProviderGCS:
 		return checkGCSBucket(ctx, conn, env, ExternalObjectStoreCheck)
 	case apiv2.ObjectStoreProviderAzure:
 		return checkAzureContainer(ctx, conn, env, ExternalObjectStoreCheck)
 	default:
-		return Result{Check: ExternalObjectStoreCheck, Outcome: OutcomeUnknown, Message: fmt.Sprintf("unsupported provider %q", provider)}
+		return NewResult(ExternalObjectStoreCheck, OutcomeUnknown,
+			fmt.Sprintf("unsupported provider %q", provider))
 	}
 }
 
@@ -95,15 +96,12 @@ func runExternalObjectStoreVariant(
 	if err != nil {
 		return resolveFailure(checkName, err)
 	}
-	actual := apiv2.ObjectStoreProvider(strings.TrimSpace(provider))
-	if actual == "" {
-		actual = apiv2.ObjectStoreProviderS3
-	}
-	if actual != apiv2.ObjectStoreProviderS3 && actual != apiv2.ObjectStoreProviderGCS &&
-		actual != apiv2.ObjectStoreProviderAzure {
+	actual := normalizedObjectStoreProvider(provider)
+	if !supportedObjectStoreProvider(actual) {
 		// Give an unsupported provider one deterministic failure instead of three. The other variants skip.
 		if expected == apiv2.ObjectStoreProviderS3 {
-			return Result{Check: checkName, Outcome: OutcomeFail, Message: fmt.Sprintf("unsupported provider %q; expected s3, gcs, or azure", provider)}
+			return NewResult(checkName, OutcomeFail,
+				fmt.Sprintf("unsupported provider %q; expected s3, gcs, or azure", provider))
 		}
 		return objectStoreVariantSkipped(checkName, expected)
 	}
@@ -119,8 +117,21 @@ func runExternalObjectStoreVariant(
 	case apiv2.ObjectStoreProviderAzure:
 		return checkAzureContainer(ctx, conn, env, checkName)
 	default:
-		return Result{Check: checkName, Outcome: OutcomeUnknown, Message: "object-store variant is not configured"}
+		return NewResult(checkName, OutcomeUnknown, "object-store variant is not configured")
 	}
+}
+
+func normalizedObjectStoreProvider(raw string) apiv2.ObjectStoreProvider {
+	provider := apiv2.ObjectStoreProvider(strings.TrimSpace(raw))
+	if provider == "" {
+		return apiv2.ObjectStoreProviderS3
+	}
+	return provider
+}
+
+func supportedObjectStoreProvider(provider apiv2.ObjectStoreProvider) bool {
+	return provider == apiv2.ObjectStoreProviderS3 || provider == apiv2.ObjectStoreProviderGCS ||
+		provider == apiv2.ObjectStoreProviderAzure
 }
 
 func objectStoreVariantSkipped(checkName string, provider apiv2.ObjectStoreProvider) Result {
@@ -129,11 +140,8 @@ func objectStoreVariantSkipped(checkName string, provider apiv2.ObjectStoreProvi
 		apiv2.ObjectStoreProviderGCS:   VariantObjectStoreExternalGCS,
 		apiv2.ObjectStoreProviderAzure: VariantObjectStoreExternalAzure,
 	}[provider]
-	return Result{
-		Check:   checkName,
-		Outcome: OutcomeSkipped,
-		Message: fmt.Sprintf("variant %q is not selected for group %q", variant, VariantGroupObjectStoreBackend),
-	}
+	return NewResult(checkName, OutcomeSkipped,
+		fmt.Sprintf("variant %q is not selected for group %q", variant, VariantGroupObjectStoreBackend))
 }
 
 func s3BucketURL(endpoint, bucket, region string, pathStyle bool) (string, error) {
@@ -168,16 +176,13 @@ func checkS3Bucket(ctx context.Context, conn *apiv2.ObjectStoreConnection, env E
 	if err != nil {
 		return resolveFailure(checkName, err)
 	}
-	fail := func(msg string) Result {
-		return Result{Check: checkName, Outcome: OutcomeFail, Message: msg}
-	}
 	if v["bucket"] == "" {
-		return fail("bucket is required")
+		return NewResult(checkName, OutcomeFail, "bucket is required")
 	}
 	if v["accessKey"] == "" || v["secretKey"] == "" {
 		// IAM role / workload identity belongs to the W&B pods, not to whoever runs the check.
-		return Result{Check: checkName, Outcome: OutcomeSkipped,
-			Message: "no accessKey/secretKey; ambient credentials can only be verified from W&B pods"}
+		return NewResult(checkName, OutcomeSkipped,
+			"no accessKey/secretKey; ambient credentials can only be verified from W&B pods")
 	}
 
 	region := v["region"]
@@ -188,30 +193,32 @@ func checkS3Bucket(ctx context.Context, conn *apiv2.ObjectStoreConnection, env E
 	info := osconn.ConnInfo{Endpoint: v["endpoint"], Port: v["port"]}
 	if raw := strings.TrimSpace(v["tlsEnabled"]); raw != "" {
 		if info.TlsEnabled, err = strconv.ParseBool(raw); err != nil {
-			return fail(fmt.Sprintf("tlsEnabled %q must be true or false", raw))
+			return NewResult(checkName, OutcomeFail,
+				fmt.Sprintf("tlsEnabled %q must be true or false", raw))
 		}
 	}
 	pathStyle := osconn.RequiresPathStyle(v["endpoint"])
 	if raw := strings.TrimSpace(v["forcePathStyle"]); raw != "" {
 		if pathStyle, err = strconv.ParseBool(raw); err != nil {
-			return fail(fmt.Sprintf("forcePathStyle %q must be true or false", raw))
+			return NewResult(checkName, OutcomeFail,
+				fmt.Sprintf("forcePathStyle %q must be true or false", raw))
 		}
 	}
 	target, err := s3BucketURL(info.EndpointURL(), v["bucket"], region, pathStyle)
 	if err != nil {
-		return fail(err.Error())
+		return NewResult(checkName, OutcomeFail, err.Error())
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, objectStoreCheckTimeout(env))
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target, nil)
 	if err != nil {
-		return fail(err.Error())
+		return NewResult(checkName, OutcomeFail, err.Error())
 	}
 	req.Header.Set("X-Amz-Content-Sha256", emptyPayloadSHA256)
 	creds := aws.Credentials{AccessKeyID: v["accessKey"], SecretAccessKey: v["secretKey"]}
 	if err := v4.NewSigner().SignHTTP(ctx, creds, req, emptyPayloadSHA256, "s3", region, time.Now()); err != nil {
-		return Result{Check: checkName, Outcome: OutcomeUnknown, Message: fmt.Sprintf("sign request: %v", err)}
+		return NewResult(checkName, OutcomeUnknown, fmt.Sprintf("sign request: %v", err))
 	}
 
 	// preflightHTTPClient doesn't follow redirects: one means the bucket lives elsewhere, and following it would
@@ -221,25 +228,32 @@ func checkS3Bucket(ctx context.Context, conn *apiv2.ObjectStoreConnection, env E
 		var unknownCA x509.UnknownAuthorityError
 		if errors.As(err, &unknownCA) {
 			// W&B pods may trust this CA even though the operator doesn't, so don't block on it.
-			return Result{Check: checkName, Outcome: OutcomeSkipped,
-				Message: "endpoint certificate is not trusted here; CAs from spec.global are not applied to this check"}
+			return NewResult(checkName, OutcomeSkipped,
+				"endpoint certificate is not trusted here; CAs from spec.global are not applied to this check")
 		}
-		return fail(fmt.Sprintf("cannot reach %s: %v", req.URL.Host, err))
+		return NewResult(checkName, OutcomeFail, fmt.Sprintf("cannot reach %s: %v", req.URL.Host, err),
+			WithFailureKind(connectFailureKind(err)))
 	}
 	_ = resp.Body.Close()
 
 	if got := resp.Header.Get("X-Amz-Bucket-Region"); got != "" && got != region {
-		return fail(fmt.Sprintf("bucket %q is in region %q, but region is set to %q", v["bucket"], got, region))
+		return NewResult(checkName, OutcomeFail,
+			fmt.Sprintf("bucket %q is in region %q, but region is set to %q", v["bucket"], got, region),
+			WithFailureKind(FailureRejected))
 	}
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return finishS3ObjectStoreCheck(ctx, env, checkName, v, target, region, creds)
 	case http.StatusForbidden:
-		return fail(fmt.Sprintf("access denied to bucket %q; check accessKey/secretKey and the bucket policy", v["bucket"]))
+		return NewResult(checkName, OutcomeFail,
+			fmt.Sprintf("access denied to bucket %q; check accessKey/secretKey and the bucket policy", v["bucket"]),
+			WithFailureKind(FailureRejected))
 	case http.StatusNotFound:
-		return fail(fmt.Sprintf("bucket %q does not exist", v["bucket"]))
+		return NewResult(checkName, OutcomeFail, fmt.Sprintf("bucket %q does not exist", v["bucket"]),
+			WithFailureKind(FailureRejected))
 	default:
-		return Result{Check: checkName, Outcome: OutcomeUnknown, Message: fmt.Sprintf("HeadBucket returned HTTP %d", resp.StatusCode)}
+		return NewResult(checkName, OutcomeUnknown,
+			fmt.Sprintf("HeadBucket returned HTTP %d", resp.StatusCode))
 	}
 }
 
@@ -253,21 +267,19 @@ func checkGCSBucket(ctx context.Context, conn *apiv2.ObjectStoreConnection, env 
 	if err != nil {
 		return resolveFailure(checkName, err)
 	}
-	fail := func(msg string) Result {
-		return Result{Check: checkName, Outcome: OutcomeFail, Message: msg}
-	}
 	// Same split as external/objectstore.buildGCSURL: bucket may carry a prefix.
 	bucket, prefix := osconn.SplitBucketPath(v["bucket"])
 	prefix = joinKeyPrefix(prefix, v["path"])
 	if bucket == "" {
-		return fail("bucket is required")
+		return NewResult(checkName, OutcomeFail, "bucket is required")
 	}
 	if v["secretKey"] == "" {
-		return Result{Check: checkName, Outcome: OutcomeSkipped,
-			Message: "no secretKey; workload identity can only be verified from W&B pods"}
+		return NewResult(checkName, OutcomeSkipped,
+			"no secretKey; workload identity can only be verified from W&B pods")
 	}
 	if v["accessKey"] == "" {
-		return fail("accessKey (service account email) is required with secretKey")
+		return NewResult(checkName, OutcomeFail,
+			"accessKey (service account email) is required with secretKey")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, objectStoreCheckTimeout(env))
@@ -283,17 +295,20 @@ func checkGCSBucket(ctx context.Context, conn *apiv2.ObjectStoreConnection, env 
 		url.QueryEscape(prefix))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return fail(err.Error())
+		return NewResult(checkName, OutcomeFail, err.Error())
 	}
 	client := cfg.Client(context.WithValue(ctx, oauth2.HTTPClient, preflightHTTPClient))
 	resp, err := client.Do(req)
 	if err != nil {
 		var tokenErr *oauth2.RetrieveError
 		if errors.As(err, &tokenErr) {
-			return fail(fmt.Sprintf("service account %q cannot get a token: %s", v["accessKey"], gcsTokenError(tokenErr)))
+			return NewResult(checkName, OutcomeFail,
+				fmt.Sprintf("service account %q cannot get a token: %s", v["accessKey"], gcsTokenError(tokenErr)),
+				WithFailureKind(FailureRejected))
 		}
 		// Also covers a secretKey that isn't a parseable private key; the key never appears in the error.
-		return fail(fmt.Sprintf("cannot list bucket %q: %v", bucket, err))
+		return NewResult(checkName, OutcomeFail, fmt.Sprintf("cannot list bucket %q: %v", bucket, err),
+			WithFailureKind(connectFailureKind(err)))
 	}
 	_ = resp.Body.Close()
 
@@ -301,12 +316,15 @@ func checkGCSBucket(ctx context.Context, conn *apiv2.ObjectStoreConnection, env 
 	case http.StatusOK:
 		return finishGCSObjectStoreCheck(ctx, env, checkName, client, bucket, prefix)
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return fail(fmt.Sprintf("service account %q cannot list objects in bucket %q; grant it storage.objects.list",
-			v["accessKey"], bucket))
+		return NewResult(checkName, OutcomeFail,
+			fmt.Sprintf("service account %q cannot list objects in bucket %q; grant it storage.objects.list",
+				v["accessKey"], bucket), WithFailureKind(FailureRejected))
 	case http.StatusNotFound:
-		return fail(fmt.Sprintf("bucket %q does not exist", bucket))
+		return NewResult(checkName, OutcomeFail, fmt.Sprintf("bucket %q does not exist", bucket),
+			WithFailureKind(FailureRejected))
 	default:
-		return Result{Check: checkName, Outcome: OutcomeUnknown, Message: fmt.Sprintf("list objects returned HTTP %d", resp.StatusCode)}
+		return NewResult(checkName, OutcomeUnknown,
+			fmt.Sprintf("list objects returned HTTP %d", resp.StatusCode))
 	}
 }
 
@@ -337,30 +355,28 @@ func checkAzureContainer(ctx context.Context, conn *apiv2.ObjectStoreConnection,
 	if err != nil {
 		return resolveFailure(checkName, err)
 	}
-	fail := func(msg string) Result {
-		return Result{Check: checkName, Outcome: OutcomeFail, Message: msg}
-	}
 	account := v["accessKey"]
 	container, prefix := osconn.SplitBucketPath(v["bucket"])
 	prefix = joinKeyPrefix(prefix, v["path"])
 	if account == "" {
-		return fail("accessKey (storage account name) is required")
+		return NewResult(checkName, OutcomeFail, "accessKey (storage account name) is required")
 	}
 	if container == "" {
-		return fail("bucket (container name) is required")
+		return NewResult(checkName, OutcomeFail, "bucket (container name) is required")
 	}
 	if v["secretKey"] == "" {
-		return Result{Check: checkName, Outcome: OutcomeSkipped,
-			Message: "no secretKey; workload identity can only be verified from W&B pods"}
+		return NewResult(checkName, OutcomeSkipped,
+			"no secretKey; workload identity can only be verified from W&B pods")
 	}
 	key, err := base64.StdEncoding.DecodeString(v["secretKey"])
 	if err != nil {
-		return fail("secretKey is not a base64 storage account key")
+		return NewResult(checkName, OutcomeFail, "secretKey is not a base64 storage account key")
 	}
 
 	target, err := url.Parse(azureBlobURL(account, container, ""))
 	if err != nil {
-		return fail(fmt.Sprintf("storage account %q does not form a valid URL", account))
+		return NewResult(checkName, OutcomeFail,
+			fmt.Sprintf("storage account %q does not form a valid URL", account))
 	}
 	target.RawQuery = url.Values{"restype": {"container"}}.Encode()
 
@@ -368,7 +384,7 @@ func checkAzureContainer(ctx context.Context, conn *apiv2.ObjectStoreConnection,
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target.String(), nil)
 	if err != nil {
-		return fail(err.Error())
+		return NewResult(checkName, OutcomeFail, err.Error())
 	}
 	req.Header.Set("x-ms-date", time.Now().UTC().Format(http.TimeFormat))
 	req.Header.Set("x-ms-version", azureStorageVersion)
@@ -376,7 +392,9 @@ func checkAzureContainer(ctx context.Context, conn *apiv2.ObjectStoreConnection,
 
 	resp, err := preflightHTTPClient.Do(req)
 	if err != nil {
-		return fail(fmt.Sprintf("cannot reach storage account %q: %v", account, err))
+		return NewResult(checkName, OutcomeFail,
+			fmt.Sprintf("cannot reach storage account %q: %v", account, err),
+			WithFailureKind(connectFailureKind(err)))
 	}
 	_ = resp.Body.Close()
 
@@ -386,11 +404,16 @@ func checkAzureContainer(ctx context.Context, conn *apiv2.ObjectStoreConnection,
 	case http.StatusOK:
 		return finishAzureObjectStoreCheck(ctx, env, checkName, account, container, prefix, key)
 	case http.StatusForbidden:
-		return fail(fmt.Sprintf("storage account %q rejected the account key (%s)", account, code))
+		return NewResult(checkName, OutcomeFail,
+			fmt.Sprintf("storage account %q rejected the account key (%s)", account, code),
+			WithFailureKind(FailureRejected))
 	case http.StatusNotFound:
-		return fail(fmt.Sprintf("container %q does not exist in storage account %q", container, account))
+		return NewResult(checkName, OutcomeFail,
+			fmt.Sprintf("container %q does not exist in storage account %q", container, account),
+			WithFailureKind(FailureRejected))
 	default:
-		return Result{Check: checkName, Outcome: OutcomeUnknown, Message: fmt.Sprintf("get container properties returned HTTP %d %s", resp.StatusCode, code)}
+		return NewResult(checkName, OutcomeUnknown,
+			fmt.Sprintf("get container properties returned HTTP %d %s", resp.StatusCode, code))
 	}
 }
 

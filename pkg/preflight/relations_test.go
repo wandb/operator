@@ -126,6 +126,24 @@ func TestRegistryRelationEntries(t *testing.T) {
 	if got, want := Checks[ExternalMysqlInClusterCheck].Covers, []string{ExternalMysqlCheck}; !reflect.DeepEqual(got, want) {
 		t.Errorf("%s.Covers = %v, want %v", ExternalMysqlInClusterCheck, got, want)
 	}
+	if got, want := Checks[ExternalRedisInClusterCheck].Covers, []string{ExternalRedisCheck}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%s.Covers = %v, want %v", ExternalRedisInClusterCheck, got, want)
+	}
+	if got, want := Checks[ExternalClickHouseNonReplicatedInClusterCheck].Covers, []string{ExternalClickHouseNonReplicatedCheck}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%s.Covers = %v, want %v", ExternalClickHouseNonReplicatedInClusterCheck, got, want)
+	}
+	if got, want := Checks[ExternalClickHouseReplicatedInClusterCheck].Covers, []string{ExternalClickHouseReplicatedCheck}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%s.Covers = %v, want %v", ExternalClickHouseReplicatedInClusterCheck, got, want)
+	}
+	if got, want := Checks[ExternalObjectStoreS3InClusterCheck].Covers, []string{ExternalObjectStoreS3Check}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%s.Covers = %v, want %v", ExternalObjectStoreS3InClusterCheck, got, want)
+	}
+	if got, want := Checks[ExternalObjectStoreGCSInClusterCheck].Covers, []string{ExternalObjectStoreGCSCheck}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%s.Covers = %v, want %v", ExternalObjectStoreGCSInClusterCheck, got, want)
+	}
+	if got, want := Checks[ExternalObjectStoreAzureInClusterCheck].Covers, []string{ExternalObjectStoreAzureCheck}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%s.Covers = %v, want %v", ExternalObjectStoreAzureInClusterCheck, got, want)
+	}
 }
 
 func TestMetadataValidationDependencies(t *testing.T) {
@@ -139,6 +157,13 @@ func TestMetadataValidationDependencies(t *testing.T) {
 		ExistingIngressResourceCheck,
 		ExistingGatewayResourceCheck,
 		ExternalMysqlInClusterCheck,
+		ExternalRedisInClusterCheck,
+		ExternalClickHouseNonReplicatedInClusterCheck,
+		ExternalClickHouseReplicatedInClusterCheck,
+		ExternalObjectStoreS3InClusterCheck,
+		ExternalObjectStoreGCSInClusterCheck,
+		ExternalObjectStoreAzureInClusterCheck,
+		StorageProvisioningProbeCheck,
 	}
 	for _, name := range namespaceOnly {
 		if got, want := Checks[name].DependsOn, []string{NamespaceValidationCheck}; !reflect.DeepEqual(got, want) {

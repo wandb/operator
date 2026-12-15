@@ -63,11 +63,22 @@ const (
 	FeatureAvailabilityNoticeCheck               = "featureAvailabilityNoticeCheck"
 	ClusterCapacityCheck                         = "clusterCapacityCheck"
 	ExternalMysqlInClusterCheck                  = "externalMysqlInClusterCheck"
+	ExternalRedisInClusterCheck                  = "externalRedisInClusterCheck"
 	KubernetesCompatibilityCheck                 = "kubernetesCompatibilityCheck"
 	CertManagerAPIsCheck                         = "certManagerAPIsCheck"
 	GatewayAPIsCheck                             = "gatewayAPIsCheck"
+	InstallerPermissionsCheck                    = "installerPermissionsCheck"
+	StorageProvisioningProbeCheck                = "storageProvisioningProbeCheck"
 	ReleaseCompatibilityCheck                    = "releaseCompatibilityCheck"
 	ObjectStoreClientPathCheck                   = "objectStoreClientPathCheck"
+)
+
+const (
+	ExternalClickHouseNonReplicatedInClusterCheck = "externalClickHouseNonReplicatedInClusterCheck"
+	ExternalClickHouseReplicatedInClusterCheck    = "externalClickHouseReplicatedInClusterCheck"
+	ExternalObjectStoreS3InClusterCheck           = "externalObjectStoreS3InClusterCheck"
+	ExternalObjectStoreGCSInClusterCheck          = "externalObjectStoreGCSInClusterCheck"
+	ExternalObjectStoreAzureInClusterCheck        = "externalObjectStoreAzureInClusterCheck"
 )
 
 const (
@@ -329,6 +340,41 @@ var Checks = map[string]Check{
 			TypeCluster, []ResourceReq{ReqResourceCreate}, RunExternalMysqlInClusterCheck),
 		ExternalMysqlCheck,
 	)),
+	ExternalRedisInClusterCheck: withNamespaceDependency(withCovers(
+		typedCheck(ExternalRedisInClusterCheck, "spec.redis.*.externalRedis",
+			TypeCluster, []ResourceReq{ReqResourceCreate}, RunExternalRedisInClusterCheck),
+		ExternalRedisCheck,
+	)),
+	ExternalClickHouseNonReplicatedInClusterCheck: externalClickHouseInClusterVariantCheck(
+		ExternalClickHouseNonReplicatedInClusterCheck,
+		ExternalClickHouseNonReplicatedCheck,
+		VariantClickHouseExternalNonReplicated,
+		RunExternalClickHouseNonReplicatedInClusterCheck,
+	),
+	ExternalClickHouseReplicatedInClusterCheck: externalClickHouseInClusterVariantCheck(
+		ExternalClickHouseReplicatedInClusterCheck,
+		ExternalClickHouseReplicatedCheck,
+		VariantClickHouseExternalReplicated,
+		RunExternalClickHouseReplicatedInClusterCheck,
+	),
+	ExternalObjectStoreS3InClusterCheck: objectStoreInClusterVariantCheck(
+		ExternalObjectStoreS3InClusterCheck,
+		ExternalObjectStoreS3Check,
+		VariantObjectStoreExternalS3,
+		RunExternalObjectStoreS3InClusterCheck,
+	),
+	ExternalObjectStoreGCSInClusterCheck: objectStoreInClusterVariantCheck(
+		ExternalObjectStoreGCSInClusterCheck,
+		ExternalObjectStoreGCSCheck,
+		VariantObjectStoreExternalGCS,
+		RunExternalObjectStoreGCSInClusterCheck,
+	),
+	ExternalObjectStoreAzureInClusterCheck: objectStoreInClusterVariantCheck(
+		ExternalObjectStoreAzureInClusterCheck,
+		ExternalObjectStoreAzureCheck,
+		VariantObjectStoreExternalAzure,
+		RunExternalObjectStoreAzureInClusterCheck,
+	),
 	ReleaseCompatibilityCheck: typedCheck(ReleaseCompatibilityCheck, "spec",
 		TypeConnection, []ResourceReq{ReqReadOnly}, RunReleaseCompatibilityCheck),
 	ObjectStoreClientPathCheck: typedCheck(ObjectStoreClientPathCheck, "spec",
@@ -339,6 +385,15 @@ var Checks = map[string]Check{
 		[]ResourceReq{ReqReadOnly}, RunCertManagerAPIsCheck),
 	GatewayAPIsCheck: typedCheck(GatewayAPIsCheck, "spec.networking", TypeCluster,
 		[]ResourceReq{ReqReadOnly}, RunGatewayAPIsCheck),
+	InstallerPermissionsCheck: typedCheck(InstallerPermissionsCheck, "spec", TypeCluster,
+		[]ResourceReq{ReqAuthorizationReview}, RunInstallerPermissionsCheck),
+	StorageProvisioningProbeCheck: withNamespaceDependency(typedCheck(
+		StorageProvisioningProbeCheck,
+		"spec",
+		TypeCluster,
+		[]ResourceReq{ReqResourceCreate},
+		RunStorageProvisioningProbeCheck,
+	)),
 }
 
 func withNamespaceDependency(c Check) Check {
