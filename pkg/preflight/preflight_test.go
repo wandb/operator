@@ -23,6 +23,30 @@ func TestParseSkipList(t *testing.T) {
 		{name: "empty runs everything", annotation: "", want: map[string]bool{}},
 		{name: "single check", annotation: ExternalMysqlCheck, want: map[string]bool{ExternalMysqlCheck: true}},
 		{name: "trims whitespace and drops empty entries", annotation: " externalMysqlCheck , other ,,", want: map[string]bool{ExternalMysqlCheck: true, "other": true}},
+		{
+			name:       "retired ClickHouse name skips every replacement variant",
+			annotation: ExternalClickHouseCheck,
+			want: map[string]bool{
+				ExternalClickHouseCheck:                       true,
+				ExternalClickHouseNonReplicatedCheck:          true,
+				ExternalClickHouseReplicatedCheck:             true,
+				ExternalClickHouseNonReplicatedInClusterCheck: true,
+				ExternalClickHouseReplicatedInClusterCheck:    true,
+			},
+		},
+		{
+			name:       "retired object-store name skips every replacement variant",
+			annotation: ExternalObjectStoreCheck,
+			want: map[string]bool{
+				ExternalObjectStoreCheck:               true,
+				ExternalObjectStoreS3Check:             true,
+				ExternalObjectStoreGCSCheck:            true,
+				ExternalObjectStoreAzureCheck:          true,
+				ExternalObjectStoreS3InClusterCheck:    true,
+				ExternalObjectStoreGCSInClusterCheck:   true,
+				ExternalObjectStoreAzureInClusterCheck: true,
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -62,12 +86,13 @@ func TestRegistryConsistency(t *testing.T) {
 		}
 		for _, req := range check.ResourceReqs {
 			switch req {
-			case ReqReadOnly, ReqReadWrite, ReqResourceCreate:
+			case ReqReadOnly, ReqReadWrite, ReqAuthorizationReview, ReqResourceCreate:
 			default:
 				t.Errorf("Checks[%q] has unknown ResourceReq %q", name, req)
 			}
 		}
-		if check.Requires(ReqReadOnly) && (check.Requires(ReqReadWrite) || check.Requires(ReqResourceCreate)) {
+		if check.Requires(ReqReadOnly) && (check.Requires(ReqReadWrite) ||
+			check.Requires(ReqAuthorizationReview) || check.Requires(ReqResourceCreate)) {
 			t.Errorf("Checks[%q] is readOnly but also declares %v", name, check.ResourceReqs)
 		}
 	}
