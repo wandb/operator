@@ -1,6 +1,6 @@
 module github.com/wandb/operator
 
-go 1.27.4
+go 1.27.5
 
 godebug default=go1.27
 
