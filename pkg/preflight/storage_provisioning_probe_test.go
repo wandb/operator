@@ -152,15 +152,15 @@ func TestRunStorageProvisioningProbeCheckFailsWhenPVCDoesNotBind(t *testing.T) {
 }
 
 func TestStorageProvisioningProbeUsesManagedStorageDefaultsAndExplicitBackends(t *testing.T) {
-	if !storageProvisioningProbeUsesManagedStorage(&apiv2.WeightsAndBiasesSpec{}) {
+	if !usesManagedStorage(&apiv2.WeightsAndBiasesSpec{}) {
 		t.Fatal("omitted backend configuration should select managed defaults")
 	}
-	if storageProvisioningProbeUsesManagedStorage(externalOnlyStorageSpec()) {
+	if usesManagedStorage(externalOnlyStorageSpec()) {
 		t.Fatal("fully external backend configuration should not require storage provisioning")
 	}
 	spec := externalOnlyStorageSpec()
 	spec.Kafka.ManagedKafka = &apiv2.ManagedKafkaSpec{}
-	if !storageProvisioningProbeUsesManagedStorage(spec) {
+	if !usesManagedStorage(spec) {
 		t.Fatal("managed Kafka should require storage provisioning")
 	}
 }

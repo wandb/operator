@@ -20,6 +20,10 @@ var certManagerIssuerGVK = schema.GroupVersionKind{
 	Group: "cert-manager.io", Version: "v1", Kind: "Issuer",
 }
 
+var certManagerClusterIssuerGVK = schema.GroupVersionKind{
+	Group: "cert-manager.io", Version: "v1", Kind: "ClusterIssuer",
+}
+
 // RunCertManagerIssuerCheck verifies the namespaced Issuer selected by the cert-manager TLS configuration.
 func RunCertManagerIssuerCheck(ctx context.Context, spec *apiv2.WeightsAndBiasesSpec, env Env) Result {
 	if env.Reader == nil {
@@ -38,34 +42,91 @@ func RunCertManagerIssuerCheck(ctx context.Context, spec *apiv2.WeightsAndBiases
 			"the cert-manager Issuer variant requires spec.networking.tls.certManager.issuer")
 	}
 
-	key := types.NamespacedName{Namespace: env.Namespace, Name: issuerName}
+	return runCertManagerIssuerReadinessCheck(
+		ctx,
+		env,
+		CertManagerIssuerCheck,
+		"Issuer",
+		"spec.networking.tls.certManager.issuer",
+		certManagerIssuerGVK,
+		types.NamespacedName{Namespace: env.Namespace, Name: issuerName},
+	)
+}
+
+// RunCertManagerClusterIssuerCheck verifies the cluster-scoped ClusterIssuer selected by the TLS configuration.
+func RunCertManagerClusterIssuerCheck(ctx context.Context, spec *apiv2.WeightsAndBiasesSpec, env Env) Result {
+	if env.Reader == nil {
+		return NewResult(CertManagerClusterIssuerCheck, OutcomeSkipped, "cluster reads are not available")
+	}
+	if spec == nil || spec.Networking.TLS == nil || spec.Networking.TLS.CertManager == nil {
+		return NewResult(CertManagerClusterIssuerCheck, OutcomeSkipped, "cert-manager ClusterIssuer is not selected")
+	}
+	issuerName := spec.Networking.TLS.CertManager.ClusterIssuer
+	if strings.TrimSpace(issuerName) != issuerName {
+		return NewResult(CertManagerClusterIssuerCheck, OutcomeFail,
+			"spec.networking.tls.certManager.clusterIssuer must not contain leading or trailing whitespace")
+	}
+	if issuerName == "" {
+		return NewResult(CertManagerClusterIssuerCheck, OutcomeFail,
+			"the cert-manager ClusterIssuer variant requires spec.networking.tls.certManager.clusterIssuer")
+	}
+
+	return runCertManagerIssuerReadinessCheck(
+		ctx,
+		env,
+		CertManagerClusterIssuerCheck,
+		"ClusterIssuer",
+		"spec.networking.tls.certManager.clusterIssuer",
+		certManagerClusterIssuerGVK,
+		types.NamespacedName{Name: issuerName},
+	)
+}
+
+func runCertManagerIssuerReadinessCheck(
+	ctx context.Context,
+	env Env,
+	checkName string,
+	kind string,
+	fieldPath string,
+	gvk schema.GroupVersionKind,
+	key types.NamespacedName,
+) Result {
 	issuer := &unstructured.Unstructured{}
-	issuer.SetGroupVersionKind(certManagerIssuerGVK)
+	issuer.SetGroupVersionKind(gvk)
+	displayName := key.String()
+	if key.Namespace == "" {
+		displayName = key.Name
+	}
 	if err := env.Reader.Get(ctx, key, issuer); err != nil {
 		switch {
 		case apierrors.IsNotFound(err):
-			return NewResult(CertManagerIssuerCheck, OutcomeFail,
-				fmt.Sprintf("spec.networking.tls.certManager.issuer references missing Issuer %s", key.String()))
+			return NewResult(checkName, OutcomeFail,
+				fmt.Sprintf("%s references missing %s %s", fieldPath, kind, displayName))
 		case meta.IsNoMatchError(err):
-			return NewResult(CertManagerIssuerCheck, OutcomeFail,
-				certManagerIssuerGroupVersion+" Issuer API is not served; install or repair cert-manager and its CRDs")
+			return NewResult(checkName, OutcomeFail,
+				fmt.Sprintf("%s %s API is not served; install or repair cert-manager and its CRDs",
+					certManagerIssuerGroupVersion, kind))
 		default:
-			return NewResult(CertManagerIssuerCheck, OutcomeUnknown,
-				fmt.Sprintf("read cert-manager Issuer %s: %v", key.String(), err))
+			return NewResult(checkName, OutcomeUnknown,
+				fmt.Sprintf("read cert-manager %s %s: %v", kind, displayName, err))
 		}
+	}
+	if issuer.GetDeletionTimestamp() != nil {
+		return NewResult(checkName, OutcomeFail,
+			fmt.Sprintf("cert-manager %s %s is terminating", kind, displayName))
 	}
 
 	status, reason, message, found, err := certManagerReadyCondition(issuer)
 	if err != nil {
-		return NewResult(CertManagerIssuerCheck, OutcomeUnknown,
-			fmt.Sprintf("inspect Ready condition on cert-manager Issuer %s: %v", key.String(), err))
+		return NewResult(checkName, OutcomeUnknown,
+			fmt.Sprintf("inspect Ready condition on cert-manager %s %s: %v", kind, displayName, err))
 	}
 	if !found {
-		return NewResult(CertManagerIssuerCheck, OutcomeFail,
-			fmt.Sprintf("cert-manager Issuer %s has no Ready condition", key.String()))
+		return NewResult(checkName, OutcomeFail,
+			fmt.Sprintf("cert-manager %s %s has no Ready condition", kind, displayName))
 	}
 	if status != string(metav1.ConditionTrue) {
-		detail := fmt.Sprintf("cert-manager Issuer %s is not Ready (status %s", key.String(), status)
+		detail := fmt.Sprintf("cert-manager %s %s is not Ready (status %s", kind, displayName, status)
 		if reason != "" {
 			detail += ", reason " + reason
 		}
@@ -73,11 +134,11 @@ func RunCertManagerIssuerCheck(ctx context.Context, spec *apiv2.WeightsAndBiases
 		if message != "" {
 			detail += ": " + message
 		}
-		return NewResult(CertManagerIssuerCheck, OutcomeFail, detail)
+		return NewResult(checkName, OutcomeFail, detail)
 	}
 
-	return NewResult(CertManagerIssuerCheck, OutcomePass,
-		fmt.Sprintf("cert-manager Issuer %s is Ready", key.String()))
+	return NewResult(checkName, OutcomePass,
+		fmt.Sprintf("cert-manager %s %s is Ready", kind, displayName))
 }
 
 func certManagerReadyCondition(resource *unstructured.Unstructured) (
