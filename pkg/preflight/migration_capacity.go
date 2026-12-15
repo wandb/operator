@@ -68,20 +68,21 @@ func RunMigrationCapacityCheck(ctx context.Context, spec *apiv2.WeightsAndBiases
 				snapshot.totalNodes))
 	}
 
-	remainingReadyNodes, unmatchedBoundDemand := subtractBoundLegacyDemand(snapshot.readyNodes, legacyDemand.bound)
-	remainingUsableNodes := filterCapacityNodes(remainingReadyNodes, spec)
+	remainingSchedulableNodes, unmatchedBoundDemand := subtractBoundLegacyDemand(
+		snapshot.schedulableNodes, snapshot.readyNodes, legacyDemand.bound)
+	remainingUsableNodes := filterCapacityNodes(remainingSchedulableNodes, spec)
 	pendingLegacyDemand := append(append([]sizing.PodDemand{}, legacyDemand.pending...), unmatchedBoundDemand...)
 
 	v2 := summarizeCapacityDemand(v2Demand, remainingUsableNodes)
 	legacy := summarizeCapacityDemand(legacyDemand.total, snapshot.readyNodes)
-	pendingLegacy := summarizeCapacityDemand(pendingLegacyDemand, remainingReadyNodes)
-	remainingReadyCPU, remainingReadyMemory := nodeCapacityTotals(remainingReadyNodes)
+	pendingLegacy := summarizeCapacityDemand(pendingLegacyDemand, remainingSchedulableNodes)
+	remainingSchedulableCPU, remainingSchedulableMemory := nodeCapacityTotals(remainingSchedulableNodes)
 	remainingUsableCPU, remainingUsableMemory := nodeCapacityTotals(remainingUsableNodes)
 	totalCPU := v2.cpuMilli + legacy.cpuMilli
 	totalMemory := v2.memoryByte + legacy.memoryByte
 	totalPods := v2.pods + legacy.pods
 	summary := fmt.Sprintf(
-		"migration overlap needs %.1f CPU / %.1fGi across %d pods (v2: %.1f CPU / %.1fGi across %d; v1: %.1f CPU / %.1fGi across %d from %d Deployments); %d ready schedulable nodes allocate %.1f CPU / %.1fGi",
+		"migration overlap needs %.1f CPU / %.1fGi across %d pods (v2: %.1f CPU / %.1fGi across %d; v1: %.1f CPU / %.1fGi across %d from %d Deployments); %d ready nodes allocate %.1f CPU / %.1fGi",
 		float64(totalCPU)/1000, gib(totalMemory), totalPods,
 		float64(v2.cpuMilli)/1000, gib(v2.memoryByte), v2.pods,
 		float64(legacy.cpuMilli)/1000, gib(legacy.memoryByte), legacy.pods, deploymentCount,
@@ -100,8 +101,8 @@ func RunMigrationCapacityCheck(ctx context.Context, spec *apiv2.WeightsAndBiases
 		return NewResult(MigrationCapacityCheck, OutcomeFail,
 			summary+"; no single ready node fits unbound legacy workload demand after accounting for bound v1 pods: "+
 				strings.Join(pendingLegacy.misfits, ", "))
-	case v2.cpuMilli+pendingLegacy.cpuMilli > remainingReadyCPU ||
-		v2.memoryByte+pendingLegacy.memoryByte > remainingReadyMemory:
+	case v2.cpuMilli+pendingLegacy.cpuMilli > remainingSchedulableCPU ||
+		v2.memoryByte+pendingLegacy.memoryByte > remainingSchedulableMemory:
 		message := summary + "; current capacity cannot support the v1/v2 overlap; add nodes or raise the autoscaler maximum before installing v2"
 		if maxNodes, found := clusterAutoscalerMaxNodes(ctx, env.Reader); found {
 			if snapshot.totalNodes >= maxNodes {
@@ -197,14 +198,15 @@ func legacyV1CapacityDemand(ctx context.Context, env Env) (legacyCapacityDemand,
 }
 
 func subtractBoundLegacyDemand(
-	nodes []corev1.Node,
+	schedulableNodes []corev1.Node,
+	readyNodes []corev1.Node,
 	bound map[string][]sizing.PodDemand,
 ) ([]corev1.Node, []sizing.PodDemand) {
-	remaining := make([]corev1.Node, 0, len(nodes))
-	matchedNodes := make(map[string]bool, len(nodes))
-	for index := range nodes {
-		node := nodes[index].DeepCopy()
-		matchedNodes[node.Name] = true
+	remaining := make([]corev1.Node, 0, len(schedulableNodes))
+	matchedSchedulableNodes := make(map[string]bool, len(schedulableNodes))
+	for index := range schedulableNodes {
+		node := schedulableNodes[index].DeepCopy()
+		matchedSchedulableNodes[node.Name] = true
 		cpuMilli := node.Status.Allocatable.Cpu().MilliValue()
 		memoryByte := node.Status.Allocatable.Memory().Value()
 		for _, demand := range bound[node.Name] {
@@ -216,9 +218,14 @@ func subtractBoundLegacyDemand(
 		remaining = append(remaining, *node)
 	}
 
+	readyNodeNames := make(map[string]bool, len(readyNodes))
+	for index := range readyNodes {
+		readyNodeNames[readyNodes[index].Name] = true
+	}
+
 	var unmatched []sizing.PodDemand
 	for nodeName, demand := range bound {
-		if !matchedNodes[nodeName] {
+		if !matchedSchedulableNodes[nodeName] && !readyNodeNames[nodeName] {
 			unmatched = append(unmatched, demand...)
 		}
 	}

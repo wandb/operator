@@ -111,6 +111,72 @@ func TestRunNetworkingControllerReadinessCheckRejectsReadyControllerForDifferent
 	}
 }
 
+func TestRunNetworkingControllerReadinessCheckResolvesEnvironmentBackedControllerClass(t *testing.T) {
+	class := ingressClass("nginx", "k8s.io/ingress-nginx")
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "equals form", args: []string{"--controller-class=$(CONTROLLER_CLASS)"}},
+		{name: "separate form", args: []string{"--controller-class", "$(CONTROLLER_CLASS)"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			controller := controllerDeployment("ingress-nginx", "ingress-nginx-controller", true)
+			controller.Spec.Template.Spec.Containers[0].Args = tt.args
+			controller.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{{
+				Name: "CONTROLLER_CLASS", Value: "k8s.io/ingress-nginx",
+			}}
+
+			reader := newNetworkingReadinessReader(t, class, controller)
+			result := RunNetworkingControllerReadinessCheck(context.Background(),
+				pointerToSpec(ingressReadinessSpec("nginx", true)), Env{Reader: reader})
+			if result.Outcome != OutcomePass {
+				t.Fatalf("result = %+v, want the literal environment value to select the controller", result)
+			}
+		})
+	}
+}
+
+func TestRunNetworkingControllerReadinessCheckRejectsDifferentEnvironmentBackedControllerClass(t *testing.T) {
+	class := ingressClass("nginx", "k8s.io/ingress-nginx")
+	selected := controllerDeployment("ingress-nginx", "ingress-nginx-controller", false)
+	selected.Spec.Template.Spec.Containers[0].Args = []string{"--controller-class=k8s.io/ingress-nginx"}
+	other := controllerDeployment("ingress-nginx", "private-ingress-nginx-controller", true)
+	other.Spec.Template.Spec.Containers[0].Image = selected.Spec.Template.Spec.Containers[0].Image
+	other.Spec.Template.Spec.Containers[0].Args = []string{"--controller-class=$(CONTROLLER_CLASS)"}
+	other.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{{
+		Name: "CONTROLLER_CLASS", Value: "example.com/private",
+	}}
+
+	reader := newNetworkingReadinessReader(t, class, selected, other)
+	result := RunNetworkingControllerReadinessCheck(context.Background(),
+		pointerToSpec(ingressReadinessSpec("nginx", true)), Env{Reader: reader})
+	if result.Outcome != OutcomeFail || !strings.Contains(result.Message, "no ready workload") {
+		t.Fatalf("result = %+v, want the differently-classed ready controller to be ignored", result)
+	}
+}
+
+func TestRunNetworkingControllerReadinessCheckDoesNotRejectUnresolvedEnvironmentControllerClass(t *testing.T) {
+	class := ingressClass("nginx", "k8s.io/ingress-nginx")
+	controller := controllerDeployment("ingress-nginx", "ingress-nginx-controller", true)
+	controller.Spec.Template.Spec.Containers[0].Args = []string{"--controller-class=$(CONTROLLER_CLASS)"}
+	controller.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{{
+		Name: "CONTROLLER_CLASS",
+		ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "ingress-nginx-controller"},
+			Key:                  "controller-class",
+		}},
+	}}
+
+	reader := newNetworkingReadinessReader(t, class, controller)
+	result := RunNetworkingControllerReadinessCheck(context.Background(),
+		pointerToSpec(ingressReadinessSpec("nginx", true)), Env{Reader: reader})
+	if result.Outcome != OutcomePass {
+		t.Fatalf("result = %+v, want unresolved environment value to fall back to workload identifiers", result)
+	}
+}
+
 func TestRunNetworkingControllerReadinessCheckUsesReadyControllerPod(t *testing.T) {
 	class := ingressClass("nginx", "k8s.io/ingress-nginx")
 	pod := &corev1.Pod{

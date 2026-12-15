@@ -334,7 +334,8 @@ func controllerWorkloadMatches(
 	identifiers []string,
 ) bool {
 	parts := []string{name}
-	explicitControllerClass := false
+	resolvedControllerClass := false
+	unresolvedControllerClass := false
 	for key, value := range labels {
 		parts = append(parts, key, value)
 	}
@@ -343,13 +344,18 @@ func controllerWorkloadMatches(
 		arguments := append(append([]string{}, container.Command...), container.Args...)
 		parts = append(parts, arguments...)
 		if className, found := controllerClassArgument(arguments); found {
-			explicitControllerClass = true
+			className, resolved := resolveControllerClassValue(className, container.Env)
+			if !resolved {
+				unresolvedControllerClass = true
+				continue
+			}
+			resolvedControllerClass = true
 			if className == controllerName {
 				return true
 			}
 		}
 	}
-	if explicitControllerClass {
+	if resolvedControllerClass && !unresolvedControllerClass {
 		return false
 	}
 	for _, container := range containers {
@@ -380,6 +386,30 @@ func controllerClassArgument(arguments []string) (string, bool) {
 			}
 			return "", true
 		}
+	}
+	return "", false
+}
+
+func resolveControllerClassValue(value string, env []corev1.EnvVar) (string, bool) {
+	if !strings.Contains(value, "$(") {
+		return value, true
+	}
+	if !strings.HasPrefix(value, "$(") || !strings.HasSuffix(value, ")") || strings.Count(value, "$(") != 1 {
+		return "", false
+	}
+
+	name := strings.TrimSuffix(strings.TrimPrefix(value, "$("), ")")
+	if name == "" {
+		return "", false
+	}
+	for _, variable := range env {
+		if variable.Name != name {
+			continue
+		}
+		if variable.ValueFrom != nil || strings.Contains(variable.Value, "$(") {
+			return "", false
+		}
+		return variable.Value, true
 	}
 	return "", false
 }

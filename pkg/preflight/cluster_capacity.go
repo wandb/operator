@@ -20,13 +20,14 @@ type capacityTotals struct {
 }
 
 type clusterCapacitySnapshot struct {
-	totalNodes   int
-	readyNodes   []corev1.Node
-	usableNodes  []corev1.Node
-	readyCPU     int64
-	readyMemory  int64
-	usableCPU    int64
-	usableMemory int64
+	totalNodes       int
+	readyNodes       []corev1.Node
+	schedulableNodes []corev1.Node
+	usableNodes      []corev1.Node
+	readyCPU         int64
+	readyMemory      int64
+	usableCPU        int64
+	usableMemory     int64
 }
 
 // RunClusterCapacityCheck compares the manifest's requests for spec.size against the allocatable of the nodes
@@ -102,10 +103,13 @@ func readClusterCapacitySnapshot(
 	}
 	snapshot := clusterCapacitySnapshot{totalNodes: len(nodes.Items)}
 	for _, node := range nodes.Items {
-		if readyAndSchedulable(node) {
+		if nodeReady(node) {
 			snapshot.readyNodes = append(snapshot.readyNodes, node)
 			snapshot.readyCPU += node.Status.Allocatable.Cpu().MilliValue()
 			snapshot.readyMemory += node.Status.Allocatable.Memory().Value()
+		}
+		if readyAndSchedulable(node) {
+			snapshot.schedulableNodes = append(snapshot.schedulableNodes, node)
 		}
 		if schedulableFor(node, tolerations) {
 			snapshot.usableNodes = append(snapshot.usableNodes, node)
@@ -155,7 +159,11 @@ func schedulableFor(n corev1.Node, tolerations []corev1.Toleration) bool {
 }
 
 func readyAndSchedulable(n corev1.Node) bool {
-	return !n.Spec.Unschedulable && slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
+	return !n.Spec.Unschedulable && nodeReady(n)
+}
+
+func nodeReady(n corev1.Node) bool {
+	return slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
 		return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
 	})
 }

@@ -143,6 +143,28 @@ func TestRunMigrationCapacityCheckDoesNotDoubleCountBoundLegacyPods(t *testing.T
 	}
 }
 
+func TestRunMigrationCapacityCheckKeepsBoundLegacyPodsOnCordonedNodes(t *testing.T) {
+	spec := migrationCapacitySpec(t)
+	deployment := legacyCapacityDeployment("wandb-app-bc", "wandb", 1, "3", "1Gi")
+	deployment.Status.Replicas = 1
+	pod := legacyCapacityPod("legacy-app-1", "wandb-app-bc", "node-cordoned", "3", "1Gi")
+	cordoned := migrationCapacityNode("node-cordoned", "4", "4Gi")
+	cordoned.Spec.Unschedulable = true
+	reader := migrationCapacityReader(t,
+		cordoned,
+		migrationCapacityNode("node-schedulable", "2", "2Gi"),
+		deployment,
+		pod,
+	)
+
+	result := RunMigrationCapacityCheck(context.Background(), spec, Env{
+		Reader: reader, CRName: "wandb", Namespace: "wandb",
+	})
+	if result.Outcome != OutcomePass {
+		t.Fatalf("result = %+v, want bound legacy pod to remain on the ready cordoned node", result)
+	}
+}
+
 func TestRunMigrationCapacityCheckReportsClusterAutoscalerLimit(t *testing.T) {
 	spec := migrationCapacitySpec(t)
 	reader := migrationCapacityReader(t,
