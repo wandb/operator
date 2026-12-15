@@ -114,18 +114,20 @@ func TestRunNetworkingControllerReadinessCheckRejectsReadyControllerForDifferent
 func TestRunNetworkingControllerReadinessCheckResolvesEnvironmentBackedControllerClass(t *testing.T) {
 	class := ingressClass("nginx", "k8s.io/ingress-nginx")
 	tests := []struct {
-		name string
-		args []string
+		name     string
+		args     []string
+		envValue string
 	}{
-		{name: "equals form", args: []string{"--controller-class=$(CONTROLLER_CLASS)"}},
-		{name: "separate form", args: []string{"--controller-class", "$(CONTROLLER_CLASS)"}},
+		{name: "equals form", args: []string{"--controller-class=$(CONTROLLER_CLASS)"}, envValue: "k8s.io/ingress-nginx"},
+		{name: "separate form", args: []string{"--controller-class", "$(CONTROLLER_CLASS)"}, envValue: "k8s.io/ingress-nginx"},
+		{name: "mixed literal and environment value", args: []string{"--controller-class=k8s.io/$(CONTROLLER_CLASS)"}, envValue: "ingress-nginx"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			controller := controllerDeployment("ingress-nginx", "ingress-nginx-controller", true)
 			controller.Spec.Template.Spec.Containers[0].Args = tt.args
 			controller.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{{
-				Name: "CONTROLLER_CLASS", Value: "k8s.io/ingress-nginx",
+				Name: "CONTROLLER_CLASS", Value: tt.envValue,
 			}}
 
 			reader := newNetworkingReadinessReader(t, class, controller)
@@ -140,20 +142,32 @@ func TestRunNetworkingControllerReadinessCheckResolvesEnvironmentBackedControlle
 
 func TestRunNetworkingControllerReadinessCheckRejectsDifferentEnvironmentBackedControllerClass(t *testing.T) {
 	class := ingressClass("nginx", "k8s.io/ingress-nginx")
-	selected := controllerDeployment("ingress-nginx", "ingress-nginx-controller", false)
-	selected.Spec.Template.Spec.Containers[0].Args = []string{"--controller-class=k8s.io/ingress-nginx"}
-	other := controllerDeployment("ingress-nginx", "private-ingress-nginx-controller", true)
-	other.Spec.Template.Spec.Containers[0].Image = selected.Spec.Template.Spec.Containers[0].Image
-	other.Spec.Template.Spec.Containers[0].Args = []string{"--controller-class=$(CONTROLLER_CLASS)"}
-	other.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{{
-		Name: "CONTROLLER_CLASS", Value: "example.com/private",
-	}}
+	tests := []struct {
+		name     string
+		args     []string
+		envValue string
+	}{
+		{name: "environment value", args: []string{"--controller-class=$(CONTROLLER_CLASS)"}, envValue: "example.com/private"},
+		{name: "mixed literal and environment value", args: []string{"--controller-class=example.com/$(CONTROLLER_CLASS)"}, envValue: "private"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			selected := controllerDeployment("ingress-nginx", "ingress-nginx-controller", false)
+			selected.Spec.Template.Spec.Containers[0].Args = []string{"--controller-class=k8s.io/ingress-nginx"}
+			other := controllerDeployment("ingress-nginx", "private-ingress-nginx-controller", true)
+			other.Spec.Template.Spec.Containers[0].Image = selected.Spec.Template.Spec.Containers[0].Image
+			other.Spec.Template.Spec.Containers[0].Args = tt.args
+			other.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{{
+				Name: "CONTROLLER_CLASS", Value: tt.envValue,
+			}}
 
-	reader := newNetworkingReadinessReader(t, class, selected, other)
-	result := RunNetworkingControllerReadinessCheck(context.Background(),
-		pointerToSpec(ingressReadinessSpec("nginx", true)), Env{Reader: reader})
-	if result.Outcome != OutcomeFail || !strings.Contains(result.Message, "no ready workload") {
-		t.Fatalf("result = %+v, want the differently-classed ready controller to be ignored", result)
+			reader := newNetworkingReadinessReader(t, class, selected, other)
+			result := RunNetworkingControllerReadinessCheck(context.Background(),
+				pointerToSpec(ingressReadinessSpec("nginx", true)), Env{Reader: reader})
+			if result.Outcome != OutcomeFail || !strings.Contains(result.Message, "no ready workload") {
+				t.Fatalf("result = %+v, want the differently-classed ready controller to be ignored", result)
+			}
+		})
 	}
 }
 

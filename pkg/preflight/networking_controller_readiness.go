@@ -391,27 +391,60 @@ func controllerClassArgument(arguments []string) (string, bool) {
 }
 
 func resolveControllerClassValue(value string, env []corev1.EnvVar) (string, bool) {
-	if !strings.Contains(value, "$(") {
-		return value, true
-	}
-	if !strings.HasPrefix(value, "$(") || !strings.HasSuffix(value, ")") || strings.Count(value, "$(") != 1 {
-		return "", false
-	}
-
-	name := strings.TrimSuffix(strings.TrimPrefix(value, "$("), ")")
-	if name == "" {
-		return "", false
-	}
+	literalValues := make(map[string]string, len(env))
 	for _, variable := range env {
-		if variable.Name != name {
+		if variable.ValueFrom != nil {
+			delete(literalValues, variable.Name)
 			continue
 		}
-		if variable.ValueFrom != nil || strings.Contains(variable.Value, "$(") {
-			return "", false
+		expanded, resolved := expandControllerClassValue(variable.Value, literalValues)
+		if !resolved {
+			delete(literalValues, variable.Name)
+			continue
 		}
-		return variable.Value, true
+		literalValues[variable.Name] = expanded
 	}
-	return "", false
+	return expandControllerClassValue(value, literalValues)
+}
+
+func expandControllerClassValue(value string, literalValues map[string]string) (string, bool) {
+	var expanded strings.Builder
+	for cursor := 0; cursor < len(value); {
+		relativeDollar := strings.IndexByte(value[cursor:], '$')
+		if relativeDollar < 0 {
+			expanded.WriteString(value[cursor:])
+			break
+		}
+		dollar := cursor + relativeDollar
+		expanded.WriteString(value[cursor:dollar])
+		if dollar+1 >= len(value) {
+			expanded.WriteByte('$')
+			break
+		}
+
+		switch value[dollar+1] {
+		case '$':
+			expanded.WriteByte('$')
+			cursor = dollar + 2
+		case '(':
+			relativeClose := strings.IndexByte(value[dollar+2:], ')')
+			if relativeClose < 0 {
+				return "", false
+			}
+			closeIndex := dollar + 2 + relativeClose
+			name := value[dollar+2 : closeIndex]
+			replacement, found := literalValues[name]
+			if name == "" || !found {
+				return "", false
+			}
+			expanded.WriteString(replacement)
+			cursor = closeIndex + 1
+		default:
+			expanded.WriteByte('$')
+			cursor = dollar + 1
+		}
+	}
+	return expanded.String(), true
 }
 
 func deploymentAvailable(deployment *appsv1.Deployment) bool {
