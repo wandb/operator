@@ -53,6 +53,7 @@ Notes:
 - `telemetry.mode=forward` requires `telemetry.forwarding.otlp.endpoint`.
 - The telemetry mode controls the stack behavior, but Helm still needs dependency booleans for the VictoriaMetrics and Grafana operator subcharts.
 - When telemetry is enabled, Helm renders `wandb-operator-telemetry-config` in the operator release namespace. The operator reads that ConfigMap through the Kubernetes API and re-reconciles W&B instances when it changes.
+- An empty `telemetry.namespace` uses the release namespace. For a hand-written telemetry ConfigMap with an empty or omitted `TELEMETRY_MANAGED_NAMESPACE`, the operator uses the ConfigMap's namespace. Connection Secret endpoints use fully qualified service names in that namespace.
 - When telemetry is off, that ConfigMap is not rendered and the operator treats telemetry as disabled.
 - Use the preset files in `deploy/operator/profiles/` to avoid remembering those extra flags and to switch modes cleanly on an existing release.
 - `helm upgrade --install wandb-operator ./deploy/operator --reset-values -f ./deploy/operator/profiles/telemetry-full.yaml` installs the operator plus the full local telemetry stack.
@@ -60,6 +61,7 @@ Notes:
 - When enabling telemetry on a release installed with `off`, first run an upgrade with `--reuse-values --set telemetry.crds.victoriaMetrics=true` and, for `full`, `--set telemetry.crds.grafana=true`. After it succeeds, run the upgrade with the `telemetry-full.yaml` or `telemetry-forward.yaml` profile.
 - `helm install telemetry ./deploy/telemetry --set mode=full --set namespace=<ns>` installs just the telemetry resources and expects the VictoriaMetrics/Grafana operators and CRDs to already exist.
 - When rendering YAML manually, use `helm template <release> ./deploy/operator --include-crds ...` so the VictoriaMetrics and Grafana CRDs are present before apply.
+- Use `helm rollback` to restore gateway configuration because Helm removes superseded gateway ConfigMaps during upgrades.
 
 ## Upgrading Grafana in full mode
 
@@ -169,6 +171,10 @@ and nested `connection` details such as the effective protocol, endpoints,
 Secret name, gorilla tracer connection, DogStatsD address, and local
 Datadog-agent compatibility endpoint. These Datadog-compatible values point at
 the in-cluster telemetry gateway; they do not add a Datadog SaaS exporter.
+
+With telemetry enabled, the operator watches the configured telemetry resources
+and refreshes readiness when they appear, disappear, or change readiness. Full
+mode also watches Grafana.
 
 ```bash
 kubectl get weightsandbiases <name> -n <namespace> -o jsonpath='{.status.telemetryStatus}'
