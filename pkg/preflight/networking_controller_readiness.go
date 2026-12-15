@@ -182,7 +182,12 @@ func selectedGatewayClassName(
 				"spec.networking.gatewayAPI.gateway.gatewayClassName is required for a managed Gateway")
 			return "", &result
 		}
-		return strings.TrimSpace(*config.GatewayClassName), nil
+		if strings.TrimSpace(*config.GatewayClassName) != *config.GatewayClassName {
+			result := NewResult(checkName, OutcomeFail,
+				"spec.networking.gatewayAPI.gateway.gatewayClassName must not contain leading or trailing whitespace")
+			return "", &result
+		}
+		return *config.GatewayClassName, nil
 	}
 	if config.GatewayRef == nil || strings.TrimSpace(config.GatewayRef.Name) == "" {
 		result := NewResult(checkName, OutcomeFail,
@@ -329,6 +334,7 @@ func controllerWorkloadMatches(
 	identifiers []string,
 ) bool {
 	parts := []string{name}
+	explicitControllerClass := false
 	for key, value := range labels {
 		parts = append(parts, key, value)
 	}
@@ -336,9 +342,20 @@ func controllerWorkloadMatches(
 		parts = append(parts, container.Name, container.Image)
 		arguments := append(append([]string{}, container.Command...), container.Args...)
 		parts = append(parts, arguments...)
-		for index, argument := range arguments {
-			if argument == controllerName || strings.HasSuffix(argument, "="+controllerName) ||
-				(argument == "--controller-class" && index+1 < len(arguments) && arguments[index+1] == controllerName) {
+		if className, found := controllerClassArgument(arguments); found {
+			explicitControllerClass = true
+			if className == controllerName {
+				return true
+			}
+		}
+	}
+	if explicitControllerClass {
+		return false
+	}
+	for _, container := range containers {
+		arguments := append(append([]string{}, container.Command...), container.Args...)
+		for _, argument := range arguments {
+			if argument == controllerName || strings.HasSuffix(argument, "="+controllerName) {
 				return true
 			}
 		}
@@ -350,6 +367,21 @@ func controllerWorkloadMatches(
 		}
 	}
 	return false
+}
+
+func controllerClassArgument(arguments []string) (string, bool) {
+	for index, argument := range arguments {
+		switch {
+		case strings.HasPrefix(argument, "--controller-class="):
+			return strings.TrimPrefix(argument, "--controller-class="), true
+		case argument == "--controller-class":
+			if index+1 < len(arguments) {
+				return arguments[index+1], true
+			}
+			return "", true
+		}
+	}
+	return "", false
 }
 
 func deploymentAvailable(deployment *appsv1.Deployment) bool {

@@ -84,6 +84,33 @@ func TestRunNetworkingControllerReadinessCheckIngressController(t *testing.T) {
 	}
 }
 
+func TestRunNetworkingControllerReadinessCheckRejectsReadyControllerForDifferentClass(t *testing.T) {
+	class := ingressClass("nginx", "k8s.io/ingress-nginx")
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "equals form", args: []string{"--controller-class=example.com/private"}},
+		{name: "separate form", args: []string{"--controller-class", "example.com/private"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			selected := controllerDeployment("ingress-nginx", "ingress-nginx-controller", false)
+			selected.Spec.Template.Spec.Containers[0].Args = []string{"--controller-class=k8s.io/ingress-nginx"}
+			other := controllerDeployment("ingress-nginx", "private-ingress-nginx-controller", true)
+			other.Spec.Template.Spec.Containers[0].Image = selected.Spec.Template.Spec.Containers[0].Image
+			other.Spec.Template.Spec.Containers[0].Args = tt.args
+
+			reader := newNetworkingReadinessReader(t, class, selected, other)
+			result := RunNetworkingControllerReadinessCheck(context.Background(),
+				pointerToSpec(ingressReadinessSpec("nginx", true)), Env{Reader: reader})
+			if result.Outcome != OutcomeFail || !strings.Contains(result.Message, "no ready workload") {
+				t.Fatalf("result = %+v, want the differently-classed ready controller to be ignored", result)
+			}
+		})
+	}
+}
+
 func TestRunNetworkingControllerReadinessCheckUsesReadyControllerPod(t *testing.T) {
 	class := ingressClass("nginx", "k8s.io/ingress-nginx")
 	pod := &corev1.Pod{
@@ -179,6 +206,16 @@ func TestRunNetworkingControllerReadinessCheckGatewayClass(t *testing.T) {
 				t.Fatalf("result = %+v, want %s containing %q", result, tt.wantOutcome, tt.wantMessage)
 			}
 		})
+	}
+}
+
+func TestRunNetworkingControllerReadinessCheckRejectsPaddedManagedGatewayClass(t *testing.T) {
+	spec := managedGatewayReadinessSpec(" shared ")
+	result := RunNetworkingControllerReadinessCheck(context.Background(), &spec, Env{
+		Reader: newNetworkingReadinessReader(t),
+	})
+	if result.Outcome != OutcomeFail || !strings.Contains(result.Message, "must not contain leading or trailing whitespace") {
+		t.Fatalf("result = %+v, want gateway class whitespace failure", result)
 	}
 }
 

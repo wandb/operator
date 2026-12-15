@@ -27,6 +27,12 @@ var legacyV1CapacityDeploymentSuffixes = []string{
 	"weave-bc",
 }
 
+type legacyCapacityDemand struct {
+	total   []sizing.PodDemand
+	pending []sizing.PodDemand
+	bound   map[string][]sizing.PodDemand
+}
+
 // RunMigrationCapacityCheck extends clusterCapacityCheck with the resources
 // retained by v1 application Deployments while v2 workloads start alongside them.
 func RunMigrationCapacityCheck(ctx context.Context, spec *apiv2.WeightsAndBiasesSpec, env Env) Result {
@@ -62,8 +68,15 @@ func RunMigrationCapacityCheck(ctx context.Context, spec *apiv2.WeightsAndBiases
 				snapshot.totalNodes))
 	}
 
-	v2 := summarizeCapacityDemand(v2Demand, snapshot.usableNodes)
-	legacy := summarizeCapacityDemand(legacyDemand, snapshot.readyNodes)
+	remainingReadyNodes, unmatchedBoundDemand := subtractBoundLegacyDemand(snapshot.readyNodes, legacyDemand.bound)
+	remainingUsableNodes := filterCapacityNodes(remainingReadyNodes, spec)
+	pendingLegacyDemand := append(append([]sizing.PodDemand{}, legacyDemand.pending...), unmatchedBoundDemand...)
+
+	v2 := summarizeCapacityDemand(v2Demand, remainingUsableNodes)
+	legacy := summarizeCapacityDemand(legacyDemand.total, snapshot.readyNodes)
+	pendingLegacy := summarizeCapacityDemand(pendingLegacyDemand, remainingReadyNodes)
+	remainingReadyCPU, remainingReadyMemory := nodeCapacityTotals(remainingReadyNodes)
+	remainingUsableCPU, remainingUsableMemory := nodeCapacityTotals(remainingUsableNodes)
 	totalCPU := v2.cpuMilli + legacy.cpuMilli
 	totalMemory := v2.memoryByte + legacy.memoryByte
 	totalPods := v2.pods + legacy.pods
@@ -78,14 +91,17 @@ func RunMigrationCapacityCheck(ctx context.Context, spec *apiv2.WeightsAndBiases
 	switch {
 	case len(v2.misfits) > 0:
 		return NewResult(MigrationCapacityCheck, OutcomeFail,
-			summary+"; no single v2-eligible node fits: "+strings.Join(v2.misfits, ", "))
-	case v2.cpuMilli > snapshot.usableCPU || v2.memoryByte > snapshot.usableMemory:
+			summary+"; no single v2-eligible node has enough capacity after accounting for bound v1 pods: "+
+				strings.Join(v2.misfits, ", "))
+	case v2.cpuMilli > remainingUsableCPU || v2.memoryByte > remainingUsableMemory:
 		return NewResult(MigrationCapacityCheck, OutcomeFail,
-			summary+"; the v2 profile alone exceeds capacity on nodes eligible under spec.tolerations")
-	case len(legacy.misfits) > 0:
+			summary+"; the v2 profile exceeds remaining capacity on nodes eligible under spec.tolerations")
+	case len(pendingLegacy.misfits) > 0:
 		return NewResult(MigrationCapacityCheck, OutcomeFail,
-			summary+"; no single ready node fits legacy workload demand: "+strings.Join(legacy.misfits, ", "))
-	case totalCPU > snapshot.readyCPU || totalMemory > snapshot.readyMemory:
+			summary+"; no single ready node fits unbound legacy workload demand after accounting for bound v1 pods: "+
+				strings.Join(pendingLegacy.misfits, ", "))
+	case v2.cpuMilli+pendingLegacy.cpuMilli > remainingReadyCPU ||
+		v2.memoryByte+pendingLegacy.memoryByte > remainingReadyMemory:
 		message := summary + "; current capacity cannot support the v1/v2 overlap; add nodes or raise the autoscaler maximum before installing v2"
 		if maxNodes, found := clusterAutoscalerMaxNodes(ctx, env.Reader); found {
 			if snapshot.totalNodes >= maxNodes {
@@ -101,7 +117,7 @@ func RunMigrationCapacityCheck(ctx context.Context, spec *apiv2.WeightsAndBiases
 	}
 }
 
-func legacyV1CapacityDemand(ctx context.Context, env Env) ([]sizing.PodDemand, int, error) {
+func legacyV1CapacityDemand(ctx context.Context, env Env) (legacyCapacityDemand, int, error) {
 	deployments := make([]appsv1.Deployment, 0, len(legacyV1CapacityDeploymentSuffixes))
 	for _, suffix := range legacyV1CapacityDeploymentSuffixes {
 		name := env.CRName + "-" + suffix
@@ -110,35 +126,38 @@ func legacyV1CapacityDemand(ctx context.Context, env Env) ([]sizing.PodDemand, i
 			if apierrors.IsNotFound(err) {
 				continue
 			}
-			return nil, 0, fmt.Errorf("read legacy v1 Deployment %s/%s: %w", env.Namespace, name, err)
+			return legacyCapacityDemand{}, 0,
+				fmt.Errorf("read legacy v1 Deployment %s/%s: %w", env.Namespace, name, err)
 		}
 		deployments = append(deployments, *deployment)
 	}
 	if len(deployments) == 0 {
-		return nil, 0, nil
+		return legacyCapacityDemand{}, 0, nil
 	}
 	sort.Slice(deployments, func(i, j int) bool { return deployments[i].Name < deployments[j].Name })
 
 	pods := &corev1.PodList{}
 	if err := env.Reader.List(ctx, pods, client.InNamespace(env.Namespace)); err != nil {
-		return nil, 0, fmt.Errorf("list Pods for legacy v1 Deployments in namespace %s: %w", env.Namespace, err)
+		return legacyCapacityDemand{}, 0,
+			fmt.Errorf("list Pods for legacy v1 Deployments in namespace %s: %w", env.Namespace, err)
 	}
 
 	countedPods := map[types.UID]bool{}
 	countedPodNames := map[string]bool{}
-	var demand []sizing.PodDemand
+	demand := legacyCapacityDemand{bound: map[string][]sizing.PodDemand{}}
 	for i := range deployments {
 		deployment := &deployments[i]
 		if deployment.Spec.Selector == nil {
-			return nil, 0, fmt.Errorf("legacy v1 Deployment %s/%s has no selector", deployment.Namespace, deployment.Name)
+			return legacyCapacityDemand{}, 0,
+				fmt.Errorf("legacy v1 Deployment %s/%s has no selector", deployment.Namespace, deployment.Name)
 		}
 		selector, err := metav1.LabelSelectorAsSelector(deployment.Spec.Selector)
 		if err != nil {
-			return nil, 0, fmt.Errorf("read selector for legacy v1 Deployment %s/%s: %w",
+			return legacyCapacityDemand{}, 0, fmt.Errorf("read selector for legacy v1 Deployment %s/%s: %w",
 				deployment.Namespace, deployment.Name, err)
 		}
 		if selector.Empty() {
-			return nil, 0, fmt.Errorf("legacy v1 Deployment %s/%s has an empty selector",
+			return legacyCapacityDemand{}, 0, fmt.Errorf("legacy v1 Deployment %s/%s has an empty selector",
 				deployment.Namespace, deployment.Name)
 		}
 
@@ -151,7 +170,13 @@ func legacyV1CapacityDemand(ctx context.Context, env Env) ([]sizing.PodDemand, i
 			}
 			markPodCounted(pod, countedPods, countedPodNames)
 			active++
-			demand = append(demand, podSpecCapacityDemand("v1/"+deployment.Name+"/"+pod.Name, pod.Spec, 1))
+			podDemand := podSpecCapacityDemand("v1/"+deployment.Name+"/"+pod.Name, pod.Spec, 1)
+			demand.total = append(demand.total, podDemand)
+			if pod.Spec.NodeName == "" {
+				demand.pending = append(demand.pending, podDemand)
+			} else {
+				demand.bound[pod.Spec.NodeName] = append(demand.bound[pod.Spec.NodeName], podDemand)
+			}
 		}
 
 		targetReplicas := int32(1)
@@ -160,12 +185,68 @@ func legacyV1CapacityDemand(ctx context.Context, env Env) ([]sizing.PodDemand, i
 		}
 		targetReplicas = max(targetReplicas, deployment.Status.Replicas)
 		if missing := targetReplicas - active; missing > 0 {
-			demand = append(demand, podSpecCapacityDemand(
-				"v1/"+deployment.Name+"/desired", deployment.Spec.Template.Spec, missing))
+			missingDemand := podSpecCapacityDemand(
+				"v1/"+deployment.Name+"/desired", deployment.Spec.Template.Spec, missing)
+			demand.total = append(demand.total, missingDemand)
+			demand.pending = append(demand.pending, missingDemand)
 		}
 	}
-	sort.Slice(demand, func(i, j int) bool { return demand[i].Component < demand[j].Component })
+	sort.Slice(demand.total, func(i, j int) bool { return demand.total[i].Component < demand.total[j].Component })
+	sort.Slice(demand.pending, func(i, j int) bool { return demand.pending[i].Component < demand.pending[j].Component })
 	return demand, len(deployments), nil
+}
+
+func subtractBoundLegacyDemand(
+	nodes []corev1.Node,
+	bound map[string][]sizing.PodDemand,
+) ([]corev1.Node, []sizing.PodDemand) {
+	remaining := make([]corev1.Node, 0, len(nodes))
+	matchedNodes := make(map[string]bool, len(nodes))
+	for index := range nodes {
+		node := nodes[index].DeepCopy()
+		matchedNodes[node.Name] = true
+		cpuMilli := node.Status.Allocatable.Cpu().MilliValue()
+		memoryByte := node.Status.Allocatable.Memory().Value()
+		for _, demand := range bound[node.Name] {
+			cpuMilli -= demand.CPU.MilliValue() * int64(demand.Replicas)
+			memoryByte -= demand.Memory.Value() * int64(demand.Replicas)
+		}
+		node.Status.Allocatable[corev1.ResourceCPU] = *resource.NewMilliQuantity(max(cpuMilli, 0), resource.DecimalSI)
+		node.Status.Allocatable[corev1.ResourceMemory] = *resource.NewQuantity(max(memoryByte, 0), resource.BinarySI)
+		remaining = append(remaining, *node)
+	}
+
+	var unmatched []sizing.PodDemand
+	for nodeName, demand := range bound {
+		if !matchedNodes[nodeName] {
+			unmatched = append(unmatched, demand...)
+		}
+	}
+	sort.Slice(unmatched, func(i, j int) bool { return unmatched[i].Component < unmatched[j].Component })
+	return remaining, unmatched
+}
+
+func filterCapacityNodes(nodes []corev1.Node, spec *apiv2.WeightsAndBiasesSpec) []corev1.Node {
+	var tolerations []corev1.Toleration
+	if spec.Tolerations != nil {
+		tolerations = *spec.Tolerations
+	}
+	filtered := make([]corev1.Node, 0, len(nodes))
+	for _, node := range nodes {
+		if schedulableFor(node, tolerations) {
+			filtered = append(filtered, node)
+		}
+	}
+	return filtered
+}
+
+func nodeCapacityTotals(nodes []corev1.Node) (int64, int64) {
+	var cpuMilli, memoryByte int64
+	for _, node := range nodes {
+		cpuMilli += node.Status.Allocatable.Cpu().MilliValue()
+		memoryByte += node.Status.Allocatable.Memory().Value()
+	}
+	return cpuMilli, memoryByte
 }
 
 func podAlreadyCounted(pod *corev1.Pod, uids map[types.UID]bool, names map[string]bool) bool {

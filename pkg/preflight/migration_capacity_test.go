@@ -102,6 +102,47 @@ func TestRunMigrationCapacityCheckUsesActivePodResourcesAndDesiredGap(t *testing
 	}
 }
 
+func TestRunMigrationCapacityCheckRejectsFragmentedCapacityAroundBoundLegacyPods(t *testing.T) {
+	spec := migrationCapacitySpec(t)
+	deployment := legacyCapacityDeployment("wandb-app-bc", "wandb", 2, "3", "1Gi")
+	deployment.Status.Replicas = 2
+	podOne := legacyCapacityPod("legacy-app-1", "wandb-app-bc", "node-1", "3", "1Gi")
+	podTwo := legacyCapacityPod("legacy-app-2", "wandb-app-bc", "node-2", "3", "1Gi")
+	reader := migrationCapacityReader(t,
+		migrationCapacityNode("node-1", "4", "4Gi"),
+		migrationCapacityNode("node-2", "4", "4Gi"),
+		deployment,
+		podOne,
+		podTwo,
+	)
+
+	result := RunMigrationCapacityCheck(context.Background(), spec, Env{
+		Reader: reader, CRName: "wandb", Namespace: "wandb",
+	})
+	if result.Outcome != OutcomeFail || !strings.Contains(result.Message, "after accounting for bound v1 pods") {
+		t.Fatalf("result = %+v, want per-node remaining-capacity failure", result)
+	}
+}
+
+func TestRunMigrationCapacityCheckDoesNotDoubleCountBoundLegacyPods(t *testing.T) {
+	spec := migrationCapacitySpec(t)
+	deployment := legacyCapacityDeployment("wandb-app-bc", "wandb", 1, "1", "1Gi")
+	deployment.Status.Replicas = 1
+	pod := legacyCapacityPod("legacy-app-1", "wandb-app-bc", "node-1", "1", "1Gi")
+	reader := migrationCapacityReader(t,
+		migrationCapacityNode("node-1", "3", "3Gi"),
+		deployment,
+		pod,
+	)
+
+	result := RunMigrationCapacityCheck(context.Background(), spec, Env{
+		Reader: reader, CRName: "wandb", Namespace: "wandb",
+	})
+	if result.Outcome != OutcomePass {
+		t.Fatalf("result = %+v, want bound legacy demand subtracted once", result)
+	}
+}
+
 func TestRunMigrationCapacityCheckReportsClusterAutoscalerLimit(t *testing.T) {
 	spec := migrationCapacitySpec(t)
 	reader := migrationCapacityReader(t,
@@ -193,6 +234,21 @@ func legacyCapacityDeployment(name, namespace string, replicas int32, cpu, memor
 				}}},
 			},
 		},
+	}
+}
+
+func legacyCapacityPod(name, deployment, nodeName, cpu, memory string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: "wandb", Labels: map[string]string{"app": deployment},
+		},
+		Spec: corev1.PodSpec{
+			NodeName: nodeName,
+			Containers: []corev1.Container{{
+				Name: "legacy", Resources: capacityResources(cpu, memory),
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 }
 
