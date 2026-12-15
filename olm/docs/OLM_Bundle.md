@@ -40,7 +40,7 @@ This stamps community-only metadata onto `./bundle` and copies the result to
 | File | Purpose |
 | --- | --- |
 | `manifests/` | CRDs (`WeightsAndBiases` v1+v2, `Application`, `ActionRun`), CSV, RBAC, Services |
-| `metadata/annotations.yaml` | Package `wandb-operator`, channel, `com.redhat.openshift.versions: v4.21` |
+| `metadata/annotations.yaml` | Package `wandb-operator`, channel, `com.redhat.openshift.versions: v4.19` |
 | `metadata/dependencies.yaml` | OLM package deps (see below) |
 | `tests/scorecard/` | Scorecard config |
 | `bundle.Dockerfile` | Scratch image for the version directory |
@@ -54,7 +54,7 @@ This stamps community-only metadata onto `./bundle` and copies the result to
 | `DEFAULT_CHANNEL` | `stable` | Package default channel. Stays `stable` so 1.x installs are not auto-upgraded onto a beta. |
 | `BUNDLE_MATURITY` | `beta` | CSV `spec.maturity`. Use `stable` for GA. |
 | `BUNDLE_REPLACES` | empty | CSV `spec.replaces`. Empty for the first bundle in a channel; set `wandb-operator.v1.22.0` (or the previous 2.x) when a channel should upgrade from an earlier bundle. |
-| `OPENSHIFT_VERSIONS` | `v4.21` | `com.redhat.openshift.versions`; matches CRC 2.60.1 / OpenShift 4.21.8 and CSV `minKubeVersion: 1.34.0`. |
+| `OPENSHIFT_VERSIONS` | `v4.19` | `com.redhat.openshift.versions`; a floor (4.19 and later). OpenShift 4.19 is Kubernetes 1.32, matching CSV `minKubeVersion: 1.32.0`. |
 
 `operator-sdk bundle validate` only requires the default-channel annotation to
 be non-empty, so `channels=beta` with `default=stable` is a valid bundle even

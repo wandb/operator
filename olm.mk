@@ -19,8 +19,8 @@ endif
 
 BUNDLE_GEN_FLAGS ?= -q --overwrite --version $(VERSION) --package wandb-operator $(BUNDLE_METADATA_OPTS)
 
-# OpenShift floor from CRC 2.60.1 (OpenShift 4.21.8).
-OPENSHIFT_VERSIONS ?= v4.21
+# Floor, not a pin: OpenShift 4.19 is Kubernetes 1.32, the CSV minKubeVersion.
+OPENSHIFT_VERSIONS ?= v4.19
 # Empty: the beta channel has no predecessor. Set e.g. wandb-operator.v1.22.0
 # when publishing to a channel that should upgrade from an earlier bundle.
 BUNDLE_REPLACES ?=
