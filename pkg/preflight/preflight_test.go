@@ -220,4 +220,11 @@ func TestRedact(t *testing.T) {
 	if got := redact("auth failed", ""); got != "auth failed" {
 		t.Errorf("redact with empty secret = %q", got)
 	}
+	if got := redact(
+		"query clickhouse-http.internal over http",
+		"http",
+		"clickhouse-http.internal",
+	); got != "query *** over ***" {
+		t.Errorf("redact with overlapping secrets = %q", got)
+	}
 }

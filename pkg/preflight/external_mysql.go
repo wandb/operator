@@ -379,12 +379,32 @@ func mysqlTLSConfig(host, mode, ca, cert, key string) (*tls.Config, error) {
 	return cfg, nil
 }
 
-// redact guards against a driver ever echoing the password back in an error that lands in status or logs.
+// redact removes resolved Secret values from messages that can land in status or logs.
 func redact(msg string, secrets ...string) string {
+	unique := make(map[string]struct{}, len(secrets))
+	redactions := make([]string, 0, len(secrets))
 	for _, secret := range secrets {
-		if secret != "" {
-			msg = strings.ReplaceAll(msg, secret, "***")
+		if secret == "" {
+			continue
 		}
+		if _, seen := unique[secret]; seen {
+			continue
+		}
+		unique[secret] = struct{}{}
+		redactions = append(redactions, secret)
 	}
-	return msg
+	// Replace the most specific values first. Otherwise replacing a shorter
+	// component can prevent an overlapping full secret from matching, leaving
+	// the remainder visible in status and logs.
+	sort.SliceStable(redactions, func(i, j int) bool {
+		return len(redactions[i]) > len(redactions[j])
+	})
+	pairs := make([]string, 0, len(redactions)*2)
+	for _, secret := range redactions {
+		pairs = append(pairs, secret, "***")
+	}
+	if len(pairs) == 0 {
+		return msg
+	}
+	return strings.NewReplacer(pairs...).Replace(msg)
 }

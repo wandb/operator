@@ -125,6 +125,39 @@ func TestRunExternalClickHouseCheckRedactsResolvedSecretFields(t *testing.T) {
 	}
 }
 
+func TestRunExternalClickHouseCheckFullyRedactsOverlappingSecretHostname(t *testing.T) {
+	conn := &apiv2.ClickHouseConnection{
+		Host:       apiv2.ValueFromSecret("clickhouse", "host", false),
+		HTTPPort:   apiv2.ValueOrSecret{Value: "8443"},
+		HTTPScheme: apiv2.ValueFromSecret("clickhouse", "http-scheme", false),
+	}
+	resolve := func(_ context.Context, value apiv2.ValueOrSecret) (string, error) {
+		if ref := value.SecretKeyRef(); ref != nil {
+			switch ref.Key {
+			case "host":
+				return "clickhouse-http.internal", nil
+			case "http-scheme":
+				return "HTTP", nil
+			}
+		}
+		return value.Value, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got := RunExternalClickHouseCheck(ctx, conn, Env{Resolve: resolve})
+	if got.Outcome != OutcomeFail {
+		t.Fatalf("outcome = %q (%s), want fail", got.Outcome, got.Message)
+	}
+	if !strings.Contains(got.Message, "***") {
+		t.Fatalf("message %q does not show redaction", got.Message)
+	}
+	for _, exposed := range []string{"clickhouse-http.internal", "clickhouse-", ".internal"} {
+		if strings.Contains(got.Message, exposed) {
+			t.Errorf("message %q disclosed private hostname fragment %q", got.Message, exposed)
+		}
+	}
+}
+
 func TestClickHouseResolvedSecretValuesIncludesURLComponents(t *testing.T) {
 	fields := map[string]apiv2.ValueOrSecret{
 		"url": apiv2.ValueFromSecret("clickhouse", "url", false),
