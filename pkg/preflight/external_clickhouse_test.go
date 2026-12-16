@@ -72,7 +72,7 @@ func TestRunExternalClickHouseCheckRedactsResolvedSecretFields(t *testing.T) {
 				HTTPPort:   apiv2.ValueOrSecret{Value: "8443"},
 				HTTPScheme: apiv2.ValueOrSecret{Value: "https"},
 			},
-			resolved: map[string]string{"host": "secret-host.internal"},
+			resolved: map[string]string{"host": "  Secret-Host.Internal  "},
 		},
 		{
 			name: "HTTP port",
@@ -80,7 +80,7 @@ func TestRunExternalClickHouseCheckRedactsResolvedSecretFields(t *testing.T) {
 				Host:     apiv2.ValueOrSecret{Value: "public.example"},
 				HTTPPort: apiv2.ValueFromSecret("clickhouse", "http-port", false),
 			},
-			resolved: map[string]string{"http-port": "secret-port"},
+			resolved: map[string]string{"http-port": "  Secret-Port  "},
 		},
 		{
 			name: "HTTP scheme",
@@ -89,7 +89,14 @@ func TestRunExternalClickHouseCheckRedactsResolvedSecretFields(t *testing.T) {
 				HTTPPort:   apiv2.ValueOrSecret{Value: "8443"},
 				HTTPScheme: apiv2.ValueFromSecret("clickhouse", "http-scheme", false),
 			},
-			resolved: map[string]string{"http-scheme": "secret-scheme"},
+			resolved: map[string]string{"http-scheme": "  Secret-Scheme  "},
+		},
+		{
+			name: "replicated",
+			conn: apiv2.ClickHouseConnection{
+				Replicated: apiv2.ValueFromSecret("clickhouse", "replicated", false),
+			},
+			resolved: map[string]string{"replicated": "  Not-A-Bool  "},
 		},
 	}
 	for _, tt := range tests {
@@ -105,8 +112,10 @@ func TestRunExternalClickHouseCheckRedactsResolvedSecretFields(t *testing.T) {
 				t.Fatalf("outcome = %q (%s), want fail", got.Outcome, got.Message)
 			}
 			for _, secret := range tt.resolved {
-				if strings.Contains(got.Message, secret) {
-					t.Errorf("message %q disclosed resolved Secret value %q", got.Message, secret)
+				for _, exposed := range []string{secret, strings.TrimSpace(secret), strings.ToLower(strings.TrimSpace(secret))} {
+					if strings.Contains(got.Message, exposed) {
+						t.Errorf("message %q disclosed resolved Secret value %q", got.Message, exposed)
+					}
 				}
 			}
 			if !strings.Contains(got.Message, "***") {

@@ -180,23 +180,45 @@ func clickHouseResolvedSecretValues(
 			continue
 		}
 		value := resolved[name]
-		redactions = append(redactions, value)
+		redactions = appendClickHouseRedactions(redactions, value)
 		if name != "url" {
 			continue
 		}
-		u, err := url.Parse(value)
+		u, err := url.Parse(strings.TrimSpace(value))
 		if err != nil {
 			continue
 		}
-		redactions = append(redactions, u.Scheme, u.Host, u.Hostname(), u.Port())
+		redactions = appendClickHouseRedactions(redactions, u.Scheme, u.Host, u.Hostname(), u.Port())
 		if u.User != nil {
-			redactions = append(redactions, u.User.Username())
+			redactions = appendClickHouseRedactions(redactions, u.User.Username())
 			if password, ok := u.User.Password(); ok {
-				redactions = append(redactions, password)
+				redactions = appendClickHouseRedactions(redactions, password)
 			}
 		}
 		for _, values := range u.Query() {
-			redactions = append(redactions, values...)
+			redactions = appendClickHouseRedactions(redactions, values...)
+		}
+	}
+	return redactions
+}
+
+func appendClickHouseRedactions(redactions []string, values ...string) []string {
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		for _, candidate := range []string{value, trimmed, strings.ToLower(trimmed)} {
+			if candidate == "" {
+				continue
+			}
+			seen := false
+			for _, existing := range redactions {
+				if candidate == existing {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				redactions = append(redactions, candidate)
+			}
 		}
 	}
 	return redactions
