@@ -124,6 +124,27 @@ func TestClickHouseEndpointsValidateConnectorSettings(t *testing.T) {
 			wantScheme: "https", wantProto: clickHouseProtocolNative, wantTLS: true,
 		},
 		{
+			name: "URL-less connection honors configured HTTPS listener",
+			values: map[string]string{
+				"host": "db.example", "httpPort": "8443", "httpScheme": "https", "tcpPort": "9440",
+			},
+			wantScheme: "https", wantProto: clickHouseProtocolNative, wantTLS: false,
+		},
+		{
+			name: "URL-less connection retains HTTP default",
+			values: map[string]string{
+				"host": "db.example", "httpPort": "8123", "tcpPort": "9000",
+			},
+			wantScheme: "http", wantProto: clickHouseProtocolNative, wantTLS: false,
+		},
+		{
+			name: "URL-less connection rejects invalid HTTP scheme",
+			values: map[string]string{
+				"host": "db.example", "httpPort": "8443", "httpScheme": "tcp", "tcpPort": "9440",
+			},
+			wantError: "must be http or https",
+		},
+		{
 			name: "native TLS supports nondefault HTTPS listener",
 			values: map[string]string{
 				"url": "clickhouse://db.example:9440/wandb?protocol=native&tls=true", "host": "db.example",

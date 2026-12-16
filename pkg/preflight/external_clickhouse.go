@@ -186,6 +186,10 @@ func clickHouseEndpoints(v map[string]string) (*clickHouseEndpointConfig, error)
 	host := strings.TrimSpace(v["host"])
 	httpPort := strings.TrimSpace(v["httpPort"])
 	tcpPort := strings.TrimSpace(v["tcpPort"])
+	httpScheme, err := normalizeClickHouseHTTPScheme(v["httpScheme"])
+	if err != nil {
+		return nil, err
+	}
 	endpoint := &clickHouseEndpointConfig{
 		nativeHost: host,
 		nativePort: tcpPort,
@@ -206,7 +210,10 @@ func clickHouseEndpoints(v map[string]string) (*clickHouseEndpointConfig, error)
 		if tcpPort != "" && !validPort(tcpPort) {
 			return nil, fmt.Errorf("tcpPort %q must be an integer between 1 and 65535", tcpPort)
 		}
-		endpoint.httpBase = &url.URL{Scheme: "http", Host: net.JoinHostPort(host, httpPort)}
+		if httpScheme == "" {
+			httpScheme = "http"
+		}
+		endpoint.httpBase = &url.URL{Scheme: httpScheme, Host: net.JoinHostPort(host, httpPort)}
 		endpoint.probeNative = tcpPort != ""
 		return endpoint, nil
 	}
@@ -234,8 +241,7 @@ func clickHouseEndpoints(v map[string]string) (*clickHouseEndpointConfig, error)
 
 	switch strings.ToLower(u.Scheme) {
 	case "http", "https":
-		if httpScheme := strings.ToLower(strings.TrimSpace(v["httpScheme"])); httpScheme != "" &&
-			httpScheme != strings.ToLower(u.Scheme) {
+		if httpScheme != "" && httpScheme != strings.ToLower(u.Scheme) {
 			return nil, fmt.Errorf("httpScheme %q does not match URL scheme %q", httpScheme, u.Scheme)
 		}
 		endpoint.protocol = clickHouseProtocolHTTP
@@ -313,21 +319,15 @@ func clickHouseEndpoints(v map[string]string) (*clickHouseEndpointConfig, error)
 			return nil, fmt.Errorf("tcpPort %q must be an integer between 1 and 65535", tcpPort)
 		}
 
-		httpScheme := strings.ToLower(strings.TrimSpace(v["httpScheme"]))
-		switch httpScheme {
-		case "":
+		if httpScheme == "" {
 			httpScheme = "http"
 			if endpoint.protocol == clickHouseProtocolHTTP && endpoint.tls ||
 				endpoint.protocol == clickHouseProtocolNative && httpPort == defaultClickHouseHTTPTLSPort {
 				httpScheme = "https"
 			}
-		case "http", "https":
-			if endpoint.protocol == clickHouseProtocolHTTP && (httpScheme == "https") != endpoint.tls {
-				return nil, fmt.Errorf("httpScheme %q does not match connector TLS %t for protocol http",
-					httpScheme, endpoint.tls)
-			}
-		default:
-			return nil, fmt.Errorf("httpScheme %q must be http or https", httpScheme)
+		} else if endpoint.protocol == clickHouseProtocolHTTP && (httpScheme == "https") != endpoint.tls {
+			return nil, fmt.Errorf("httpScheme %q does not match connector TLS %t for protocol http",
+				httpScheme, endpoint.tls)
 		}
 		endpoint.httpBase = &url.URL{Scheme: httpScheme, Host: net.JoinHostPort(host, httpPort)}
 		endpoint.probeNative = endpoint.protocol == clickHouseProtocolNative
@@ -335,6 +335,16 @@ func clickHouseEndpoints(v map[string]string) (*clickHouseEndpointConfig, error)
 		return endpoint, nil
 	default:
 		return nil, fmt.Errorf("url scheme %q must be http, https, clickhouse, or clickhouse-sql", u.Scheme)
+	}
+}
+
+func normalizeClickHouseHTTPScheme(raw string) (string, error) {
+	scheme := strings.ToLower(strings.TrimSpace(raw))
+	switch scheme {
+	case "", "http", "https":
+		return scheme, nil
+	default:
+		return "", fmt.Errorf("httpScheme %q must be http or https", scheme)
 	}
 }
 
