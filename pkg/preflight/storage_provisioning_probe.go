@@ -79,7 +79,19 @@ func RunStorageProvisioningProbeCheck(
 			fmt.Sprintf("StorageClass %q has unsupported volumeBindingMode %q", storageClass.Name, bindingMode))
 	}
 
-	pvc := storageProvisioningProbePVC(env.Namespace, storageClass.Name)
+	probeStorageClass := storageProvisioningProbeClass(storageClass)
+	if err := env.Client.Create(ctx, probeStorageClass); err != nil {
+		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+			return NewResult(StorageProvisioningProbeCheck, OutcomeSkipped,
+				fmt.Sprintf("cannot safely isolate the provisioning probe for StorageClass %q: permission to create a temporary StorageClass is required",
+					storageClass.Name))
+		}
+		return NewResult(StorageProvisioningProbeCheck, OutcomeUnknown,
+			fmt.Sprintf("create isolated probe StorageClass for %q: %v", storageClass.Name, err))
+	}
+	defer deleteStorageProvisioningProbeObject(env.Client, probeStorageClass)
+
+	pvc := storageProvisioningProbePVC(env.Namespace, probeStorageClass.Name)
 	if err := env.Client.Create(ctx, pvc); err != nil {
 		return NewResult(StorageProvisioningProbeCheck, OutcomeUnknown,
 			fmt.Sprintf("create probe PVC in namespace %q: %v", env.Namespace, err))
@@ -140,6 +152,25 @@ func RunStorageProvisioningProbeCheck(
 	return NewResult(StorageProvisioningProbeCheck, OutcomePass,
 		fmt.Sprintf("StorageClass %q provisioned volume %q for PVC %s/%s%s",
 			storageClass.Name, pvc.Spec.VolumeName, env.Namespace, pvc.Name, modeDetail))
+}
+
+func storageProvisioningProbeClass(source storagev1.StorageClass) *storagev1.StorageClass {
+	return &storagev1.StorageClass{
+		ObjectMeta: metav1.ObjectMeta{
+			GenerateName: "wandb-preflight-storage-",
+			Labels: map[string]string{
+				"app.kubernetes.io/managed-by": probeManagedByLabel,
+				"preflight.wandb.com/check":    StorageProvisioningProbeCheck,
+			},
+		},
+		Provisioner:          source.Provisioner,
+		Parameters:           source.Parameters,
+		ReclaimPolicy:        ptr.To(corev1.PersistentVolumeReclaimDelete),
+		MountOptions:         source.MountOptions,
+		AllowVolumeExpansion: source.AllowVolumeExpansion,
+		VolumeBindingMode:    source.VolumeBindingMode,
+		AllowedTopologies:    source.AllowedTopologies,
+	}
 }
 
 func storageProvisioningProbeDefaultClasses(classes []storagev1.StorageClass) []storagev1.StorageClass {
