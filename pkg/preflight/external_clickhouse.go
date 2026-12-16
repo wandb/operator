@@ -79,6 +79,7 @@ func runExternalClickHouseCheck(
 		"url":         conn.URL,
 		"host":        conn.Host,
 		"httpPort":    conn.HTTPPort,
+		"httpScheme":  conn.HTTPScheme,
 		"tcpPort":     conn.TCPPort,
 		"database":    conn.Database,
 		"username":    conn.Username,
@@ -233,6 +234,10 @@ func clickHouseEndpoints(v map[string]string) (*clickHouseEndpointConfig, error)
 
 	switch strings.ToLower(u.Scheme) {
 	case "http", "https":
+		if httpScheme := strings.ToLower(strings.TrimSpace(v["httpScheme"])); httpScheme != "" &&
+			httpScheme != strings.ToLower(u.Scheme) {
+			return nil, fmt.Errorf("httpScheme %q does not match URL scheme %q", httpScheme, u.Scheme)
+		}
 		endpoint.protocol = clickHouseProtocolHTTP
 		endpoint.tls = strings.EqualFold(u.Scheme, "https")
 		urlPort := u.Port()
@@ -308,13 +313,21 @@ func clickHouseEndpoints(v map[string]string) (*clickHouseEndpointConfig, error)
 			return nil, fmt.Errorf("tcpPort %q must be an integer between 1 and 65535", tcpPort)
 		}
 
-		httpScheme := "http"
-		httpTLS := endpoint.protocol == clickHouseProtocolHTTP && endpoint.tls
-		if endpoint.protocol == clickHouseProtocolNative {
-			httpTLS = httpPort == defaultClickHouseHTTPTLSPort
-		}
-		if httpTLS {
-			httpScheme = "https"
+		httpScheme := strings.ToLower(strings.TrimSpace(v["httpScheme"]))
+		switch httpScheme {
+		case "":
+			httpScheme = "http"
+			if endpoint.protocol == clickHouseProtocolHTTP && endpoint.tls ||
+				endpoint.protocol == clickHouseProtocolNative && httpPort == defaultClickHouseHTTPTLSPort {
+				httpScheme = "https"
+			}
+		case "http", "https":
+			if endpoint.protocol == clickHouseProtocolHTTP && (httpScheme == "https") != endpoint.tls {
+				return nil, fmt.Errorf("httpScheme %q does not match connector TLS %t for protocol http",
+					httpScheme, endpoint.tls)
+			}
+		default:
+			return nil, fmt.Errorf("httpScheme %q must be http or https", httpScheme)
 		}
 		endpoint.httpBase = &url.URL{Scheme: httpScheme, Host: net.JoinHostPort(host, httpPort)}
 		endpoint.probeNative = endpoint.protocol == clickHouseProtocolNative

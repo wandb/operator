@@ -74,10 +74,11 @@ func runExternalClickHouseInClusterCheck(
 	}
 
 	values, err := resolveFields(ctx, env.Resolve, map[string]apiv2.ValueOrSecret{
-		"url":      conn.URL,
-		"host":     conn.Host,
-		"httpPort": conn.HTTPPort,
-		"tcpPort":  conn.TCPPort,
+		"url":        conn.URL,
+		"host":       conn.Host,
+		"httpPort":   conn.HTTPPort,
+		"httpScheme": conn.HTTPScheme,
+		"tcpPort":    conn.TCPPort,
 	})
 	if err != nil {
 		return resolveFailure(checkName, err)

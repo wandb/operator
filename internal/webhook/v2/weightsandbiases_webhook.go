@@ -736,7 +736,7 @@ func validateClickHouseConnection(ext *appsv2.ClickHouseConnection, path *field.
 		name string
 		val  appsv2.ValueOrSecret
 	}{
-		{"host", ext.Host}, {"tcpPort", ext.TCPPort}, {"httpPort", ext.HTTPPort},
+		{"host", ext.Host}, {"tcpPort", ext.TCPPort}, {"httpPort", ext.HTTPPort}, {"httpScheme", ext.HTTPScheme},
 		{"database", ext.Database}, {"username", ext.Username}, {"password", ext.Password},
 		{"replicated", ext.Replicated}, {"clusterName", ext.ClusterName},
 	} {

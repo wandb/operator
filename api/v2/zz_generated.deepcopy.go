@@ -595,6 +595,7 @@ func (in *ClickHouseConnection) DeepCopyInto(out *ClickHouseConnection) {
 	in.Host.DeepCopyInto(&out.Host)
 	in.TCPPort.DeepCopyInto(&out.TCPPort)
 	in.HTTPPort.DeepCopyInto(&out.HTTPPort)
+	in.HTTPScheme.DeepCopyInto(&out.HTTPScheme)
 	in.Database.DeepCopyInto(&out.Database)
 	in.Username.DeepCopyInto(&out.Username)
 	in.Password.DeepCopyInto(&out.Password)

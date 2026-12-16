@@ -116,12 +116,36 @@ func TestClickHouseEndpointsValidateConnectorSettings(t *testing.T) {
 		wantError  string
 	}{
 		{
+			name: "native TLS with independently configured HTTPS listener",
+			values: map[string]string{
+				"url": "clickhouse://db.example:9440/wandb?protocol=native&tls=true", "host": "db.example",
+				"httpPort": "443", "httpScheme": "https", "tcpPort": "9440",
+			},
+			wantScheme: "https", wantProto: clickHouseProtocolNative, wantTLS: true,
+		},
+		{
+			name: "native TLS supports nondefault HTTPS listener",
+			values: map[string]string{
+				"url": "clickhouse://db.example:9440/wandb?protocol=native&tls=true", "host": "db.example",
+				"httpPort": "10443", "httpScheme": "https", "tcpPort": "9440",
+			},
+			wantScheme: "https", wantProto: clickHouseProtocolNative, wantTLS: true,
+		},
+		{
 			name: "native TLS URL agrees with decomposed ports",
 			values: map[string]string{
 				"url": "clickhouse://db.example:9440/wandb?protocol=native&tls=true", "host": "db.example",
 				"httpPort": "8443", "tcpPort": "9440",
 			},
 			wantScheme: "https", wantProto: clickHouseProtocolNative, wantTLS: true,
+		},
+		{
+			name: "invalid HTTP scheme is rejected",
+			values: map[string]string{
+				"url": "clickhouse://db.example:9440/wandb?protocol=native&tls=true", "host": "db.example",
+				"httpPort": "443", "httpScheme": "tcp", "tcpPort": "9440",
+			},
+			wantError: "must be http or https",
 		},
 		{
 			name: "native TLS does not force TLS on a plain HTTP listener",

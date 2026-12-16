@@ -50,7 +50,7 @@ func clickHouseWriteState(
 			} {
 				if conds := gatePreflight(ctx, client, wandb, checkName,
 					fmt.Sprintf("spec.clickhouse.%s.externalClickhouse", key), ch,
-					ch.URL, ch.Host, ch.HTTPPort, ch.TCPPort, ch.Database, ch.Username, ch.Password, ch.Replicated,
+					ch.URL, ch.Host, ch.HTTPPort, ch.HTTPScheme, ch.TCPPort, ch.Database, ch.Username, ch.Password, ch.Replicated,
 					ch.ClusterName); conds != nil {
 					out[key] = conds
 					blocked = true
