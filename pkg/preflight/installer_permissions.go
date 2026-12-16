@@ -102,7 +102,7 @@ func RunInstallerPermissionsCheck(
 	}
 
 	namespaces := uniqueSorted([]string{config.OperatorNamespace, env.Namespace})
-	var denied, inconclusive []string
+	var denied, inconclusive, unavailableRBACOverrides []string
 	missingNamespaces := make([]string, 0, len(namespaces))
 	for _, namespace := range namespaces {
 		permission := installerPermission{verb: "get", resource: "namespaces", name: namespace}
@@ -144,9 +144,16 @@ func RunInstallerPermissionsCheck(
 			denied = append(denied, formatDeniedInstallerPermission(review))
 		}
 	}
+	for _, permission := range installerRBACOverridePermissions(config.OperatorNamespace) {
+		review := reviewInstallerPermission(ctx, env.AuthorizationReviews, permission)
+		if review.err != nil || !review.allowed {
+			unavailableRBACOverrides = append(unavailableRBACOverrides, formatInstallerPermission(permission))
+		}
+	}
 
 	denied = uniqueSorted(denied)
 	inconclusive = uniqueSorted(inconclusive)
+	unavailableRBACOverrides = uniqueSorted(unavailableRBACOverrides)
 	if len(denied) > 0 {
 		message := "installer identity is not authorized for: " + strings.Join(denied, "; ")
 		if len(inconclusive) > 0 {
@@ -157,6 +164,12 @@ func RunInstallerPermissionsCheck(
 	if len(inconclusive) > 0 {
 		return NewResult(InstallerPermissionsCheck, OutcomeUnknown,
 			"could not evaluate installer permissions: "+strings.Join(inconclusive, "; "))
+	}
+	if len(unavailableRBACOverrides) > 0 {
+		return NewResult(InstallerPermissionsCheck, OutcomeUnknown,
+			"required resource actions are authorized, but RBAC override permissions are unavailable ("+
+				strings.Join(unavailableRBACOverrides, "; ")+
+				"); Kubernetes will allow the role and binding operations only if the installer already holds every permission granted by the chart")
 	}
 
 	return NewResult(InstallerPermissionsCheck, OutcomePass,
@@ -169,7 +182,7 @@ func installerChartPermissions(operatorNamespace, wandbNamespace string) []insta
 	permissions = appendPermissionVerbs(permissions, "apiextensions.k8s.io", "customresourcedefinitions", "",
 		"get", "list", "create", "update", "patch")
 	permissions = appendPermissionVerbs(permissions, "rbac.authorization.k8s.io", "clusterroles", "",
-		"get", "create", "update", "patch", "delete", "escalate", "bind")
+		"get", "create", "update", "patch", "delete")
 	permissions = appendPermissionVerbs(permissions, "rbac.authorization.k8s.io", "clusterrolebindings", "",
 		installerManagedVerbs...)
 	for _, resource := range []string{
@@ -190,8 +203,6 @@ func installerChartPermissions(operatorNamespace, wandbNamespace string) []insta
 		permissions = appendPermissionVerbs(permissions, "rbac.authorization.k8s.io", resource,
 			operatorNamespace, installerManagedVerbs...)
 	}
-	permissions = appendPermissionVerbs(permissions, "rbac.authorization.k8s.io", "roles", operatorNamespace,
-		"escalate", "bind")
 	permissions = appendPermissionVerbs(permissions, "apps", "deployments", operatorNamespace,
 		installerManagedVerbs...)
 	permissions = appendPermissionVerbs(permissions, "batch", "jobs", operatorNamespace,
@@ -209,6 +220,15 @@ func installerChartPermissions(operatorNamespace, wandbNamespace string) []insta
 	permissions = appendPermissionVerbs(permissions, "batch", "jobs", operatorNamespace, "list", "watch")
 	permissions = appendPermissionVerbs(permissions, "apps.wandb.com", "weightsandbiases", wandbNamespace,
 		"get", "create", "update", "patch")
+	return permissions
+}
+
+func installerRBACOverridePermissions(operatorNamespace string) []installerPermission {
+	var permissions []installerPermission
+	permissions = appendPermissionVerbs(permissions, "rbac.authorization.k8s.io", "clusterroles", "",
+		"escalate", "bind")
+	permissions = appendPermissionVerbs(permissions, "rbac.authorization.k8s.io", "roles", operatorNamespace,
+		"escalate", "bind")
 	return permissions
 }
 

@@ -88,6 +88,26 @@ func TestRunInstallerPermissionsCheckAggregatesDeniedPermissions(t *testing.T) {
 	}
 }
 
+func TestRunInstallerPermissionsCheckDoesNotFailWithoutRBACOverrides(t *testing.T) {
+	reviewer := &fakeSelfSubjectAccessReviewer{deny: map[string]string{}}
+	for _, permission := range installerRBACOverridePermissions("operators") {
+		reviewer.deny[installerPermissionKey(permission)] = "override denied"
+	}
+	reader := secretTestReader(t,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "operators"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "wandb"}},
+	)
+	result := RunInstallerPermissionsCheck(context.Background(), &apiv2.WeightsAndBiasesSpec{}, Env{
+		Discovery: installerDiscovery(), OpenAPIProbe: func() error { return nil },
+		AuthorizationReviews: reviewer, InstallerPermissions: &InstallerPermissionsContext{OperatorNamespace: "operators"},
+		Reader: reader, Namespace: "wandb",
+	})
+	if result.Outcome != OutcomeUnknown || strings.Contains(result.Message, "not authorized for") ||
+		!strings.Contains(result.Message, "already holds every permission") {
+		t.Fatalf("result = %+v, want an inconclusive advisory instead of a false denial", result)
+	}
+}
+
 func TestRunInstallerPermissionsCheckReviewsExistingServiceAccounts(t *testing.T) {
 	create := false
 	spec := &apiv2.WeightsAndBiasesSpec{
