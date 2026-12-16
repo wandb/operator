@@ -17,13 +17,17 @@ import (
 const testPreflightField = "spec.mysql.default.externalMysql"
 
 func countingCheck(outcome preflight.Outcome, runs *int) preflight.Check {
+	return countingCheckResult(preflight.NewResult("testCheck", outcome, "result"), runs)
+}
+
+func countingCheckResult(result preflight.Result, runs *int) preflight.Check {
 	return preflight.Check{
 		Name:    "testCheck",
 		CRField: "spec.mysql.*.externalMysql",
 		NewSpec: func() any { return &apiv2.MysqlConnection{} },
 		Run: func(context.Context, any, preflight.Env) preflight.Result {
 			*runs++
-			return preflight.Result{Check: "testCheck", Outcome: outcome, Message: "result"}
+			return result
 		},
 	}
 }
@@ -124,6 +128,49 @@ func TestRunPreflightOnce_SkippedOutcomePasses(t *testing.T) {
 		require.True(t, passed)
 	}
 	require.Equal(t, 1, runs, "a skipped outcome is cached like a pass")
+}
+
+func TestRunPreflightOnce_DoesNotBlockUnqualifiedWorkloadService(t *testing.T) {
+	ctx := context.Background()
+	c, wandb := newPreflightFixture(t, nil)
+	runs := 0
+	check := countingCheckResult(preflight.NewResult("testCheck", preflight.OutcomeFail, "dial failed",
+		preflight.WithFailureKind(preflight.FailureUnreachable)), &runs)
+
+	passed, message, err := runPreflightOnce(ctx, c, wandb, check, testPreflightField,
+		&apiv2.MysqlConnection{Host: apiv2.LiteralValue("mysql")}, "v1")
+	require.NoError(t, err)
+	require.True(t, passed)
+	require.Contains(t, message, "operator namespace")
+	require.Zero(t, runs, "the manager must not probe an endpoint in the workload DNS context")
+	require.Equal(t, string(preflight.OutcomeSkipped),
+		wandb.Status.PreflightStatus["testCheck/"+testPreflightField].Outcome)
+}
+
+func TestRunPreflightOnce_BlocksUnreachableQualifiedEndpoint(t *testing.T) {
+	ctx := context.Background()
+	c, wandb := newPreflightFixture(t, nil)
+	runs := 0
+	check := countingCheckResult(preflight.NewResult("testCheck", preflight.OutcomeFail, "dial failed",
+		preflight.WithFailureKind(preflight.FailureUnreachable)), &runs)
+
+	passed, message, err := runPreflightOnce(ctx, c, wandb, check, testPreflightField,
+		&apiv2.MysqlConnection{Host: apiv2.LiteralValue("mysql.wandb.svc")}, "v1")
+	require.NoError(t, err)
+	require.False(t, passed)
+	require.Equal(t, "dial failed", message)
+}
+
+func TestEndpointHostname(t *testing.T) {
+	for raw, want := range map[string]string{
+		"redis":                                "redis",
+		"redis:6379":                           "redis",
+		"clickhouse://clickhouse:9440/default": "clickhouse",
+		"http://seaweedfs:8333":                "seaweedfs",
+		"[2001:db8::1]:9000":                   "2001:db8::1",
+	} {
+		require.Equal(t, want, endpointHostname(raw), raw)
+	}
 }
 
 func TestRunPreflightOnce_FreshFailureOverridesEarlierPass(t *testing.T) {

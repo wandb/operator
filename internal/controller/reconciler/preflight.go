@@ -2,6 +2,8 @@ package reconciler
 
 import (
 	"context"
+	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -69,18 +71,24 @@ func runPreflightOnce(
 	resolve := func(ctx context.Context, v apiv2.ValueOrSecret) (string, error) {
 		return external.ResolveValue(ctx, c, wandb.Namespace, v)
 	}
-	result := check.Run(ctx, spec, preflight.Env{
-		Resolve:            resolve,
-		Mapper:             c.RESTMapper(),
-		Reader:             c,
-		CRName:             wandb.Name,
-		CRUID:              wandb.UID,
-		ConvertedFromV1:    convertedFromV1(wandb),
-		LegacyV1ValuesJSON: wandb.Annotations[apiv1.V1ValuesAnnotation],
-		Namespace:          wandb.Namespace,
-		FieldPath:          fieldPath,
-		Wandb:              &wandb.Spec.Wandb,
-	})
+	var result preflight.Result
+	if usesWorkloadNamespaceDNS(ctx, resolve, spec) {
+		result = preflight.NewResult(check.Name, preflight.OutcomeSkipped,
+			"the unqualified in-cluster service endpoint cannot be verified from the operator namespace; run the corresponding in-cluster connectivity check from the W&B namespace")
+	} else {
+		result = check.Run(ctx, spec, preflight.Env{
+			Resolve:            resolve,
+			Mapper:             c.RESTMapper(),
+			Reader:             c,
+			CRName:             wandb.Name,
+			CRUID:              wandb.UID,
+			ConvertedFromV1:    convertedFromV1(wandb),
+			LegacyV1ValuesJSON: wandb.Annotations[apiv1.V1ValuesAnnotation],
+			Namespace:          wandb.Namespace,
+			FieldPath:          fieldPath,
+			Wandb:              &wandb.Spec.Wandb,
+		})
+	}
 	logger.Info("Preflight check finished", "outcome", result.Outcome, "message", result.Message)
 	if wandb.Status.PreflightStatus == nil {
 		wandb.Status.PreflightStatus = map[string]apiv2.PreflightStatus{}
@@ -97,6 +105,44 @@ func runPreflightOnce(
 		return false, "", err
 	}
 	return preflightPassed(result.Outcome), result.Message, nil
+}
+
+func usesWorkloadNamespaceDNS(ctx context.Context, resolve preflight.ValueResolver, spec any) bool {
+	var endpoint apiv2.ValueOrSecret
+	switch connection := spec.(type) {
+	case *apiv2.MysqlConnection:
+		endpoint = connection.Host
+	case *apiv2.RedisConnection:
+		endpoint = connection.Host
+	case *apiv2.ClickHouseConnection:
+		endpoint = connection.URL
+		if endpoint.IsZero() {
+			endpoint = connection.Host
+		}
+	case *apiv2.ObjectStoreConnection:
+		endpoint = connection.Endpoint
+	default:
+		return false
+	}
+
+	raw, err := resolve(ctx, endpoint)
+	if err != nil {
+		return false
+	}
+	host := endpointHostname(raw)
+	return host != "" && !strings.EqualFold(host, "localhost") && net.ParseIP(host) == nil &&
+		!strings.Contains(host, ".")
+}
+
+func endpointHostname(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if parsed, err := url.Parse(raw); err == nil && parsed.Hostname() != "" {
+		return parsed.Hostname()
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		return strings.Trim(host, "[]")
+	}
+	return strings.Trim(raw, "[]")
 }
 
 // secretInputVersion fingerprints referenced Secrets so a rotation invalidates a cached pass without
