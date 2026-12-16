@@ -78,7 +78,7 @@ func TestExternalMySQLConnection(t *testing.T) {
 	conditions, output := ReadState(ctx, cl, db.Namespace, db.Spec.Key, nil)
 	require.Empty(t, conditions)
 	require.NotNil(t, output)
-	require.Equal(t, ConnectionSecretName, output.URL.SecretKeyRef().Name)
+	require.Equal(t, ConnectionSecretName, output.Name)
 	key := types.NamespacedName{Name: ConnectionSecretName, Namespace: db.Namespace}
 	written := &corev1.Secret{}
 	require.NoError(t, cl.Get(ctx, key, written))

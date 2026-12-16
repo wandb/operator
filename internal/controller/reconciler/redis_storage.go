@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,19 +17,6 @@ import (
 )
 
 const RedisClaimIndex = "redisInstanceClaim"
-
-func claimFor(name, sts string) bool {
-	index := strings.LastIndexByte(name, '-')
-	if index < 0 || !strings.HasSuffix(name[:index], "-"+sts) {
-		return false
-	}
-	ord := name[index+1:]
-	if ord == "" {
-		return false
-	}
-	n, err := strconv.Atoi(ord)
-	return err == nil && n >= 0 && strconv.Itoa(n) == ord
-}
 
 // RedisClaimInstances indexes candidates only. An orphan can lose its labels
 // and owner, and custom volume template names may contain hyphens.
@@ -47,7 +33,7 @@ func RedisClaimInstances(obj client.Object) []string {
 		if !ok || workload == "" {
 			break
 		}
-		if claimFor(pvc.Name, workload) && possibleRedisClaim(pvc, workload) {
+		if _, _, ok := claimParts(pvc.Name, workload); ok && possibleRedisClaim(pvc, workload) {
 			names.Insert(workload, strings.TrimSuffix(workload, "-replica"))
 		}
 		base = workload
@@ -105,21 +91,18 @@ func (s *redisService) claims(ctx context.Context, topology string, storage clie
 	seen := map[string]bool{}
 	for j := range claims.Items {
 		pvc := &claims.Items[j]
-		if initial && claimFor(pvc.Name, i.Name) &&
-			possibleRedisClaim(pvc, i.Name) {
-			return fmt.Errorf("standalone Redis claim %s still exists", pvc.Name)
+		if initial {
+			if _, _, ok := claimParts(pvc.Name, i.Name); ok && possibleRedisClaim(pvc, i.Name) {
+				return fmt.Errorf("standalone Redis claim %s still exists", pvc.Name)
+			}
 		}
-		if !claimFor(pvc.Name, name) {
+		claim, _, ok := claimParts(pvc.Name, name)
+		if !ok {
 			continue
 		}
 		key := "PersistentVolumeClaim/" + pvc.Name
 		uid := i.Status.Resources[key]
-		template := false
-		for _, t := range sts.Spec.VolumeClaimTemplates {
-			if pvc.Name[:strings.LastIndexByte(pvc.Name, '-')] == t.Name+"-"+name {
-				template = true
-			}
-		}
+		template := hasClaimTemplate(sts, claim)
 
 		// An unrelated StatefulSet such as "other-cache" has the same ordinal suffix as "cache".
 		if uid == "" && !template && !possibleRedisClaim(pvc, name) {

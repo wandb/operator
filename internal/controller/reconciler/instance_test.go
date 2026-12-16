@@ -81,15 +81,15 @@ func runService(t *testing.T, c client.Client, w *v2.WeightsAndBiases, id string
 	}
 	switch i := obj.(type) {
 	case *v2.RedisInstance:
-		_, err = ReconcileRedis(t.Context(), c, i, nil)
+		_, err = ReconcileRedis(t.Context(), c, i, nil, nil)
 	case *v2.MySQLInstance:
-		_, err = ReconcileMySQL(t.Context(), c, i, nil)
+		_, err = ReconcileMySQL(t.Context(), c, i, nil, nil)
 	case *v2.ObjectStoreInstance:
-		_, err = ReconcileObjectStore(t.Context(), c, i, nil)
+		_, err = ReconcileObjectStore(t.Context(), c, i, nil, nil)
 	case *v2.ClickHouseInstance:
-		_, err = ReconcileClickHouse(t.Context(), c, i, nil)
+		_, err = ReconcileClickHouse(t.Context(), c, i, nil, nil)
 	case *v2.BufstreamInstance:
-		_, err = ReconcileBufstream(t.Context(), c, i, nil)
+		_, err = ReconcileBufstream(t.Context(), c, i, nil, nil)
 	default:
 		t.Fatalf("unhandled instance %T", obj)
 	}
@@ -284,7 +284,8 @@ func TestManagedProviderCreation(t *testing.T) {
 		return i
 	}
 	for range 2 {
-		check("MySQLInstance", "MySQLCluster/db", "Secret/db-db-password", "ConfigMap/db-mycnf")
+		mysql := check("MySQLInstance", "MySQLCluster/db", "ConfigMap/db-mycnf")
+		require.NotContains(t, mysql.State.Resources, "Secret/db-db-password")
 		i := check("ObjectStoreInstance", "Seaweed/store", "Secret/store-s3-config", "Secret/store-objectstore-connection")
 		secret := &corev1.Secret{}
 		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: "store-objectstore-connection"}, secret))
@@ -308,12 +309,22 @@ type instanceReadTrace struct {
 	client.Client
 	t         *testing.T
 	detaching bool
+	byName    map[string]int
+	byKind    map[string]int
 }
 
 func (c instanceReadTrace) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	_, parent := obj.(*v2.WeightsAndBiases)
 	if c.detaching != parent {
 		c.t.Fatalf("unexpected read of %T %s during instance reconciliation (detaching=%v)", obj, key, c.detaching)
+	}
+	if c.byName != nil {
+		c.byName[key.Name]++
+	}
+	if c.byKind != nil {
+		gvk, err := c.GroupVersionKindFor(obj)
+		require.NoError(c.t, err)
+		c.byKind[gvk.Kind]++
 	}
 	return c.Client.Get(ctx, key, obj, opts...)
 }

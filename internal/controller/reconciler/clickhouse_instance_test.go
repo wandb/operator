@@ -78,7 +78,7 @@ func TestClickHouseProvisionAndDetach(t *testing.T) {
 	require.Nil(t, spec.Tolerations)
 
 	trace := instanceReadTrace{Client: c, t: t}
-	_, err := ReconcileClickHouse(ctx, trace, obj, nil)
+	_, err := ReconcileClickHouse(ctx, trace, obj, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, common.PendingState, obj.Status.State)
 	require.True(t, apierrors.IsNotFound(c.Get(ctx, key, &chi.ClickHouseInstallation{})))
@@ -97,7 +97,7 @@ func TestClickHouseProvisionAndDetach(t *testing.T) {
 	store.Status.ConnectionSecretRef = &corev1.LocalObjectReference{Name: output.Name}
 	require.NoError(t, c.Status().Update(ctx, store))
 
-	_, err = ReconcileClickHouse(ctx, trace, obj, nil)
+	_, err = ReconcileClickHouse(ctx, trace, obj, nil, nil)
 	require.NoError(t, err)
 	server := &chi.ClickHouseInstallation{}
 	keeper := &chk.ClickHouseKeeperInstallation{}
@@ -120,7 +120,7 @@ func TestClickHouseProvisionAndDetach(t *testing.T) {
 	require.NoError(t, c.Get(ctx, key, obj))
 	require.Equal(t, v2.InstanceDetach, obj.Spec.Phase)
 	trace.detaching = true
-	_, err = ReconcileClickHouse(ctx, trace, obj, nil)
+	_, err = ReconcileClickHouse(ctx, trace, obj, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, v2.DetachOnDelete, obj.Status.Released)
 	require.Empty(t, obj.OwnerReferences)
@@ -156,7 +156,7 @@ func TestClickHouseExternalRotation(t *testing.T) {
 	for _, password := range []string{"first", "rotated"} {
 		source.Data["password"] = []byte(password)
 		require.NoError(t, c.Update(ctx, source))
-		_, err := ReconcileClickHouse(ctx, trace, obj, nil)
+		_, err := ReconcileClickHouse(ctx, trace, obj, nil, nil)
 		require.NoError(t, err)
 		require.True(t, obj.Status.Ready)
 		require.NotNil(t, obj.Status.ConnectionSecretRef)
@@ -170,7 +170,7 @@ func TestClickHouseExternalRotation(t *testing.T) {
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(source), source))
 	require.Empty(t, source.OwnerReferences)
 	require.NoError(t, c.Delete(ctx, source))
-	_, err := ReconcileClickHouse(ctx, trace, obj, nil)
+	_, err := ReconcileClickHouse(ctx, trace, obj, nil, nil)
 	require.NoError(t, err)
 	require.False(t, obj.Status.Ready)
 	require.Nil(t, obj.Status.ConnectionSecretRef)
@@ -206,7 +206,7 @@ func TestClickHouseResumeBetaTransfer(t *testing.T) {
 	// Simulate a crash after transferring CHI but before persisting its UID.
 	require.NoError(t, common.SetInstanceController(obj, c.Scheme(), roots[0]))
 	require.NoError(t, c.Update(ctx, roots[0]))
-	_, err := ReconcileClickHouse(ctx, c, obj, nil)
+	_, err := ReconcileClickHouse(ctx, c, obj, nil, nil)
 	require.NoError(t, err)
 	require.True(t, obj.Status.Adopted)
 	for _, target := range append(roots, conn) {

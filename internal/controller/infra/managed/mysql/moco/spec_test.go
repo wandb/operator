@@ -69,7 +69,7 @@ var _ = Describe("Moco MySQL specs", func() {
 		cl := fake.NewClientBuilder().WithScheme(mocoScheme()).WithObjects(db, cluster, creds, original).Build()
 		_, conn := ReadState(ctx, cl, db)
 		Expect(conn).NotTo(BeNil())
-		Expect(conn.URL.SecretKeyRef().Name).To(Equal(key.Name))
+		Expect(conn.Name).To(Equal(key.Name))
 		secret := &corev1.Secret{}
 		Expect(cl.Get(ctx, key, secret)).To(Succeed())
 		Expect(secret.UID).To(Equal(original.UID))

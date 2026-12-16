@@ -41,7 +41,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlClient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -57,7 +56,6 @@ var defaultRequeueDuration = time.Duration(defaultRequeueMinutes) * time.Minute
 func Reconcile(
 	ctx context.Context,
 	client ctrlClient.Client,
-	recorder record.EventRecorder,
 	wandb *apiv2.WeightsAndBiases,
 	telemetryConfig telemetry.TelemetryRuntimeConfig,
 ) (ctrl.Result, error) {

@@ -33,7 +33,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,7 +49,6 @@ type WeightsAndBiasesReconciler struct {
 	IsAirgapped        bool
 	DeployerClient     deployer.DeployerInterface
 	Scheme             *runtime.Scheme
-	Recorder           record.EventRecorder
 	DryRun             bool
 	Debug              bool
 	EnableV2           bool
@@ -127,7 +125,7 @@ func (r *WeightsAndBiasesReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, err
 	}
 
-	return reconciler.Reconcile(ctx, r.Client, r.Recorder, wandb, telemetryConfig)
+	return reconciler.Reconcile(ctx, r.Client, wandb, telemetryConfig)
 }
 
 // Delete was taken from original v1 reconciler

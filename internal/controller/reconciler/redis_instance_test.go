@@ -80,7 +80,7 @@ func TestRedisInstances(t *testing.T) {
 		return i
 	}
 	reconcile := func(t *testing.T, name string) *v2.RedisInstance {
-		_, err := ReconcileRedis(ctx, c, instance(t, name), storage)
+		_, err := ReconcileRedis(ctx, c, instance(t, name), storage, nil)
 		require.NoError(t, err)
 		return instance(t, name)
 	}
@@ -101,6 +101,12 @@ func TestRedisInstances(t *testing.T) {
 		return sts
 	}
 	m := &manifest.Manifest{}
+	redisTemplate := func(t *testing.T, w *v2.WeightsAndBiases) *v2.RedisInstance {
+		t.Helper()
+		plan, ok := planRedis(w, v2.DefaultInstanceName, m)
+		require.True(t, ok)
+		return plan.Object.(*v2.RedisInstance)
+	}
 	t.Run("new dev and named instances use Sentinel and release independently", func(t *testing.T) {
 		second := managed("reports")
 		second.ManagedRedis.RetentionPolicy = &v2.RetentionPolicy{OnDelete: v2.PurgeOnDelete}
@@ -143,12 +149,12 @@ func TestRedisInstances(t *testing.T) {
 		require.Equal(t, recorded.ResourceVersion, reconcile(t, "reports").ResourceVersion)
 		require.NoError(t, c.Get(ctx, key("reports"), monitor))
 		require.EqualValues(t, 1, monitor.Generation)
-		trace := redisActiveTrace{Client: c, t: t, reads: map[string]int{}}
-		_, err := ReconcileRedis(ctx, trace, recorded, storage)
+		trace := instanceReadTrace{Client: c, t: t, byKind: map[string]int{}}
+		_, err := ReconcileRedis(ctx, trace, recorded, storage, nil)
 		require.NoError(t, err)
-		require.Equal(t, 1, trace.reads["RedisReplication"])
-		require.Equal(t, 1, trace.reads["RedisSentinel"])
-		require.Zero(t, trace.reads["Redis"])
+		require.Equal(t, 1, trace.byKind["RedisReplication"])
+		require.Equal(t, 1, trace.byKind["RedisSentinel"])
+		require.Zero(t, trace.byKind["Redis"])
 		first := instance(t, "cache")
 		w.Spec.Size = v2.SizeSmall
 		require.NoError(t, c.Update(ctx, w))
@@ -189,7 +195,7 @@ func TestRedisInstances(t *testing.T) {
 						require.NoError(t, c.Update(ctx, child))
 						continue
 					}
-					_, err := ReconcileRedis(ctx, c, child, storage)
+					_, err := ReconcileRedis(ctx, c, child, storage, nil)
 					require.NoError(t, err)
 				}
 			}
@@ -211,7 +217,7 @@ func TestRedisInstances(t *testing.T) {
 	})
 	t.Run("beta standalone retains root and endpoint through upgrade and resize", func(t *testing.T) {
 		w := parent(t, "beta", map[string]v2.RedisSpec{"default": managed("legacy")})
-		template := &v2.RedisInstance{ObjectMeta: metav1.ObjectMeta{Namespace: w.Namespace, Name: "legacy"}, Spec: redisSpec(w, "default", m)}
+		template := redisTemplate(t, w)
 		old, err := opstree.ToRedisStandaloneVendorSpec(ctx, template, scheme)
 		require.NoError(t, err)
 		old.Spec.KubernetesConfig.PersistentVolumeClaimRetentionPolicy = nil
@@ -257,7 +263,7 @@ func TestRedisInstances(t *testing.T) {
 		require.True(t, apierrors.IsNotFound(c.Get(ctx, key("legacy"), &sentinel.RedisSentinel{})))
 		require.True(t, apierrors.IsNotFound(c.Get(ctx, key("legacy-replica"), &replication.RedisReplication{})))
 		require.NoError(t, c.Delete(ctx, live))
-		_, err = ReconcileRedis(ctx, c, instance(t, "legacy"), storage)
+		_, err = ReconcileRedis(ctx, c, instance(t, "legacy"), storage, nil)
 		require.ErrorContains(t, err, "disappeared")
 		require.NoError(t, c.Get(ctx, key("legacy-connection"), out))
 	})
@@ -265,7 +271,7 @@ func TestRedisInstances(t *testing.T) {
 		w := parent(t, "ha-beta", map[string]v2.RedisSpec{"default": managed("existing-ha")})
 		w.Spec.Redis["default"].ManagedRedis.Sentinel.Enabled = true
 		require.NoError(t, c.Update(ctx, w))
-		template := &v2.RedisInstance{ObjectMeta: metav1.ObjectMeta{Namespace: w.Namespace, Name: "existing-ha"}, Spec: redisSpec(w, "default", m)}
+		template := redisTemplate(t, w)
 		repl, err := opstree.ToRedisReplicationVendorSpec(ctx, template, scheme)
 		require.NoError(t, err)
 		monitor, err := opstree.ToRedisSentinelVendorSpec(ctx, template, scheme)
@@ -340,7 +346,7 @@ func TestRedisInstances(t *testing.T) {
 	})
 	t.Run("ambiguous topology does not modify either root", func(t *testing.T) {
 		w := parent(t, "mixed", map[string]v2.RedisSpec{"default": managed("both")})
-		i := &v2.RedisInstance{ObjectMeta: metav1.ObjectMeta{Namespace: w.Namespace, Name: "both"}, Spec: redisSpec(w, "default", m)}
+		i := redisTemplate(t, w)
 		root, err := opstree.ToRedisStandaloneVendorSpec(ctx, i, scheme)
 		require.NoError(t, err)
 		i.Spec.Managed.Sentinel.Enabled = true
@@ -352,7 +358,7 @@ func TestRedisInstances(t *testing.T) {
 			require.NoError(t, c.Create(ctx, obj))
 		}
 		require.NoError(t, reconcileInstances(ctx, c, w, m))
-		_, err = ReconcileRedis(ctx, c, instance(t, "both"), storage)
+		_, err = ReconcileRedis(ctx, c, instance(t, "both"), storage, nil)
 		require.ErrorContains(t, err, "both standalone")
 		for _, obj := range []client.Object{root, monitor} {
 			require.NoError(t, c.Get(ctx, key("both"), obj))
@@ -366,7 +372,7 @@ func TestRedisInstances(t *testing.T) {
 		require.NoError(t, c.Create(ctx, pvc))
 		waitCached(t, pvc)
 		require.NoError(t, reconcileInstances(ctx, c, w, m))
-		_, err := ReconcileRedis(ctx, c, instance(t, "orphaned"), storage)
+		_, err := ReconcileRedis(ctx, c, instance(t, "orphaned"), storage, nil)
 		require.ErrorContains(t, err, "standalone Redis claim")
 		require.True(t, apierrors.IsNotFound(c.Get(ctx, key("orphaned-replica"), &replication.RedisReplication{})))
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pvc), pvc))
@@ -388,7 +394,7 @@ func TestRedisInstances(t *testing.T) {
 		require.NoError(t, c.Get(ctx, key(w.Name), w))
 		_, err = releaseInstances(ctx, c, w)
 		require.NoError(t, err)
-		_, err = ReconcileRedis(ctx, c, instance(t, i.Name), storage)
+		_, err = ReconcileRedis(ctx, c, instance(t, i.Name), storage, nil)
 		require.ErrorContains(t, err, "replaced")
 		require.NoError(t, c.Get(ctx, key("reuse"), monitor))
 		require.NoError(t, c.Get(ctx, key("reuse-replica"), &replication.RedisReplication{}))
@@ -424,10 +430,10 @@ func TestRedisInstances(t *testing.T) {
 		require.NotContains(t, input.Data, "Password")
 		customer.Data["password"] = []byte("rotated")
 		require.NoError(t, c.Update(ctx, customer))
-		trace := redisActiveTrace{Client: c, t: t, reads: map[string]int{}}
-		_, err := ReconcileRedis(ctx, trace, i, storage)
+		trace := instanceReadTrace{Client: c, t: t, byKind: map[string]int{}}
+		_, err := ReconcileRedis(ctx, trace, i, storage, nil)
 		require.NoError(t, err)
-		require.Equal(t, 3, trace.reads["Secret"])
+		require.Equal(t, 3, trace.byKind["Secret"])
 		output := &corev1.Secret{}
 		require.NoError(t, c.Get(ctx, key(redisConnectionName(i)), output))
 		require.Equal(t, "rotated", string(output.Data["Password"]))
@@ -460,7 +466,7 @@ func TestRedisInstances(t *testing.T) {
 		require.NoError(t, c.Get(ctx, k, i))
 		require.Empty(t, i.OwnerReferences)
 		require.Equal(t, w.Annotations[trackingID], i.Annotations[trackingID])
-		_, err := ReconcileRedis(ctx, c, i, storage)
+		_, err := ReconcileRedis(ctx, c, i, storage, nil)
 		require.NoError(t, err)
 		source := &corev1.Secret{}
 		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: redisConnectionName(i)}, source))
@@ -477,38 +483,18 @@ func TestRedisInstances(t *testing.T) {
 		_, err = releaseInstances(ctx, c, w)
 		require.NoError(t, err)
 		require.NoError(t, c.Get(ctx, k, i))
-		trace := redisActiveTrace{Client: c, t: t, reads: map[string]int{}, onlyParent: true}
+		trace := instanceReadTrace{Client: c, t: t, byKind: map[string]int{}, detaching: true}
 		for range 2 {
-			_, err = ReconcileRedis(ctx, trace, i, nil)
+			_, err = ReconcileRedis(ctx, trace, i, nil, nil)
 			require.NoError(t, err)
 		}
-		require.Equal(t, map[string]int{"WeightsAndBiases": 1}, trace.reads)
+		require.Equal(t, map[string]int{"WeightsAndBiases": 1}, trace.byKind)
 		require.Equal(t, v2.DetachOnDelete, i.Status.Released)
 		require.Empty(t, i.Annotations[trackingID])
 		version := source.ResourceVersion
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(source), source))
 		require.Equal(t, version, source.ResourceVersion)
 	})
-}
-
-type redisActiveTrace struct {
-	client.Client
-	t          *testing.T
-	reads      map[string]int
-	onlyParent bool
-}
-
-func (c redisActiveTrace) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	gvk, err := c.GroupVersionKindFor(obj)
-	require.NoError(c.t, err)
-	require.Equal(c.t, c.onlyParent, gvk.Kind == "WeightsAndBiases", "unexpected %s read", gvk.Kind)
-	c.reads[gvk.Kind]++
-	return c.Client.Get(ctx, key, obj, opts...)
-}
-
-func (c redisActiveTrace) List(context.Context, client.ObjectList, ...client.ListOption) error {
-	c.t.Fatal("Active Redis scanned the API server")
-	return nil
 }
 
 func testRedisPVC(name, app string) *corev1.PersistentVolumeClaim {

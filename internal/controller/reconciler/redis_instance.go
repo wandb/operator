@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -35,7 +36,7 @@ type redisService struct {
 	live     map[string]client.Object
 }
 
-func ReconcileRedis(ctx context.Context, c client.Client, i *v2.RedisInstance, storage client.Reader) (time.Duration, error) {
+func ReconcileRedis(ctx context.Context, c client.Client, i *v2.RedisInstance, storage client.Reader, recorder record.EventRecorder) (time.Duration, error) {
 	if !i.DeletionTimestamp.IsZero() || i.Status.Released != "" || i.Spec.Phase == "" || i.Spec.Phase == v2.InstanceRetired {
 		return 0, nil
 	}
@@ -62,7 +63,7 @@ func ReconcileRedis(ctx context.Context, c client.Client, i *v2.RedisInstance, s
 		delay, err = s.purge(ctx)
 	case v2.InstanceActive:
 		if i.Spec.Configured {
-			delay, err = s.sync(ctx, storage)
+			delay, err = s.sync(ctx, storage, recorder)
 		}
 	default:
 		return 0, fmt.Errorf("unknown Redis phase %q", i.Spec.Phase)
@@ -96,7 +97,7 @@ func redisInventory(i *v2.RedisInstance) serviceInventory {
 	return inv
 }
 
-func (s *redisService) sync(ctx context.Context, storage client.Reader) (time.Duration, error) {
+func (s *redisService) sync(ctx context.Context, storage client.Reader, recorder record.EventRecorder) (time.Duration, error) {
 	i := s.instance
 	i.Status.ConnectionSecretRef = nil
 	if i.Spec.Managed == nil {
@@ -167,7 +168,8 @@ func (s *redisService) sync(ctx context.Context, storage client.Reader) (time.Du
 		return 0, err
 	}
 	conditions = append(conditions, metav1.Condition{Type: opstree.RedisConnectionInfoType, Status: metav1.ConditionTrue, Reason: common.ResourceExistsReason})
-	status, _, _ := opstree.ComputeStatus(ctx, true, i.Status.Conditions, conditions, i.Generation)
+	status, events, _ := opstree.ComputeStatus(ctx, true, i.Status.Conditions, conditions, i.Generation)
+	recordInstanceEvents(recorder, i, events)
 	i.Status.State = status.State
 	for _, cond := range conditions {
 		cond.ObservedGeneration = i.Generation

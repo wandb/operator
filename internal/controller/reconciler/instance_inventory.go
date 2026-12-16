@@ -10,6 +10,7 @@ import (
 
 	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
+	"github.com/wandb/operator/internal/controller/infra/managed/mysql/moco"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -239,6 +240,46 @@ func (c *serviceClient) discoverStorage(ctx context.Context, reader client.Reade
 	return c.recordStorage(ctx, w, claimLabels, purge, workloads, claims)
 }
 
+func claimParts(name, workload string) (template string, ordinal int, ok bool) {
+	last := strings.LastIndexByte(name, '-')
+	if last < 0 {
+		return "", 0, false
+	}
+	template, ok = strings.CutSuffix(name[:last], "-"+workload)
+	if !ok {
+		return "", 0, false
+	}
+	suffix := name[last+1:]
+	ordinal, err := strconv.Atoi(suffix)
+	return template, ordinal, err == nil && ordinal >= 0 && strconv.Itoa(ordinal) == suffix
+}
+
+func hasClaimTemplate(sts *appsv1.StatefulSet, name string) bool {
+	for i := range sts.Spec.VolumeClaimTemplates {
+		if sts.Spec.VolumeClaimTemplates[i].Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// An ownerless claim needs both an allocated ordinal and a matching selector.
+// A name alone could also be a collision with a future scale-out.
+func (c *serviceClient) matchesClaimTemplate(sts *appsv1.StatefulSet, pvc *corev1.PersistentVolumeClaim) (bool, error) {
+	template, ordinal, ok := claimParts(pvc.Name, sts.Name)
+	if !ok || ordinal >= int(ptr.Deref(sts.Spec.Replicas, 1)) || !hasClaimTemplate(sts, template) {
+		return false, nil
+	}
+	selector, err := metav1.LabelSelectorAsSelector(sts.Spec.Selector)
+	if err != nil || selector.Empty() || !selector.Matches(labels.Set(pvc.Labels)) {
+		return false, fmt.Errorf("cannot verify claim %s against StatefulSet %s", pvc.Name, sts.Name)
+	}
+	if db, ok := c.owner.(*v2.MySQLInstance); ok && !moco.IsClusterSelector(sts.Spec.Selector, db.Name) {
+		return false, fmt.Errorf("cannot verify MySQL claim %s against StatefulSet %s", pvc.Name, sts.Name)
+	}
+	return true, nil
+}
+
 func (c *serviceClient) recordStorage(ctx context.Context, w client.ObjectKey, claimLabels map[string]string, purge bool, workloads *appsv1.StatefulSetList, claims *corev1.PersistentVolumeClaimList) error {
 	roots := map[types.UID]bool{}
 	for id, t := range c.targets {
@@ -279,30 +320,14 @@ func (c *serviceClient) recordStorage(ctx context.Context, w client.ObjectKey, c
 			}
 		}
 		for _, sts := range sets {
-			for _, template := range sts.Spec.VolumeClaimTemplates {
-				if verified || !claimFor(pvc.Name, sts.Name) || pvc.Name[:strings.LastIndexByte(pvc.Name, '-')] != template.Name+"-"+sts.Name {
-					continue
-				}
-				if db, ok := c.owner.(*v2.MySQLInstance); ok {
-					match, err := mysqlTemplateClaim(db, sts, pvc)
-					if err != nil {
-						return err
-					}
-					if !match {
-						continue
-					}
-				} else {
-					ordinal, err := strconv.ParseInt(pvc.Name[strings.LastIndexByte(pvc.Name, '-')+1:], 10, 32)
-					if err != nil || ordinal >= int64(ptr.Deref(sts.Spec.Replicas, 1)) {
-						continue
-					}
-					selector, err := metav1.LabelSelectorAsSelector(sts.Spec.Selector)
-					if err != nil || selector.Empty() || !selector.Matches(labels.Set(pvc.Labels)) {
-						return fmt.Errorf("cannot verify claim %s against StatefulSet %s", pvc.Name, sts.Name)
-					}
-				}
-				verified = true
+			if verified {
+				break
 			}
+			match, err := c.matchesClaimTemplate(sts, pvc)
+			if err != nil {
+				return err
+			}
+			verified = match
 		}
 		if !verified {
 			continue

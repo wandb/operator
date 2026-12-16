@@ -13,10 +13,11 @@ import (
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func ReconcileObjectStore(ctx context.Context, c client.Client, store *v2.ObjectStoreInstance, storage client.Reader) (time.Duration, error) {
+func ReconcileObjectStore(ctx context.Context, c client.Client, store *v2.ObjectStoreInstance, storage client.Reader, recorder record.EventRecorder) (time.Duration, error) {
 	if !store.DeletionTimestamp.IsZero() || store.Status.Released != "" || store.Spec.Phase == "" || store.Spec.Phase == v2.InstanceRetired {
 		return 0, nil
 	}
@@ -41,7 +42,7 @@ func ReconcileObjectStore(ctx context.Context, c client.Client, store *v2.Object
 		delay, err = purgeInstance(ctx, resources, store, objectStoreInventory(store))
 	case v2.InstanceActive:
 		if store.Spec.Configured {
-			delay, err = syncObjectStore(ctx, resources, store, storage)
+			delay, err = syncObjectStore(ctx, resources, store, storage, recorder)
 		}
 	default:
 		return 0, fmt.Errorf("unknown object store phase %q", store.Spec.Phase)
@@ -86,7 +87,7 @@ func objectStoreInventory(obj *v2.ObjectStoreInstance) serviceInventory {
 	return inv
 }
 
-func syncObjectStore(ctx context.Context, c *serviceClient, store *v2.ObjectStoreInstance, storage client.Reader) (time.Duration, error) {
+func syncObjectStore(ctx context.Context, c *serviceClient, store *v2.ObjectStoreInstance, storage client.Reader, recorder record.EventRecorder) (time.Duration, error) {
 	if err := c.allow(objectStoreInventory(store)); err != nil {
 		return 0, err
 	}
@@ -103,7 +104,8 @@ func syncObjectStore(ctx context.Context, c *serviceClient, store *v2.ObjectStor
 	} else {
 		cond, conn := managedObjectStoreWriteState(ctx, c, store)
 		cond = append(cond, seaweedfs.ReadState(ctx, c, client.ObjectKeyFromObject(store))...)
-		status, _, _ := seaweedfs.ComputeStatus(ctx, true, store.Status.Conditions, cond, store.Generation)
+		status, events, _ := seaweedfs.ComputeStatus(ctx, true, store.Status.Conditions, cond, store.Generation)
+		recordInstanceEvents(recorder, store, events)
 		store.Status.WBInfraStatus = status
 		if conn != nil {
 			store.Status.ConnectionSecretRef = connectionSecretRef(conn.URL)

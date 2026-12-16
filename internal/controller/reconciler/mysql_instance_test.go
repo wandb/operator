@@ -1,13 +1,13 @@
 package reconciler
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
 	mocoapi "github.com/cybozu-go/moco/api/v1beta2"
 	"github.com/stretchr/testify/require"
 	v2 "github.com/wandb/operator/api/v2"
+	"github.com/wandb/operator/internal/controller/infra/managed/mysql/moco"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,6 +40,7 @@ func TestMySQLInstanceExternalCredentials(t *testing.T) {
 	require.NoError(t, c.Get(ctx, key, out))
 	require.True(t, soleOwner(out, w.Status.MySQLStatus["default"].Ref.UID))
 	db := registeredMySQL(t, c, w)
+	require.Equal(t, &corev1.LocalObjectReference{Name: out.Name}, db.Status.ConnectionSecretRef)
 	payload, err := json.Marshal(db.Spec)
 	require.NoError(t, err)
 	require.NotContains(t, string(payload), "db.example")
@@ -122,25 +123,6 @@ func TestMySQLAdmissionBeforeAttachment(t *testing.T) {
 	require.ErrorContains(t, CheckInstanceDeletion(ctx, c, w), "old-db")
 }
 
-type mysqlReadTrace struct {
-	client.Client
-	t     *testing.T
-	reads map[string]int
-}
-
-func (c mysqlReadTrace) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, ok := obj.(*v2.WeightsAndBiases); ok {
-		c.t.Fatal("active MySQL read W&B")
-	}
-	c.reads[key.Name]++
-	return c.Client.Get(ctx, key, obj, opts...)
-}
-
-func (c mysqlReadTrace) List(context.Context, client.ObjectList, ...client.ListOption) error {
-	c.t.Fatal("active MySQL scanned the API server")
-	return nil
-}
-
 func TestMySQLActiveReconcile(t *testing.T) {
 	ctx := t.Context()
 	c, w := mysqlFixture(t)
@@ -155,8 +137,10 @@ func TestMySQLActiveReconcile(t *testing.T) {
 	require.Equal(t, w.Spec.Global.ImagePullSecrets, db.Spec.ImagePullSecrets)
 	require.Empty(t, db.Annotations[trackingID])
 	require.False(t, db.Status.Adopted)
-	_, err := ReconcileMySQL(ctx, c, db, nil)
+	trace := instanceReadTrace{Client: c, t: t, byName: map[string]int{}}
+	_, err := ReconcileMySQL(ctx, trace, db, nil, nil)
 	require.NoError(t, err)
+	require.Zero(t, trace.byName["db-db-password"])
 	cluster := &mocoapi.MySQLCluster{}
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(db), cluster))
 	require.True(t, metav1.IsControlledBy(cluster, db))
@@ -164,34 +148,82 @@ func TestMySQLActiveReconcile(t *testing.T) {
 	require.NoError(t, c.Update(ctx, cluster))
 	credentials := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: cluster.UserSecretName(), Namespace: db.Namespace}, Data: map[string][]byte{"WRITABLE_PASSWORD": []byte("test")}}
 	require.NoError(t, c.Create(ctx, credentials))
-	_, err = ReconcileMySQL(ctx, c, db, nil)
+	_, err = ReconcileMySQL(ctx, c, db, nil, nil)
 	require.NoError(t, err)
 	require.True(t, db.Status.Ready)
+	require.Equal(t, &corev1.LocalObjectReference{Name: "db-connection"}, db.Status.ConnectionSecretRef)
+	conn := &corev1.Secret{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: db.Status.ConnectionSecretRef.Name}, conn))
+	require.True(t, metav1.IsControlledBy(conn, db))
+	require.Equal(t, "test", conn.StringData["Password"])
+	require.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: "db-db-password"}, &corev1.Secret{})))
+
 	// The Secret survived its create, but the status write recording its UID was lost.
-	pwID := "Secret/db-db-password"
-	pwUID := db.Status.Resources[pwID]
-	require.NotEmpty(t, pwUID)
-	delete(db.Status.Resources, pwID)
+	connID := "Secret/" + conn.Name
+	require.Equal(t, conn.UID, db.Status.Resources[connID])
+	delete(db.Status.Resources, connID)
 	require.NoError(t, c.Status().Update(ctx, db))
-	trace := mysqlReadTrace{Client: c, t: t, reads: map[string]int{}}
-	_, err = ReconcileMySQL(ctx, trace, db, nil)
+	clear(trace.byName)
+	_, err = ReconcileMySQL(ctx, trace, db, nil, nil)
 	require.NoError(t, err)
 	require.True(t, db.Status.Ready)
-	require.Equal(t, pwUID, db.Status.Resources[pwID])
-	require.Equal(t, 1, trace.reads["db-db-password"])
-	require.Equal(t, 1, trace.reads["db-mycnf"])
-	require.Equal(t, 1, trace.reads["db-connection"])
+	require.Equal(t, conn.UID, db.Status.Resources[connID])
+	require.Zero(t, trace.byName["db-db-password"])
+	require.Equal(t, 1, trace.byName[cluster.UserSecretName()])
+	require.Equal(t, 1, trace.byName["db-mycnf"])
+	require.Equal(t, 1, trace.byName["db-connection"])
 	require.False(t, db.Status.Adopted)
 	cm := &corev1.ConfigMap{}
 	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: "db-mycnf"}, cm))
 	cm.OwnerReferences = nil
 	require.NoError(t, c.Update(ctx, cm))
-	_, err = ReconcileMySQL(ctx, trace, db, nil)
+	_, err = ReconcileMySQL(ctx, trace, db, nil, nil)
 	require.NoError(t, err)
 	require.False(t, db.Status.Ready)
 	require.Nil(t, db.Status.ConnectionSecretRef)
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cm), cm))
 	require.Empty(t, cm.OwnerReferences)
+}
+
+func TestMySQLBetaPasswordIdentity(t *testing.T) {
+	ctx := t.Context()
+	c, w := mysqlFixture(t)
+	w.Spec.RetentionPolicy.OnDelete = v2.PurgeOnDelete
+	require.NoError(t, c.Update(ctx, w))
+	cluster := &mocoapi.MySQLCluster{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: w.Namespace}}
+	require.NoError(t, controllerutil.SetControllerReference(w, cluster, c.Scheme()))
+	require.NoError(t, c.Create(ctx, cluster))
+	require.NoError(t, reconcileInstances(ctx, c, w, nil))
+	db := registeredMySQL(t, c, w)
+	require.Equal(t, v2.InstanceAdoptBeta, db.Spec.Phase)
+	pw := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "db-db-password", Namespace: w.Namespace, Labels: moco.InstanceLabels(db)},
+		Data:       map[string][]byte{"password": []byte("old")},
+	}
+	require.NoError(t, c.Create(ctx, pw))
+	_, err := ReconcileMySQL(ctx, c, db, nil, nil)
+	require.ErrorContains(t, err, "cannot verify beta MySQL password")
+	require.False(t, db.Status.Adopted)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pw), pw))
+	require.Empty(t, pw.OwnerReferences)
+
+	pw.Data["rootPassword"] = []byte("old-root")
+	require.NoError(t, c.Update(ctx, pw))
+	_, err = ReconcileMySQL(ctx, c, db, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, pw.UID, db.Status.Resources["Secret/"+pw.Name])
+	require.NoError(t, reconcileInstances(ctx, c, w, nil))
+	require.NoError(t, c.Delete(ctx, pw))
+	replacement := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: pw.Name, Namespace: w.Namespace}}
+	require.NoError(t, c.Create(ctx, replacement))
+	require.NoError(t, c.Delete(ctx, w))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(w), w))
+	_, err = releaseInstances(ctx, c, w)
+	require.NoError(t, err)
+	_, err = runService(t, c, w, "MySQLInstance/default")
+	require.ErrorContains(t, err, "recorded Secret/db-db-password was replaced")
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(replacement), replacement))
+	require.Empty(t, replacement.OwnerReferences)
 }
 
 func TestMySQLOrphanAndRelease(t *testing.T) {
@@ -201,11 +233,14 @@ func TestMySQLOrphanAndRelease(t *testing.T) {
 			c, w := mysqlFixture(t)
 			w.Spec.RetentionPolicy.OnDelete = policy
 			require.NoError(t, c.Update(ctx, w))
+			// The old password name is available for customer use on fresh installs.
+			foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "db-db-password", Namespace: w.Namespace}}
+			require.NoError(t, c.Create(ctx, foreign))
 			require.NoError(t, reconcileInstances(ctx, c, w, nil))
 			db := registeredMySQL(t, c, w)
 			bad := db.DeepCopy()
 			bad.Spec.Phase = v2.InstancePurge
-			_, err := ReconcileMySQL(ctx, c, bad, nil)
+			_, err := ReconcileMySQL(ctx, c, bad, nil, nil)
 			require.ErrorContains(t, err, "unverified")
 			require.NoError(t, c.Delete(ctx, w))
 			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(w), w))
@@ -216,7 +251,7 @@ func TestMySQLOrphanAndRelease(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, done)
 			db = registeredMySQL(t, c, w)
-			_, err = ReconcileMySQL(ctx, c, db, nil)
+			_, err = ReconcileMySQL(ctx, c, db, nil, nil)
 			require.NoError(t, err)
 			require.Equal(t, policy, db.Status.Released)
 			done, err = releaseInstances(ctx, c, w)
@@ -232,6 +267,10 @@ func TestMySQLOrphanAndRelease(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(db), db)))
 			}
+			actual := &corev1.Secret{}
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(foreign), actual))
+			require.Equal(t, foreign.UID, actual.UID)
+			require.Empty(t, actual.OwnerReferences)
 		})
 	}
 }
@@ -254,7 +293,7 @@ func TestMySQLBindingRejectsReplacements(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bad := db.DeepCopy()
 			change(bad)
-			_, err := ReconcileMySQL(ctx, c, bad, nil)
+			_, err := ReconcileMySQL(ctx, c, bad, nil, nil)
 			require.ErrorContains(t, err, "invalid MySQL binding")
 		})
 	}

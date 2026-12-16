@@ -18,10 +18,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func ReconcileBufstream(ctx context.Context, c client.Client, obj *v2.BufstreamInstance, storage client.Reader) (time.Duration, error) {
+func ReconcileBufstream(ctx context.Context, c client.Client, obj *v2.BufstreamInstance, storage client.Reader, recorder record.EventRecorder) (time.Duration, error) {
 	if !obj.DeletionTimestamp.IsZero() || obj.Status.Released != "" || obj.Spec.Phase == "" || obj.Spec.Phase == v2.InstanceRetired {
 		return 0, nil
 	}
@@ -46,7 +47,7 @@ func ReconcileBufstream(ctx context.Context, c client.Client, obj *v2.BufstreamI
 		delay, err = purgeInstance(ctx, resources, obj, bufstreamInventory(obj))
 	case v2.InstanceActive:
 		if obj.Spec.Configured {
-			delay, err = syncBufstream(ctx, resources, obj, storage)
+			delay, err = syncBufstream(ctx, resources, obj, storage, recorder)
 		}
 	default:
 		return 0, fmt.Errorf("unknown Bufstream phase %q", obj.Spec.Phase)
@@ -94,7 +95,7 @@ func bufstreamInventory(obj *v2.BufstreamInstance) serviceInventory {
 	return inv
 }
 
-func syncBufstream(ctx context.Context, c *serviceClient, obj *v2.BufstreamInstance, storage client.Reader) (time.Duration, error) {
+func syncBufstream(ctx context.Context, c *serviceClient, obj *v2.BufstreamInstance, storage client.Reader, recorder record.EventRecorder) (time.Duration, error) {
 	if err := c.allow(bufstreamInventory(obj)); err != nil {
 		return 0, err
 	}
@@ -121,7 +122,8 @@ func syncBufstream(ctx context.Context, c *serviceClient, obj *v2.BufstreamInsta
 		return 5 * time.Second, nil
 	}
 	observed, conn := bufstream.ReadState(ctx, c, obj)
-	status, _, _ := bufstream.ComputeStatus(ctx, true, obj.Status.Conditions, append(cond, observed...), obj.Generation)
+	status, events, _ := bufstream.ComputeStatus(ctx, true, obj.Status.Conditions, append(cond, observed...), obj.Generation)
+	recordInstanceEvents(recorder, obj, events)
 	obj.Status.WBInfraStatus = status
 	if conn != nil {
 		obj.Status.ConnectionSecretRef = connectionSecretRef(conn.URL)

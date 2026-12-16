@@ -22,10 +22,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func ReconcileClickHouse(ctx context.Context, c client.Client, obj *v2.ClickHouseInstance, storage client.Reader) (time.Duration, error) {
+func ReconcileClickHouse(ctx context.Context, c client.Client, obj *v2.ClickHouseInstance, storage client.Reader, recorder record.EventRecorder) (time.Duration, error) {
 	if !obj.DeletionTimestamp.IsZero() || obj.Status.Released != "" || obj.Spec.Phase == "" || obj.Spec.Phase == v2.InstanceRetired {
 		return 0, nil
 	}
@@ -50,7 +51,7 @@ func ReconcileClickHouse(ctx context.Context, c client.Client, obj *v2.ClickHous
 		delay, err = purgeInstance(ctx, resources, obj, clickHouseInventory(obj))
 	case v2.InstanceActive:
 		if obj.Spec.Configured {
-			delay, err = syncClickHouse(ctx, resources, obj, storage)
+			delay, err = syncClickHouse(ctx, resources, obj, storage, recorder)
 		}
 	default:
 		return 0, fmt.Errorf("unknown ClickHouse phase %q", obj.Spec.Phase)
@@ -107,7 +108,7 @@ func clickHouseInventory(obj *v2.ClickHouseInstance) serviceInventory {
 	return inv
 }
 
-func syncClickHouse(ctx context.Context, c *serviceClient, obj *v2.ClickHouseInstance, storage client.Reader) (time.Duration, error) {
+func syncClickHouse(ctx context.Context, c *serviceClient, obj *v2.ClickHouseInstance, storage client.Reader, recorder record.EventRecorder) (time.Duration, error) {
 	if err := c.allow(clickHouseInventory(obj)); err != nil {
 		return 0, err
 	}
@@ -137,6 +138,9 @@ func syncClickHouse(ctx context.Context, c *serviceClient, obj *v2.ClickHouseIns
 		}
 		cond := managedClickHouseWriteState(ctx, c, obj, connection, store.Spec.Managed != nil)
 		if meta.IsStatusConditionFalse(cond, common.ReconciledType) {
+			// Invalid names fail before observation. Old readiness would produce a spurious connection warning.
+			_, events, _ := altinity.ComputeStatus(ctx, true, nil, cond, obj.Generation)
+			recordInstanceEvents(recorder, obj, events)
 			obj.Status.Conditions = common.ComputeConditionUpdates(obj.Status.Conditions, cond, obj.Generation, common.DefaultConditionExpiry)
 			obj.Status.State, obj.Status.Ready = common.ErrorState, false
 			return 5 * time.Second, nil
@@ -144,7 +148,8 @@ func syncClickHouse(ctx context.Context, c *serviceClient, obj *v2.ClickHouseIns
 		observed, conn := altinity.ReadState(ctx, c, obj)
 		cond = append(cond, observed...)
 		cond = append(cond, keeper.ReadState(ctx, c, altinity.KeeperNsName(obj.Spec.Managed))...)
-		status, _, _ := altinity.ComputeStatus(ctx, true, obj.Status.Conditions, cond, obj.Generation)
+		status, events, _ := altinity.ComputeStatus(ctx, true, obj.Status.Conditions, cond, obj.Generation)
+		recordInstanceEvents(recorder, obj, events)
 		obj.Status.WBInfraStatus = status
 		if conn != nil {
 			obj.Status.ConnectionSecretRef = connectionSecretRef(conn.URL)

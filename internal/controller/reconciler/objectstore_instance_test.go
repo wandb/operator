@@ -55,7 +55,7 @@ func TestExternalStoreActiveAndDetach(t *testing.T) {
 	for _, value := range []string{"one", "two"} {
 		input.Data["key"] = []byte(value)
 		require.NoError(t, c.Update(ctx, input))
-		_, err := ReconcileObjectStore(ctx, trace, store, nil)
+		_, err := ReconcileObjectStore(ctx, trace, store, nil, nil)
 		require.NoError(t, err)
 		require.True(t, store.Status.Ready)
 		output := &corev1.Secret{}
@@ -73,7 +73,7 @@ func TestExternalStoreActiveAndDetach(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, c.Get(ctx, key, store))
 	trace.detaching = true
-	_, err = ReconcileObjectStore(ctx, trace, store, nil)
+	_, err = ReconcileObjectStore(ctx, trace, store, nil, nil)
 	require.NoError(t, err)
 	require.Empty(t, store.OwnerReferences)
 	require.Equal(t, v2.DetachOnDelete, store.Status.Released)

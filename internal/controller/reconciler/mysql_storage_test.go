@@ -105,12 +105,15 @@ func TestMySQLClaimProvenance(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, ordinal                     string
+		selector                          map[string]string
 		labeled, recorded, want, conflict bool
 	}{
-		{"matching template and selector", "0", true, false, true, false},
-		{"name alone", "0", false, false, false, true},
-		{"unallocated ordinal", "999", true, false, false, false},
-		{"known retained claim", "2", false, true, true, false},
+		{name: "matching template and selector", ordinal: "0", selector: selector, labeled: true, want: true},
+		{name: "name alone", ordinal: "0", selector: selector, conflict: true},
+		{name: "matching generic selector", ordinal: "0", selector: map[string]string{"app": "db"}, labeled: true, conflict: true},
+		{name: "unallocated ordinal", ordinal: "999", selector: selector, labeled: true},
+		{name: "noncanonical ordinal", ordinal: "00", selector: selector, labeled: true},
+		{name: "known retained claim", ordinal: "2", selector: selector, recorded: true, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -122,12 +125,12 @@ func TestMySQLClaimProvenance(t *testing.T) {
 			sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "moco-db", Namespace: db.Namespace,
 				OwnerReferences: []metav1.OwnerReference{{Kind: "MySQLCluster", Name: "db", UID: "cluster-id"}}}}
 			sts.Spec.Replicas = ptr.To(int32(1))
-			sts.Spec.Selector = &metav1.LabelSelector{MatchLabels: selector}
+			sts.Spec.Selector = &metav1.LabelSelector{MatchLabels: tc.selector}
 			sts.Spec.VolumeClaimTemplates = []corev1.PersistentVolumeClaim{{ObjectMeta: metav1.ObjectMeta{Name: "mysql-data"}}}
 			require.NoError(t, c.Create(ctx, sts))
 			pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "mysql-data-moco-db-" + tc.ordinal, Namespace: db.Namespace}}
 			if tc.labeled {
-				pvc.Labels = maps.Clone(selector)
+				pvc.Labels = maps.Clone(tc.selector)
 			}
 			require.NoError(t, c.Create(ctx, pvc))
 			id := "PersistentVolumeClaim/" + pvc.Name

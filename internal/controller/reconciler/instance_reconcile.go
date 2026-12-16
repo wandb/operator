@@ -9,11 +9,22 @@ import (
 
 	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+func recordInstanceEvents(recorder record.EventRecorder, instance client.Object, events []corev1.Event) {
+	if recorder == nil {
+		return
+	}
+	for _, event := range events {
+		recorder.Event(instance, event.Type, event.Reason, event.Message)
+	}
+}
 
 func finishInstance(ctx context.Context, c client.Client, obj client.Object, state, before *v2.InstanceStatus, delay time.Duration, err error) (time.Duration, error) {
 	if err != nil {

@@ -36,7 +36,7 @@ is available. Provisioning waits for the sized spec.
 
 | Existing W&B input | API type | Controller | Managed resources |
 | --- | --- | --- | --- |
-| `spec.mysql[key]` | [`MySQLInstance`](../../../api/v2/mysqlinstance_types.go) | [`MySQLInstanceReconciler`](../../../internal/controller/mysqlinstance_controller.go) | MOCO MySQLCluster, my.cnf, password and connection Secrets |
+| `spec.mysql[key]` | [`MySQLInstance`](../../../api/v2/mysqlinstance_types.go) | [`MySQLInstanceReconciler`](../../../internal/controller/mysqlinstance_controller.go) | MOCO MySQLCluster, my.cnf and connection Secret |
 | `spec.objectStore[key]` | [`ObjectStoreInstance`](../../../api/v2/objectstoreinstance_types.go) | [`ObjectStoreInstanceReconciler`](../../../internal/controller/objectstoreinstance_controller.go) | Seaweed, its S3 configuration and connection Secret |
 | `spec.clickhouse[key]` | [`ClickHouseInstance`](../../../api/v2/clickhouseinstance_types.go) | [`ClickHouseInstanceReconciler`](../../../internal/controller/clickhouseinstance_controller.go) | ClickHouseInstallation, Keeper, managed service account and connection Secret |
 | `spec.kafka.managedKafka` | [`BufstreamInstance`](../../../api/v2/bufstreaminstance_types.go) | [`BufstreamInstanceReconciler`](../../../internal/controller/bufstreaminstance_controller.go) | Bufstream and etcd Applications, configuration, managed credentials, service account, optional SCC binding and connection Secret |
@@ -44,7 +44,7 @@ is available. Provisioning waits for the sized spec.
 
 Each controller takes a concrete instance type through its own phase switch.
 For example, an active [MySQL reconcile](../../../internal/controller/reconciler/mysql_instance.go)
-handles the password, my.cnf and MOCO, observes health and publishes the
+manages my.cnf and the MOCO cluster, observes health and publishes the
 connection Secret. An active [ClickHouse reconcile](../../../internal/controller/reconciler/clickhouse_instance.go)
 handles Keeper, the server and the connection Secret. Neither loads W&B or
 the server manifest. The controllers share [lifecycle checks and status updates](../../../internal/controller/reconciler/instance_reconcile.go).
@@ -61,6 +61,12 @@ instance. Consolidation reduced the generated W&B CRD from 387,617 to
 334,733 bytes of YAML with the same v2 spec schema.
 
 ### Credentials and dependencies
+
+MOCO generates the `moco-<cluster>` user Secret. The MySQL controller reads
+`WRITABLE_PASSWORD` and writes `<cluster>-connection` for the init Job and
+applications. The Oracle-era `<cluster>-db-password` Secret was still created
+by beta.9 and beta.10. [Adoption](resource_retention.md#upgrades-and-recovery)
+preserves verified copies. Active reconciliation never creates or reads it.
 
 External MySQL, Redis, ClickHouse and object stores receive `spec.external`
 Secret key selectors. [W&B writes literal inputs](../../../internal/controller/reconciler/instance_credentials.go)

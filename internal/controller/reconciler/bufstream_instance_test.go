@@ -77,7 +77,7 @@ func TestBufstreamActiveAndDetach(t *testing.T) {
 	require.Equal(t, v2.InstanceActive, obj.Spec.Phase)
 	require.False(t, obj.Status.Adopted)
 	trace := instanceReadTrace{Client: c, t: t}
-	_, err := ReconcileBufstream(ctx, trace, obj, nil)
+	_, err := ReconcileBufstream(ctx, trace, obj, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, common.PendingState, obj.Status.State)
 	require.True(t, apierrors.IsNotFound(c.Get(ctx, key, &v2.Application{})))
@@ -97,11 +97,11 @@ func TestBufstreamActiveAndDetach(t *testing.T) {
 
 	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: w.Namespace, Name: "data-broker-etcd-1"}}
 	require.NoError(t, c.Create(ctx, claim))
-	_, err = ReconcileBufstream(ctx, trace, obj, nil)
+	_, err = ReconcileBufstream(ctx, trace, obj, nil, nil)
 	require.ErrorContains(t, err, "data-broker-etcd-1")
 	require.True(t, apierrors.IsNotFound(c.Get(ctx, key, &v2.Application{})))
 	require.NoError(t, c.Delete(ctx, claim))
-	_, err = ReconcileBufstream(ctx, trace, obj, nil)
+	_, err = ReconcileBufstream(ctx, trace, obj, nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, obj.Status.ConnectionSecretRef)
 	local := &corev1.Secret{}
@@ -120,7 +120,7 @@ func TestBufstreamActiveAndDetach(t *testing.T) {
 		app.Status.Ready = true
 		require.NoError(t, c.Update(ctx, app))
 	}
-	_, err = ReconcileBufstream(ctx, trace, obj, nil)
+	_, err = ReconcileBufstream(ctx, trace, obj, nil, nil)
 	require.NoError(t, err)
 	require.True(t, obj.Status.Ready)
 
@@ -130,13 +130,13 @@ func TestBufstreamActiveAndDetach(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, c.Get(ctx, key, obj))
 	trace.detaching = true
-	_, err = ReconcileBufstream(ctx, trace, obj, nil)
+	_, err = ReconcileBufstream(ctx, trace, obj, nil, nil)
 	require.NoError(t, err)
 	require.Empty(t, obj.OwnerReferences)
 	require.Equal(t, v2.DetachOnDelete, obj.Status.Released)
 	require.False(t, obj.Status.Ready)
 	version := obj.ResourceVersion
-	_, err = ReconcileBufstream(ctx, trace, obj, nil)
+	_, err = ReconcileBufstream(ctx, trace, obj, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, version, obj.ResourceVersion)
 }

@@ -40,7 +40,7 @@ func ReadState(
 	ctx context.Context,
 	k8sClient client.Client,
 	db *apiv2.MySQLInstance,
-) ([]metav1.Condition, *apiv2.MysqlConnection) {
+) ([]metav1.Condition, *corev1.LocalObjectReference) {
 	ctx, _ = logx.WithSlog(ctx, logx.Mysql)
 
 	var actual = &mocov1beta2.MySQLCluster{}

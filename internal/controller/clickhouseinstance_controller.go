@@ -9,6 +9,7 @@ import (
 	chk "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse-keeper.altinity.com/v1"
 	chi "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,7 +21,8 @@ import (
 
 type ClickHouseInstanceReconciler struct {
 	client.Client
-	Storage client.Reader
+	Storage  client.Reader
+	Recorder record.EventRecorder
 }
 
 func (r *ClickHouseInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -28,7 +30,7 @@ func (r *ClickHouseInstanceReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if err := r.Get(ctx, req.NamespacedName, obj); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	delay, err := reconciler.ReconcileClickHouse(ctx, r.Client, obj, r.Storage)
+	delay, err := reconciler.ReconcileClickHouse(ctx, r.Client, obj, r.Storage, r.Recorder)
 	return ctrl.Result{RequeueAfter: delay}, err
 }
 
@@ -38,6 +40,7 @@ func (r *ClickHouseInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error 
 		return err
 	}
 	r.Client = c
+	r.Recorder = mgr.GetEventRecorderFor("clickhouseinstance")
 	r.Storage = mgr.GetCache()
 	b := ctrl.NewControllerManagedBy(mgr).For(&v2.ClickHouseInstance{}).
 		Owns(&corev1.Secret{}, builder.MatchEveryOwner).

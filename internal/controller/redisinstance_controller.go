@@ -12,6 +12,7 @@ import (
 	sentinel "github.com/wandb/operator/pkg/vendored/redis-operator/redissentinel/v1beta2"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,7 +26,8 @@ import (
 
 type RedisInstanceReconciler struct {
 	client.Client
-	Storage client.Reader
+	Storage  client.Reader
+	Recorder record.EventRecorder
 }
 
 func (r *RedisInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -33,7 +35,7 @@ func (r *RedisInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if err := r.Get(ctx, req.NamespacedName, i); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	delay, err := reconciler.ReconcileRedis(ctx, r.Client, i, r.Storage)
+	delay, err := reconciler.ReconcileRedis(ctx, r.Client, i, r.Storage, r.Recorder)
 	return ctrl.Result{RequeueAfter: delay}, err
 }
 
@@ -43,6 +45,7 @@ func (r *RedisInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 	r.Client = c
+	r.Recorder = mgr.GetEventRecorderFor("redisinstance")
 	r.Storage = mgr.GetCache()
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &corev1.PersistentVolumeClaim{}, reconciler.RedisClaimIndex, reconciler.RedisClaimInstances); err != nil {
 		return err

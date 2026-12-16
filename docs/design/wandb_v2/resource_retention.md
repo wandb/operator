@@ -69,7 +69,7 @@ service resources.
 
 | Scope | Objects covered |
 | --- | --- |
-| MySQL | MOCO cluster, my.cnf ConfigMap, operator-created database password and connection Secrets, claims |
+| MySQL | MOCO cluster, my.cnf ConfigMap, connection Secret, verified legacy password Secret if adopted, claims |
 | Redis | Standalone or Sentinel and Replication roots, connection Secret, claims including scaled-down replicas |
 | ClickHouse | Installation, Keeper, generated ServiceAccount, connection Secret and both sets of claims |
 | Bufstream | Bufstream and etcd Applications, config, credential and connection Secrets, generated ServiceAccount and SCC RoleBinding, etcd claims |
@@ -303,8 +303,10 @@ safeguards remain **release requirements**.
 2. In `AdoptBeta`, verify the live non-terminating W&B registration. Check
    resource ownership and claims. Transfer direct W&B references to the
    instance in place and preserve provider-owned descendants. An ownerless
-   MOCO password Secret additionally requires the verified cluster, matching
-   installation labels and both `password` and `rootPassword` keys.
+   `<cluster>-db-password` Secret from the betas additionally requires the
+   verified cluster, matching installation labels and both `password` and
+   `rootPassword` keys. Detach preserves that Secret. Purge requires its
+   recorded UID and instance ownership. MOCO manages its own user Secret.
 3. Persist verified UIDs and `status.adopted: true`. W&B can then set
    `Active`, or `Retired` for a removed registered key. Registration and
    transfer can progress while the manifest is unavailable. Provisioning

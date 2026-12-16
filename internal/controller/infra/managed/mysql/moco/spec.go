@@ -21,7 +21,7 @@ const (
 	MysqlModuleName = "moco"
 
 	// Moco names the resulting PVCs "<dataVolumeName>-<cluster.PrefixedName()>-<ordinal>"
-	// (= "<dataVolumeName>-moco-<cluster>-<n>"); ensurePVCLabels and purge rely on this.
+	// (= "<dataVolumeName>-moco-<cluster>-<n>"). Claim checks and purge rely on this.
 	dataVolumeName = mococonstants.MySQLDataVolumeName
 
 	// TODO: remove this hardcoded default once all supported manifest versions
@@ -197,4 +197,12 @@ func buildPVCSpec(storageSize string) mocov1beta2.PersistentVolumeClaimSpecApply
 
 func InstanceLabels(db *apiv2.MySQLInstance) map[string]string {
 	return common.InstanceLabels(db.Spec.InstanceInputs, MysqlModuleName)
+}
+
+// A generic selector can match an unrelated volume with a MOCO-style name.
+func IsClusterSelector(selector *metav1.LabelSelector, name string) bool {
+	return selector != nil &&
+		selector.MatchLabels[mococonstants.LabelAppName] == mococonstants.AppNameMySQL &&
+		selector.MatchLabels[mococonstants.LabelAppInstance] == name &&
+		selector.MatchLabels[mococonstants.LabelAppCreatedBy] == mococonstants.AppCreator
 }

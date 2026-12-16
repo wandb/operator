@@ -3,11 +3,10 @@ package reconciler
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	apiv2 "github.com/wandb/operator/api/v2"
-	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/internal/controller/infra/managed/mysql/moco"
-	"github.com/wandb/operator/pkg/utils"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	v1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -19,41 +18,27 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
+func planMySQL(w *apiv2.WeightsAndBiases, key string, m *manifest.Manifest) (Instance, bool) {
+	spec, ok := w.Spec.MySQL[key]
+	if !ok {
+		return Instance{}, false
+	}
+	managed := spec.ManagedMysql
+	db := &apiv2.MySQLInstance{Spec: apiv2.MySQLInstanceSpec{Managed: managed.DeepCopy()}}
+	if managed == nil {
+		return plannedInstance(w, InstanceFor(db), key, moco.DefaultSpecName(w.Name, key), w.Namespace, apiv2.ManagedInfraSpec{}, ""), true
+	}
+	plan := plannedInstance(w, InstanceFor(db), key, managed.Name, managed.Namespace, managed.ManagedInfraSpec, "")
+	cfg, _ := infraSizingConfig(m.Mysql, key)
+	db.Spec.Images = map[string]string{"mysql": moco.MocoMySQLImage(cfg.Images["mysql"], w.Spec.Global.ImageRegistry)}
+	db.Spec.ImagePullSecrets = slices.Clone(w.Spec.Global.ImagePullSecrets)
+	return plan, true
+}
+
 func managedMysqlWriteState(ctx context.Context, c client.Client, db *apiv2.MySQLInstance) []metav1.Condition {
 	desired, confMap, err := moco.ToMocoMySQLClusterSpec(db, c.Scheme())
 	if err != nil {
 		return instanceError(err)
-	}
-
-	pw := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: db.Name + "-db-password", Namespace: db.Namespace}}
-	err = c.Get(ctx, client.ObjectKeyFromObject(pw), pw)
-	if err != nil && !errors.IsNotFound(err) {
-		ctrl.LoggerFrom(ctx).Error(err, "failed to retrieve db password secret")
-		return []metav1.Condition{{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.ApiErrorReason}}
-	}
-	if errors.IsNotFound(err) {
-		userPassword, err := utils.GenerateRandomPassword(32)
-		if err != nil {
-			return instanceError(err)
-		}
-		rootPassword, err := utils.GenerateRandomPassword(32)
-		if err != nil {
-			return instanceError(err)
-		}
-		pw.Labels = moco.InstanceLabels(db)
-		pw.Data = map[string][]byte{
-			"rootUser":     []byte("root"),
-			"rootPassword": []byte(rootPassword),
-			"rootHost":     []byte("%"),
-			"password":     []byte(userPassword),
-		}
-		if err := common.SetInstanceController(db, c.Scheme(), pw); err != nil {
-			return instanceError(err)
-		}
-		if err := c.Create(ctx, pw); err != nil {
-			ctrl.LoggerFrom(ctx).Error(err, "failed to create db password secret")
-			return []metav1.Condition{{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.ApiErrorReason}}
-		}
 	}
 
 	return moco.WriteState(ctx, c, db, desired, confMap)

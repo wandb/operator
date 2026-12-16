@@ -3,7 +3,6 @@ package reconciler
 import (
 	"context"
 	"fmt"
-
 	"time"
 
 	mocoapi "github.com/cybozu-go/moco/api/v1beta2"
@@ -15,12 +14,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const MySQLStorageIndex = "mysqlInstanceName"
 
-func ReconcileMySQL(ctx context.Context, c client.Client, db *v2.MySQLInstance, storage client.Reader) (time.Duration, error) {
+func ReconcileMySQL(ctx context.Context, c client.Client, db *v2.MySQLInstance, storage client.Reader, recorder record.EventRecorder) (time.Duration, error) {
 	if !db.DeletionTimestamp.IsZero() || db.Status.Released != "" || db.Spec.Phase == "" || db.Spec.Phase == v2.InstanceRetired {
 		return 0, nil
 	}
@@ -45,7 +45,7 @@ func ReconcileMySQL(ctx context.Context, c client.Client, db *v2.MySQLInstance, 
 		delay, err = purgeInstance(ctx, resources, db, mysqlInventory(db))
 	case v2.InstanceActive:
 		if db.Spec.Configured {
-			delay, err = syncMySQL(ctx, resources, db, storage)
+			delay, err = syncMySQL(ctx, resources, db, storage, recorder)
 		}
 	default:
 		return 0, fmt.Errorf("unknown MySQL phase %q", db.Spec.Phase)
@@ -62,13 +62,16 @@ func mysqlInventory(db *v2.MySQLInstance) serviceInventory {
 	}
 	inv.root(&mocoapi.MySQLCluster{}, db.Name)
 	inv.add(&corev1.ConfigMap{}, moco.MyCnfConfigMapName(db.Name))
-	inv.add(&corev1.Secret{}, db.Name+"-db-password")
+	// Never claim a customer Secret just because it has the old Oracle name.
+	if name := db.Name + "-db-password"; db.Spec.Phase == v2.InstancePurge && db.Status.Resources["Secret/"+name] != "" {
+		inv.add(&corev1.Secret{}, name)
+	}
 	inv.add(&corev1.Secret{}, moco.CreateNsNameBuilder(client.ObjectKeyFromObject(db)).ConnectionName())
 	inv.claimLabels = moco.InstanceLabels(db)
 	return inv
 }
 
-func syncMySQL(ctx context.Context, c *serviceClient, db *v2.MySQLInstance, storage client.Reader) (time.Duration, error) {
+func syncMySQL(ctx context.Context, c *serviceClient, db *v2.MySQLInstance, storage client.Reader, recorder record.EventRecorder) (time.Duration, error) {
 	inv := mysqlInventory(db)
 	if err := c.allow(inv); err != nil {
 		return 0, err
@@ -79,9 +82,9 @@ func syncMySQL(ctx context.Context, c *serviceClient, db *v2.MySQLInstance, stor
 			return 0, fmt.Errorf("missing external MySQL settings for %s", db.Spec.Key)
 		}
 		cond := externalmysql.WriteState(ctx, c, db)
-		cond, conn := externalmysql.ReadState(ctx, c, db.Namespace, db.Spec.Key, cond)
-		if conn != nil && !meta.IsStatusConditionFalse(cond, common.ReconciledType) {
-			db.Status.ConnectionSecretRef = connectionSecretRef(conn.URL)
+		cond, ref := externalmysql.ReadState(ctx, c, db.Namespace, db.Spec.Key, cond)
+		if !meta.IsStatusConditionFalse(cond, common.ReconciledType) {
+			db.Status.ConnectionSecretRef = ref
 		}
 		externalStatus(&db.Status, db.Generation, cond, db.Status.ConnectionSecretRef != nil)
 	} else {
@@ -92,12 +95,11 @@ func syncMySQL(ctx context.Context, c *serviceClient, db *v2.MySQLInstance, stor
 			db.Status.State, db.Status.Ready = common.ErrorState, false
 			return 5 * time.Second, nil
 		}
-		observed, conn := moco.ReadState(ctx, c, db)
-		status, _, _ := moco.ComputeStatus(ctx, true, db.Status.Conditions, append(cond, observed...), db.Generation)
+		observed, ref := moco.ReadState(ctx, c, db)
+		status, events, _ := moco.ComputeStatus(ctx, true, db.Status.Conditions, append(cond, observed...), db.Generation)
+		recordInstanceEvents(recorder, db, events)
 		db.Status.WBInfraStatus = status
-		if conn != nil {
-			db.Status.ConnectionSecretRef = connectionSecretRef(conn.URL)
-		}
+		db.Status.ConnectionSecretRef = ref
 		db.Status.Ready = status.Ready && db.Status.ConnectionSecretRef != nil
 		// Watches and the periodic repair pass use only this cluster's indexed cache entries.
 		if storage != nil {
@@ -115,14 +117,10 @@ func syncMySQL(ctx context.Context, c *serviceClient, db *v2.MySQLInstance, stor
 
 func adoptMySQL(ctx context.Context, c *serviceClient, db *v2.MySQLInstance) error {
 	inv := mysqlInventory(db)
-	// Beta passwords could lack an owner. Require a live verified MOCO cluster and both keys.
-	for j := range inv.targets {
-		t := &inv.targets[j]
-		pw, ok := t.obj.(*corev1.Secret)
-		if !ok || pw.Name != db.Name+"-db-password" {
-			continue
-		}
-		t.verifyOrphan = func() error {
+	// The betas still generated an ownerless Oracle Secret after switching to MOCO.
+	if db.Spec.Managed != nil {
+		pw := &corev1.Secret{}
+		inv.add(pw, db.Name+"-db-password").verifyOrphan = func() error {
 			if db.Status.Resources["MySQLCluster/"+db.Name] == "" || !labels.SelectorFromSet(inv.claimLabels).Matches(labels.Set(pw.Labels)) ||
 				len(pw.Data["password"]) == 0 || len(pw.Data["rootPassword"]) == 0 {
 				return fmt.Errorf("cannot verify beta MySQL password Secret %s", pw.Name)

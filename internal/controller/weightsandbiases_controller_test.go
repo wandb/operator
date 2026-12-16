@@ -21,7 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -43,15 +42,9 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 		// Cleanup
 		wandb := &apiv2.WeightsAndBiases{ObjectMeta: metav1.ObjectMeta{Name: WandbName, Namespace: WandbNamespace}}
 		wandbLookupKey := types.NamespacedName{Name: wandb.Name, Namespace: wandb.Namespace}
-		dbSecret := &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      WandbName + "-db-password",
-				Namespace: WandbNamespace,
-			},
-		}
 		job := &batchv1.Job{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      WandbName + "-mysql-init",
+				Name:      WandbName + "-mysql-moco-init",
 				Namespace: WandbNamespace,
 			},
 		}
@@ -71,7 +64,6 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 			}
 		}
 		Expect(k8sClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground))).Should(SatisfyAny(Succeed(), MatchError(ContainSubstring("not found"))))
-		Expect(k8sClient.Delete(ctx, dbSecret)).Should(SatisfyAny(Succeed(), MatchError(ContainSubstring("not found"))))
 		Expect(k8sClient.Delete(ctx, wandb)).Should(SatisfyAny(Succeed(), MatchError(ContainSubstring("not found"))))
 		err := k8sClient.Get(ctx, wandbLookupKey, wandb)
 		if !errors.IsNotFound(err) {
@@ -141,7 +133,6 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 			reconciler := &WeightsAndBiasesReconciler{
 				Client:   k8sClient,
 				Scheme:   scheme.Scheme,
-				Recorder: record.NewFakeRecorder(10),
 				EnableV2: true,
 			}
 
@@ -173,10 +164,9 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 		It("Should create a MySQL init job when deployment type is moco", func() {
 			By("Creating a new WeightsAndBiases v2 object with MySQL deployment type 'moco'")
 			ctx := context.Background()
-			wandbName := "test-moco-init"
 			wandb := &apiv2.WeightsAndBiases{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      wandbName,
+					Name:      WandbName,
 					Namespace: WandbNamespace,
 				},
 				Spec: apiv2.WeightsAndBiasesSpec{
@@ -197,27 +187,6 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 			}
 			Expect(k8sClient.Create(ctx, wandb)).Should(Succeed())
 
-			By("Setting infra to ready")
-			wandb.Status.MySQLStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
-			wandb.Status.RedisStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
-			wandb.Status.KafkaStatus = &apiv2.InstanceSummary{Ready: true}
-			wandb.Status.ObjectStoreStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
-			wandb.Status.ClickHouseStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
-			Expect(k8sClient.Status().Update(ctx, wandb)).Should(Succeed())
-
-			By("Creating the db-password secret")
-			secret := &v1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      wandbName + "-db-password",
-					Namespace: WandbNamespace,
-				},
-				Data: map[string][]byte{
-					"rootPassword": []byte("root-pass"),
-					"password":     []byte("user-pass"),
-				},
-			}
-			Expect(k8sClient.Create(ctx, secret)).Should(Succeed())
-
 			wandbLookupKey := types.NamespacedName{Name: wandb.Name, Namespace: wandb.Namespace}
 			Expect(k8sClient.Get(ctx, wandbLookupKey, wandb)).Should(Succeed())
 
@@ -225,7 +194,6 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 			reconciler := &WeightsAndBiasesReconciler{
 				Client:   k8sClient,
 				Scheme:   scheme.Scheme,
-				Recorder: record.NewFakeRecorder(10),
 				EnableV2: true,
 			}
 
@@ -237,9 +205,10 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 			By("Setting infrastructure status to ready")
 			Expect(k8sClient.Get(ctx, wandbLookupKey, wandb)).Should(Succeed())
 
+			connection := v1.LocalObjectReference{Name: WandbName + "-mysql-connection"}
 			wandb.Status.MySQLStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {
 				Ready:               true,
-				ConnectionSecretRef: &v1.LocalObjectReference{Name: WandbName},
+				ConnectionSecretRef: &connection,
 			}}
 			wandb.Status.RedisStatus = map[string]apiv2.InstanceSummary{apiv2.DefaultInstanceName: {Ready: true}}
 			wandb.Status.KafkaStatus = &apiv2.InstanceSummary{Ready: true}
@@ -251,21 +220,27 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 
 			Expect(k8sClient.Status().Update(ctx, wandb)).Should(Succeed())
 
-			By("Checking if Applications were NOT created yet (migrations not complete)")
+			By("Reconciling the server manifest")
 			wandbManifest, err := manifest.GetServerManifest(ctx, wandb.Spec.Wandb.ManifestRepository, wandb.Spec.Wandb.Version, nil)
 			Expect(err).Should(Succeed())
 			_, err = v2.ReconcileWandbManifest(ctx, k8sClient, wandb, wandbManifest, telemetry.DefaultTelemetryRuntimeConfig())
 			Expect(err).Should(Succeed())
 
 			By("Checking if the MySQL init job was created")
-			// The init job is now per managed MySQL instance, named after the
-			// instance's resource name (default instance: "<cr>-mysql").
 			job := &batchv1.Job{}
 			Eventually(func() error {
-				return k8sClient.Get(ctx, types.NamespacedName{Name: wandbName + "-mysql-moco-init", Namespace: WandbNamespace}, job)
+				return k8sClient.Get(ctx, types.NamespacedName{Name: WandbName + "-mysql-moco-init", Namespace: WandbNamespace}, job)
 			}, timeout, interval).Should(Succeed())
 
-			Expect(job.Spec.Template.Spec.Containers[0].Name).To(Equal("moco-init"))
+			init := job.Spec.Template.Spec.Containers[0]
+			Expect(init.Name).To(Equal("moco-init"))
+			Expect(init.Env).To(ContainElement(v1.EnvVar{
+				Name: "MYSQL_PWD",
+				ValueFrom: &v1.EnvVarSource{SecretKeyRef: &v1.SecretKeySelector{
+					LocalObjectReference: connection,
+					Key:                  "Password",
+				}},
+			}))
 		})
 
 		It("Should create application components when infrastructure is ready", func() {
@@ -310,7 +285,6 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 			reconciler := &WeightsAndBiasesReconciler{
 				Client:   k8sClient,
 				Scheme:   scheme.Scheme,
-				Recorder: record.NewFakeRecorder(10),
 				EnableV2: true,
 			}
 

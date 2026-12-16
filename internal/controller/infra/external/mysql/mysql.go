@@ -7,6 +7,7 @@ import (
 
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/infra/external"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -89,23 +90,12 @@ func ReadState(
 	namespace string,
 	key string,
 	newConditions []metav1.Condition,
-) ([]metav1.Condition, *apiv2.MysqlConnection) {
+) ([]metav1.Condition, *corev1.LocalObjectReference) {
 	nsName := types.NamespacedName{Namespace: namespace, Name: ConnectionSecretNameFor(key)}
 	_, conditions, found := external.ReadConnectionSecret(ctx, c, nsName, newConditions)
 	if !found {
 		return conditions, nil
 	}
 
-	return conditions, &apiv2.MysqlConnection{
-		URL:      apiv2.ValueFromSecret(nsName.Name, "url", false),
-		Host:     apiv2.ValueFromSecret(nsName.Name, "Host", false),
-		Port:     apiv2.ValueFromSecret(nsName.Name, "Port", false),
-		Database: apiv2.ValueFromSecret(nsName.Name, "Database", false),
-		Username: apiv2.ValueFromSecret(nsName.Name, "Username", false),
-		Password: apiv2.ValueFromSecret(nsName.Name, "Password", false),
-		Tls:      apiv2.ValueFromSecret(nsName.Name, "Tls", true),
-		SslCa:    apiv2.ValueFromSecret(nsName.Name, "SslCa", true),
-		SslCert:  apiv2.ValueFromSecret(nsName.Name, "SslCert", true),
-		SslKey:   apiv2.ValueFromSecret(nsName.Name, "SslKey", true),
-	}
+	return conditions, &corev1.LocalObjectReference{Name: nsName.Name}
 }

@@ -319,7 +319,6 @@ func main() {
 
 	if err = (&controller.WeightsAndBiasesReconciler{
 		IsAirgapped: airgapped,
-		Recorder:    mgr.GetEventRecorderFor("weightsandbiases"),
 		Client: ctrlclient.WithFieldOwner(
 			mgr.GetClient(),
 			controller.WeightsAndBiasesFieldManager,

@@ -7,6 +7,7 @@ import (
 	"github.com/wandb/operator/internal/controller/reconciler"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -18,7 +19,8 @@ import (
 
 type BufstreamInstanceReconciler struct {
 	client.Client
-	Storage client.Reader
+	Storage  client.Reader
+	Recorder record.EventRecorder
 }
 
 func (r *BufstreamInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -26,7 +28,7 @@ func (r *BufstreamInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	if err := r.Get(ctx, req.NamespacedName, obj); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	delay, err := reconciler.ReconcileBufstream(ctx, r.Client, obj, r.Storage)
+	delay, err := reconciler.ReconcileBufstream(ctx, r.Client, obj, r.Storage, r.Recorder)
 	return ctrl.Result{RequeueAfter: delay}, err
 }
 
@@ -36,6 +38,7 @@ func (r *BufstreamInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 	r.Client = c
+	r.Recorder = mgr.GetEventRecorderFor("bufstreaminstance")
 	r.Storage = mgr.GetCache()
 	obj := &v2.BufstreamInstance{}
 	b := ctrl.NewControllerManagedBy(mgr).For(obj).

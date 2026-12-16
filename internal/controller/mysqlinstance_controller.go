@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -24,7 +25,8 @@ import (
 
 type MySQLInstanceReconciler struct {
 	client.Client
-	Storage client.Reader
+	Storage  client.Reader
+	Recorder record.EventRecorder
 }
 
 func (r *MySQLInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -32,7 +34,7 @@ func (r *MySQLInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if err := r.Get(ctx, req.NamespacedName, obj); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	delay, err := reconciler.ReconcileMySQL(ctx, r.Client, obj, r.Storage)
+	delay, err := reconciler.ReconcileMySQL(ctx, r.Client, obj, r.Storage, r.Recorder)
 	return ctrl.Result{RequeueAfter: delay}, err
 }
 
@@ -42,6 +44,7 @@ func (r *MySQLInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 	r.Client = c
+	r.Recorder = mgr.GetEventRecorderFor("mysqlinstance")
 	ctx := context.Background()
 	indexer := mgr.GetFieldIndexer()
 	b := ctrl.NewControllerManagedBy(mgr).For(&v2.MySQLInstance{}).

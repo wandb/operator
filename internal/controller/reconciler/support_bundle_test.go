@@ -29,7 +29,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	ctrlClient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -755,7 +754,7 @@ func TestSupportBundleCleanupRunsWhenReconcileFailsEarly(t *testing.T) {
 	leftover := supportbundle.ClusterRole(wandb)
 	require.NoError(t, c.Create(ctx, leftover))
 
-	_, err := Reconcile(ctx, c, record.NewFakeRecorder(10), wandb, telemetry.DefaultTelemetryRuntimeConfig())
+	_, err := Reconcile(ctx, c, wandb, telemetry.DefaultTelemetryRuntimeConfig())
 	require.Error(t, err, "the manifest cannot be loaded")
 	err = c.Get(ctx, ctrlClient.ObjectKeyFromObject(leftover), &rbacv1.ClusterRole{})
 	require.True(t, apierrors.IsNotFound(err), "disabled cleanup must not wait for the manifest")
