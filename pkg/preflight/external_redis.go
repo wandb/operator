@@ -67,6 +67,17 @@ func RunExternalRedisCheck(ctx context.Context, conn *apiv2.RedisConnection, env
 
 	ctx, cancel := context.WithTimeout(ctx, externalRedisTimeout)
 	defer cancel()
+	shownAddr := addr
+	redactions := []string{v["password"]}
+	if conn.Host.SecretKeyRef() != nil || conn.Port.SecretKeyRef() != nil {
+		shownAddr = "configured Redis endpoint"
+		if conn.Host.SecretKeyRef() != nil {
+			redactions = append(redactions, addr, host)
+		}
+		if conn.Port.SecretKeyRef() != nil {
+			redactions = append(redactions, addr, port)
+		}
+	}
 	if err := client.Ping(ctx).Err(); err != nil {
 		// A Redis error reply (NOAUTH, WRONGPASS, ...) means the server was reached and refused us; DNS and dial
 		// failures are unreachable, and TLS or other post-dial failures are handshake failures.
@@ -76,12 +87,13 @@ func RunExternalRedisCheck(ctx context.Context, conn *apiv2.RedisConnection, env
 			kind = FailureRejected
 		}
 		return Result{Check: ExternalRedisCheck, Outcome: OutcomeFail, Failure: kind,
-			Message: fmt.Sprintf("cannot connect to %s: %s", addr, redact(err.Error(), v["password"]))}
+			Message: fmt.Sprintf("cannot connect to %s: %s", shownAddr, redact(err.Error(), redactions...))}
 	}
 	info, err := client.Info(ctx, "server").Result()
 	if err != nil {
 		return Result{Check: ExternalRedisCheck, Outcome: OutcomeUnknown,
-			Message: fmt.Sprintf("connected to %s but could not verify the Redis version: %s", addr, redact(err.Error(), v["password"]))}
+			Message: fmt.Sprintf("connected to %s but could not verify the Redis version: %s",
+				shownAddr, redact(err.Error(), redactions...))}
 	}
 	rawVersion := redisInfoField(info, "redis_version")
 	version, err := semver.NewVersion(rawVersion)

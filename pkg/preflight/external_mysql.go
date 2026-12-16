@@ -380,9 +380,11 @@ func mysqlTLSConfig(host, mode, ca, cert, key string) (*tls.Config, error) {
 }
 
 // redact guards against a driver ever echoing the password back in an error that lands in status or logs.
-func redact(msg, secret string) string {
-	if secret == "" {
-		return msg
+func redact(msg string, secrets ...string) string {
+	for _, secret := range secrets {
+		if secret != "" {
+			msg = strings.ReplaceAll(msg, secret, "***")
+		}
 	}
-	return strings.ReplaceAll(msg, secret, "***")
+	return msg
 }
