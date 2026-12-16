@@ -159,11 +159,18 @@ func (img ImageRef) GetImage(registry string) string {
 		image = registry + "/" + wandbImage
 	}
 
+	// Older manifests can embed the tag in Repository. A registry port
+	// precedes the last slash, while a tag follows it.
+	embeddedTag := strings.LastIndex(repository, ":") > strings.LastIndex(repository, "/")
 	switch {
 	case img.Digest != "":
 		return image + "@" + img.Digest
-	case img.UpstreamDigest != "" && (registry == "" || img.Tag == ""):
+	case img.UpstreamDigest != "" && strings.Contains(repository, "@"):
+		return image
+	case img.UpstreamDigest != "" && (registry == "" || (img.Tag == "" && !embeddedTag)):
 		return image + "@" + img.UpstreamDigest
+	case img.UpstreamDigest != "" && embeddedTag:
+		return image
 	case img.Tag != "":
 		return image + ":" + img.Tag
 	default:
