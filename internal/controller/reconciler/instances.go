@@ -351,6 +351,9 @@ func releaseInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBias
 // CheckInstanceDeletion rejects a partial beta migration before Kubernetes can
 // start foreground garbage collection. Use the live instance, including retired keys.
 func CheckInstanceDeletion(ctx context.Context, reader client.Reader, w *v2.WeightsAndBiases) error {
+	if needsV1Handoff(w) {
+		return fmt.Errorf("waiting for the v1 operator ownership handoff")
+	}
 	if Reattaching(w) {
 		return fmt.Errorf("waiting for instance reattachment")
 	}

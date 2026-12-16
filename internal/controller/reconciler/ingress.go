@@ -338,11 +338,6 @@ func legacyIngressAdoptableByWandb(ingress *networkingv1.Ingress, wandb *apiv2.W
 		ingress.Annotations[helmReleaseNamespaceAnnotation] == wandb.Namespace
 }
 
-func convertedFromV1(wandb *apiv2.WeightsAndBiases) bool {
-	return wandb.Annotations[apiv1.V1ChartAnnotation] != "" &&
-		wandb.Annotations[apiv1.V1ValuesAnnotation] != ""
-}
-
 // adoptLegacyIngress atomically transfers ownership and removes v1 state. The
 // desired rules are included in the same patch so an Ingress whose only route
 // is the legacy default backend remains valid when that backend is removed.

@@ -194,7 +194,7 @@ fail-closed validating webhooks.
 
 | Guard | Decision |
 | --- | --- |
-| [`/validate-instance-retention`](../../../internal/webhook/v2/instance_retention.go) | On W&B DELETE through v1 or v2, read canonical v2 state and match UID and resource version. Verify registration, the cleanup finalizer, completed transfers, policies and actual store bindings, including retired keys. Reject provider roots still directly owned by W&B. |
+| [`/validate-instance-retention`](../../../internal/webhook/v2/instance_retention.go) | On W&B DELETE through v2, read live state and match UID and resource version. Verify registration, the cleanup finalizer, completed transfers, policies and actual store bindings, including retired keys. Reject provider roots still directly owned by W&B. |
 | [`/validate-instance`](../../../internal/webhook/v2/instance_admission.go) | Restrict writes on all five instance kinds and their status to the operator. Allow only the exact metadata changes needed to complete orphaning or foreground cleanup. Reject user and GC DELETE, including retries queued before detach. Verify operator purge requests against the live parent. |
 
 The [W&B finalizer](../../../internal/controller/reconciler/instances.go)
@@ -281,8 +281,8 @@ safeguards remain **release requirements**.
 
 1. **Guard DELETE first.** Add a persistent fail-closed barrier before
    the regular upgrade, for example through a [pre-upgrade hook](https://helm.sh/docs/topics/charts_hooks/).
-   Keep the guard across hook cleanup, retries and rollback. Check both W&B
-   API versions with server-side dry runs because [registration takes time](https://kubernetes.io/docs/reference/access-authn-authz/extensible-admission-controllers/).
+   Keep the guard across hook cleanup, retries and rollback. Check the v2 endpoint
+   with server-side dry runs because [registration takes time](https://kubernetes.io/docs/reference/access-authn-authz/extensible-admission-controllers/).
    Route installations already terminating to recovery. Admission cannot
    undo an accepted deletion.
 2. **Install schemas and roll the manager.** Use the existing [installer](../../../deploy/operator/templates/hooks/crd-installer-job.yaml).
@@ -324,6 +324,10 @@ that no ownership changes or active instance writers remain. After transfer
 starts, recover with a migration-aware manager and keep both guards in place.
 
 ### Recovery after detach
+
+Use foreground or background deletion when you plan to recover W&B.
+Both passed application data readback. See the [known issue with orphan
+deletion](#known-issue-with-orphan-deletion) before choosing a propagation policy.
 
 Recreate the `WeightsAndBiases` CR with the **same name and namespace** and
 the **previous W&B UID** in the `weightsandbiases.apps.wandb.com/adopt-from-uid`
@@ -394,6 +398,28 @@ of backing resources and bypassing admission or finalizers are outside
 the W&B deletion guarantee. An object [already marked for deletion](https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/#how-finalizers-work)
 cannot be rescued by removing its owner reference.
 
+#### Known issue with orphan deletion
+
+Deleting W&B with `--cascade=orphan` and `onDelete: detach` can block
+same-name recovery. Kubernetes can remove ownership from application
+resources before the operator runs its cleanup. The original Ingress
+and support-bundle ServiceAccount can then remain with no owner. The new
+installation refuses to take over either object by name.
+
+The [Westest](https://github.com/wandb/westest/pull/67) scenario
+`local-kind-retention-detach-orphan` reproduces this through the v2
+endpoint. After all 18 retained pods restarted, all five instances
+reattached with the original 11 volume bindings. The replacement application
+could not become ready, so the data readback never ran.
+
+#### Foreground deletion after a v1 upgrade
+
+For a W&B UID originally stored as v1, the Kubernetes garbage collector
+can still look up the disabled v1 endpoint during foreground deletion.
+The [migration guide](../../migrating-v1-to-v2.md#known-migration-caveats)
+describes the symptoms and diagnostics. This limitation applies to
+converted UIDs. W&B objects created through v2 use v2 from the start.
+
 ## Acceptance criteria
 
 Use unit tests and envtest for admission, conversion, optimistic conflicts,
@@ -402,7 +428,8 @@ retained instance protection. Adapt the [WESTest scenarios](https://github.com/w
 to assert observable outcomes independently of the operator's status records.
 Run these checks on Kind with real garbage collection and provider controllers.
 
-- Exercise foreground, background and orphan deletion through v1 and v2.
+- Exercise foreground, background and orphan deletion through v2. Verify
+  that the v1 endpoint is absent after [upgrading stored v1 objects](../../migrating-v1-to-v2.md).
   Pause reconciliation while admission is serving during foreground detach,
   prove GC is active with a disposable owner and child, then resume and
   restart retained Pods to read seeded data.
@@ -432,7 +459,8 @@ detach, purge and mixed policies on separate seeded installations.
   Cover named instances, custom namespaces, external inputs, beta.9 unlabeled
   Secrets and beta.10 empty, retired and previously ownerless Secrets.
 - Pause at each checkpoint, including immediately after a metadata patch.
-  Attempt W&B deletion through both served versions. Restart the manager,
+  Attempt W&B deletion through v2 and verify the retired v1 endpoint
+  returns 404 after the CRD upgrade. Restart the manager,
   change the policy mid-transfer, interrupt manifest access and attempt an
   automatic rollback. Verify no competing writers or premature DELETE.
   A conflict in one installation must leave other installations progressing.
