@@ -15,13 +15,11 @@ concurrency:
 jobs:
   setup:
     name: Resolve application version
-    # The local Dockerfile requires Watchtower from its private GitHub release.
-    # Fork and Dependabot runs do not have the App secrets needed to download it.
     if: >-
       ${{ !github.event.pull_request.draft &&
           github.event.pull_request.head.repo.full_name == github.repository &&
           github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LIGHT || 'ubuntu-latest' }}
     timeout-minutes: 10
     outputs:
       app_version: ${{ steps.app-version.outputs.app_version }}
@@ -38,7 +36,7 @@ jobs:
   local-test:
     name: ${{ matrix.scenario }}
     needs: setup
-    runs-on: ubuntu-latest-8-cores
+    runs-on: ${{ vars.RUNNER_HEAVY || 'ubuntu-latest-8-cores' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -60,20 +58,6 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-
-      - name: Mint a token to read wandb/watchtower releases
-        id: watchtower-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          app-id: ${{ secrets.WESTEST_APP_ID }}
-          private-key: ${{ secrets.WESTEST_APP_PRIVATE_KEY }}
-          owner: wandb
-          repositories: watchtower
-
-      - name: Download the Watchtower binary
-        env:
-          GH_TOKEN: ${{ steps.watchtower-token.outputs.token }}
-        run: make download-watchtower WATCHTOWER_ARCH=amd64
 
       - name: Download Grafana plugins
         run: make download-grafana-plugins

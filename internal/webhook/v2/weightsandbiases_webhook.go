@@ -84,6 +84,7 @@ func (d *WeightsAndBiasesCustomDefaulter) Default(ctx context.Context, obj runti
 	if wandb.Spec.Size == "" {
 		wandb.Spec.Size = appsv2.SizeDev
 	}
+	wandb.Spec.Size = wandb.Spec.Size.Canonical()
 
 	if wandb.Spec.RetentionPolicy.OnDelete == "" {
 		wandb.Spec.RetentionPolicy.OnDelete = appsv2.DetachOnDelete
@@ -401,11 +402,11 @@ func validateSupportBundleSpec(wandb, oldWandb *appsv2.WeightsAndBiases) (field.
 		parsed, err := semver.NewVersion(version)
 		switch {
 		case err != nil:
-			warnings = append(warnings, fmt.Sprintf("%s: can't check %q is at least %s, which the collector needs",
+			warnings = append(warnings, fmt.Sprintf("%s: can't check whether %q meets the minimum supported Lumen version %s",
 				versionPath, version, supportbundle.MinSupportBundleVersion))
 		case parsed.LessThan(semver.MustParse(supportbundle.MinSupportBundleVersion)):
 			errors = append(errors, field.Invalid(versionPath, version,
-				fmt.Sprintf("must be at least %s to accept the operator's collector flags", supportbundle.MinSupportBundleVersion)))
+				fmt.Sprintf("must be at least %s", supportbundle.MinSupportBundleVersion)))
 		}
 	}
 	path := field.NewPath("spec", "supportBundle", "selectedResources", "selectors")
