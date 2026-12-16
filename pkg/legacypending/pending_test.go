@@ -1,12 +1,17 @@
 package legacypending
 
 import (
+	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	apiv1 "github.com/wandb/operator/api/v1"
+	apiv2 "github.com/wandb/operator/api/v2"
+	"github.com/wandb/operator/pkg/preflight"
 )
 
 func TestFillLiterals(t *testing.T) {
@@ -48,6 +53,7 @@ func TestFillLiterals(t *testing.T) {
 		{[]string{"spec", "redis", "default", "externalRedis", "port", "value"}, "6379"},
 		{[]string{"spec", "clickhouse", "default", "externalClickhouse", "httpPort", "value"}, "8123"},
 		{[]string{"spec", "objectStore", "default", "externalObjectStore", "endpoint", "value"}, "minio.example.com"},
+		{[]string{"spec", "objectStore", "default", "externalObjectStore", "provider", "value"}, "s3"},
 		{[]string{"spec", "objectStore", "default", "externalObjectStore", "port", "value"}, "9000"},
 		{[]string{"spec", "objectStore", "default", "externalObjectStore", "bucket", "value"}, "wandb"},
 		{[]string{"spec", "objectStore", "default", "externalObjectStore", "region", "value"}, "us-east-1"},
@@ -60,6 +66,99 @@ func TestFillLiterals(t *testing.T) {
 	}
 	if _, ok := obj["metadata"].(map[string]any)["annotations"].(map[string]any)[apiv1.BucketPendingAnnotation]; !ok {
 		t.Error("pending annotation was removed")
+	}
+}
+
+func TestFillLiteralsKeepsExistingBucketProvider(t *testing.T) {
+	obj := map[string]any{
+		"metadata": map[string]any{"annotations": map[string]any{
+			apiv1.BucketPendingAnnotation: `{"provider":"gcs","name":"legacy-bucket"}`,
+		}},
+		"spec": map[string]any{"objectStore": map[string]any{
+			"default": map[string]any{"externalObjectStore": map[string]any{
+				"provider": map[string]any{"value": "azure"},
+			}},
+		}},
+	}
+	if err := FillLiterals(obj); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ := unstructured.NestedString(obj,
+		"spec", "objectStore", "default", "externalObjectStore", "provider", "value")
+	if got != "azure" {
+		t.Fatalf("provider = %q, want existing azure provider", got)
+	}
+}
+
+func TestLegacyCloudBucketsSelectProviderPreflightVariant(t *testing.T) {
+	tests := []struct {
+		provider string
+		want     string
+	}{
+		{provider: "gcs", want: "default=externalGCS"},
+		{provider: "az", want: "default=externalAzure"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.provider, func(t *testing.T) {
+			src := &apiv1.WeightsAndBiases{Spec: apiv1.WeightsAndBiasesSpec{
+				Values: apiv1.Object{Object: map[string]any{
+					"app": map[string]any{"image": map[string]any{"tag": "0.86.2"}},
+					"global": map[string]any{"bucket": map[string]any{
+						"provider": tt.provider,
+						"name":     "legacy-bucket",
+					}},
+				}},
+			}}
+			converted := &apiv2.WeightsAndBiases{}
+			if err := src.ConvertTo(converted); err != nil {
+				t.Fatal(err)
+			}
+			obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(converted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := FillLiterals(obj); err != nil {
+				t.Fatal(err)
+			}
+			var wandb apiv2.WeightsAndBiases
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj, &wandb); err != nil {
+				t.Fatal(err)
+			}
+			result := preflight.RunObjectStoreBackendSelectionCheck(context.Background(), &wandb.Spec, preflight.Env{
+				Resolve: func(_ context.Context, value apiv2.ValueOrSecret) (string, error) {
+					return value.Value, nil
+				},
+			})
+			if result.Outcome != preflight.OutcomePass || !strings.Contains(result.Message, tt.want) {
+				t.Fatalf("result = %#v, want pass containing %q", result, tt.want)
+			}
+		})
+	}
+}
+
+func TestBucketValuesNormalizesProvider(t *testing.T) {
+	for _, tt := range []struct {
+		provider string
+		want     string
+	}{
+		{"gcs", "gcs"},
+		{"GCS", "gcs"},
+		{"az", "azure"},
+		{"azure", "azure"},
+		{"s3", "s3"},
+		{"cw", "s3"},
+		{"minio", "s3"},
+		{"", "s3"},
+	} {
+		t.Run(tt.provider, func(t *testing.T) {
+			values, err := BucketValues(`{"provider":"` + tt.provider + `","name":"bucket"}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if values["provider"] != tt.want {
+				t.Fatalf("provider = %q, want %q", values["provider"], tt.want)
+			}
+		})
 	}
 }
 

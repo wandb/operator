@@ -236,6 +236,9 @@ func migrateLegacyBucket(
 	if conn == nil {
 		conn = &apiv2.ObjectStoreConnection{}
 	}
+	if conn.Provider.IsZero() && values["provider"] != "" {
+		conn.Provider = apiv2.LiteralValue(values["provider"])
+	}
 
 	data := map[string][]byte{}
 	fill := func(target *apiv2.ValueOrSecret, dataKey, value string) {

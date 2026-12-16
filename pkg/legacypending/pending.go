@@ -187,6 +187,7 @@ func BucketValues(raw string) (map[string]string, error) {
 	}
 	forcePathStyle, tlsEnabled := deriveBucketAddressing(p.Provider, endpoint, query)
 	return map[string]string{
+		"provider":       normalizeBucketProvider(p.Provider),
 		"endpoint":       endpoint,
 		"port":           port,
 		"bucket":         bucket,
@@ -197,6 +198,17 @@ func BucketValues(raw string) (map[string]string, error) {
 		"forcePathStyle": forcePathStyle,
 		"tlsEnabled":     tlsEnabled,
 	}, nil
+}
+
+func normalizeBucketProvider(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "gcs":
+		return string(apiv2.ObjectStoreProviderGCS)
+	case "az", "azure":
+		return string(apiv2.ObjectStoreProviderAzure)
+	default:
+		return string(apiv2.ObjectStoreProviderS3)
+	}
 }
 
 func decodeNumbers(raw string, v any) error {

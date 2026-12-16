@@ -718,6 +718,45 @@ func TestMigrateLegacyBucket_NonS3ProviderSkipsAddressing(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, secret.Data, "forcePathStyle")
 	require.NotContains(t, secret.Data, "tlsEnabled")
+	conn := wandb.Spec.ObjectStore[apiv2.DefaultInstanceName].ExternalObjectStore
+	require.Equal(t, string(apiv2.ObjectStoreProviderGCS), conn.Provider.Value)
+	require.Nil(t, conn.Provider.SecretKeyRef())
+}
+
+func TestMigrateLegacyBucket_AzureProviderWrittenToCR(t *testing.T) {
+	payload := `{"provider":"az","name":"my-azure-container"}`
+	client, wandb := newMigrationFixture(t, map[string]string{
+		apiv1.BucketPendingAnnotation: payload,
+	}, nil)
+
+	_, err := migrateLegacyAnnotations(context.Background(), client, wandb)
+	require.NoError(t, err)
+
+	secret, err := getBucketConvertedSecret(t, client)
+	require.NoError(t, err)
+	require.NotContains(t, secret.Data, "provider")
+	conn := wandb.Spec.ObjectStore[apiv2.DefaultInstanceName].ExternalObjectStore
+	require.Equal(t, string(apiv2.ObjectStoreProviderAzure), conn.Provider.Value)
+}
+
+func TestMigrateLegacyBucket_PreSetProviderRespected(t *testing.T) {
+	payload := `{"provider":"gcs","name":"legacy-bucket"}`
+	client, wandb := newMigrationFixture(t, map[string]string{
+		apiv1.BucketPendingAnnotation: payload,
+	}, func(w *apiv2.WeightsAndBiases) {
+		w.Spec.ObjectStore = map[string]apiv2.ObjectStoreSpec{
+			apiv2.DefaultInstanceName: {
+				ExternalObjectStore: &apiv2.ObjectStoreConnection{
+					Provider: apiv2.LiteralValue(string(apiv2.ObjectStoreProviderAzure)),
+				},
+			},
+		}
+	})
+
+	_, err := migrateLegacyAnnotations(context.Background(), client, wandb)
+	require.NoError(t, err)
+	conn := wandb.Spec.ObjectStore[apiv2.DefaultInstanceName].ExternalObjectStore
+	require.Equal(t, string(apiv2.ObjectStoreProviderAzure), conn.Provider.Value)
 }
 
 func TestMigrateLegacyBucket_PreSetCredentialsRespected(t *testing.T) {
