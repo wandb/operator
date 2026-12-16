@@ -40,7 +40,13 @@ const (
 	V1ChartAnnotation = "legacy.operator.wandb.com/v1-chart"
 	// V1ValuesAnnotation stores the original v1 values on a converted v2 resource.
 	V1ValuesAnnotation = "legacy.operator.wandb.com/v1-values"
+	// V2RoundTripAnnotation carries hub-only fields through a v1 client read and write.
+	V2RoundTripAnnotation = "legacy.operator.wandb.com/v2-round-trip"
 )
+
+type v2RoundTripFields struct {
+	ClickHouseHTTPSchemes map[string]appsv2.ValueOrSecret `json:"clickHouseHttpSchemes,omitempty"`
+}
 
 const conversionLookupTimeout = 5 * time.Second
 
@@ -101,9 +107,12 @@ func (src *WeightsAndBiases) ConvertTo(dstRaw conversion.Hub) error {
 		"source", src.Namespace+"/"+src.Name,
 	)
 
-	dst.ObjectMeta = src.ObjectMeta
+	dst.ObjectMeta = *src.ObjectMeta.DeepCopy()
 
 	if err := applyValueMappings(src, dst); err != nil {
+		return err
+	}
+	if err := restoreV2RoundTripFields(src, dst); err != nil {
 		return err
 	}
 
@@ -119,10 +128,56 @@ func (dst *WeightsAndBiases) ConvertFrom(srcRaw conversion.Hub) error {
 		"source", src.Namespace+"/"+src.Name,
 	)
 
-	dst.ObjectMeta = src.ObjectMeta
+	dst.ObjectMeta = *src.ObjectMeta.DeepCopy()
 
 	if err := loadV1Source(src, dst); err != nil {
 		return err
+	}
+	return stashV2RoundTripFields(src, dst)
+}
+
+func stashV2RoundTripFields(src *appsv2.WeightsAndBiases, dst *WeightsAndBiases) error {
+	if dst.Annotations != nil {
+		delete(dst.Annotations, V2RoundTripAnnotation)
+	}
+	fields := v2RoundTripFields{ClickHouseHTTPSchemes: map[string]appsv2.ValueOrSecret{}}
+	for name, instance := range src.Spec.ClickHouse {
+		if instance.ExternalClickHouse == nil || instance.ExternalClickHouse.HTTPScheme.IsZero() {
+			continue
+		}
+		fields.ClickHouseHTTPSchemes[name] = *instance.ExternalClickHouse.HTTPScheme.DeepCopy()
+	}
+	if len(fields.ClickHouseHTTPSchemes) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return fmt.Errorf("marshal v2 round-trip fields: %w", err)
+	}
+	if dst.Annotations == nil {
+		dst.Annotations = make(map[string]string)
+	}
+	dst.Annotations[V2RoundTripAnnotation] = string(raw)
+	return nil
+}
+
+func restoreV2RoundTripFields(src *WeightsAndBiases, dst *appsv2.WeightsAndBiases) error {
+	raw := src.Annotations[V2RoundTripAnnotation]
+	delete(dst.Annotations, V2RoundTripAnnotation)
+	if raw == "" {
+		return nil
+	}
+	var fields v2RoundTripFields
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		return fmt.Errorf("unmarshal %s: %w", V2RoundTripAnnotation, err)
+	}
+	for name, scheme := range fields.ClickHouseHTTPSchemes {
+		instance, ok := dst.Spec.ClickHouse[name]
+		if !ok || instance.ExternalClickHouse == nil {
+			continue
+		}
+		instance.ExternalClickHouse.HTTPScheme = *scheme.DeepCopy()
+		dst.Spec.ClickHouse[name] = instance
 	}
 	return nil
 }
