@@ -83,6 +83,23 @@ func TestRunExternalObjectStoreS3InClusterCheckDefaultsToAWS(t *testing.T) {
 	assertProbePodCleanedUp(t, probeClient)
 }
 
+func TestRunExternalObjectStoreS3InClusterCheckUsesPathStyleForDottedAWSBucket(t *testing.T) {
+	probeClient := newProbePodLifecycleTestClient(t, corev1.PodSucceeded, "")
+	conn := &apiv2.ObjectStoreConnection{
+		Bucket:         apiv2.LiteralValue("wandb.artifacts"),
+		ForcePathStyle: apiv2.LiteralValue("false"),
+	}
+	result := RunExternalObjectStoreS3InClusterCheck(context.Background(), conn, Env{
+		Client: probeClient, Resolve: literalResolver, Namespace: "wandb",
+	})
+	if result.Outcome != OutcomePass {
+		t.Fatalf("result = %#v, want dotted AWS S3 endpoint to pass", result)
+	}
+	assertObjectStoreProbeHasOnlyEndpoint(t, probeClient.createdPods[0],
+		"s3.us-east-1.amazonaws.com", "443")
+	assertProbePodCleanedUp(t, probeClient)
+}
+
 func TestRunExternalObjectStoreGCSInClusterCheckProbesRequiredGoogleEndpoints(t *testing.T) {
 	tests := []struct {
 		name      string

@@ -199,6 +199,37 @@ func TestExternalObjectStoreProbeIsDisabledByDefault(t *testing.T) {
 	}
 }
 
+func TestExternalObjectStoreS3UsesPathStyleForDottedAWSBucket(t *testing.T) {
+	originalClient := preflightHTTPClient
+	var requestedURL *url.URL
+	preflightHTTPClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		requestedURL = request.URL
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader("")),
+		}, nil
+	})}
+	t.Cleanup(func() { preflightHTTPClient = originalClient })
+
+	conn := &apiv2.ObjectStoreConnection{
+		Provider:       apiv2.LiteralValue(string(apiv2.ObjectStoreProviderS3)),
+		AccessKey:      apiv2.LiteralValue("access"),
+		SecretKey:      apiv2.LiteralValue("secret"),
+		Bucket:         apiv2.LiteralValue("wandb.artifacts"),
+		Region:         apiv2.LiteralValue("us-east-1"),
+		ForcePathStyle: apiv2.LiteralValue("false"),
+	}
+	result := RunExternalObjectStoreS3Check(context.Background(), conn, Env{Resolve: literalResolver})
+	if result.Outcome != OutcomePass {
+		t.Fatalf("result = %#v, want dotted AWS bucket probe to pass", result)
+	}
+	if requestedURL == nil || requestedURL.Host != "s3.us-east-1.amazonaws.com" ||
+		requestedURL.Path != "/wandb.artifacts" {
+		t.Fatalf("requested URL = %v, want path-style AWS URL", requestedURL)
+	}
+}
+
 func s3ProbeConnection(endpoint string) *apiv2.ObjectStoreConnection {
 	return &apiv2.ObjectStoreConnection{
 		Provider:       apiv2.ValueOrSecret{Value: string(apiv2.ObjectStoreProviderS3)},

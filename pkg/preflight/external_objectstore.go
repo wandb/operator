@@ -204,6 +204,7 @@ func checkS3Bucket(ctx context.Context, conn *apiv2.ObjectStoreConnection, env E
 				fmt.Sprintf("forcePathStyle %q must be true or false", raw))
 		}
 	}
+	pathStyle = effectiveS3PathStyle(v["endpoint"], v["bucket"], pathStyle)
 	target, err := s3BucketURL(info.EndpointURL(), v["bucket"], region, pathStyle)
 	if err != nil {
 		return NewResult(checkName, OutcomeFail, err.Error())
@@ -255,6 +256,10 @@ func checkS3Bucket(ctx context.Context, conn *apiv2.ObjectStoreConnection, env E
 		return NewResult(checkName, OutcomeUnknown,
 			fmt.Sprintf("HeadBucket returned HTTP %d", resp.StatusCode))
 	}
+}
+
+func effectiveS3PathStyle(endpoint, bucket string, configured bool) bool {
+	return configured || strings.TrimSpace(endpoint) == "" && strings.Contains(bucket, ".")
 }
 
 func checkGCSBucket(ctx context.Context, conn *apiv2.ObjectStoreConnection, env Env, checkName string) Result {

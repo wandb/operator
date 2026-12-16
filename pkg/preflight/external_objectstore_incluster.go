@@ -133,6 +133,7 @@ func runS3InClusterProbe(
 				fmt.Sprintf("forcePathStyle %q must be true or false", raw))
 		}
 	}
+	pathStyle = effectiveS3PathStyle(info.Endpoint, strings.TrimSpace(values["bucket"]), pathStyle)
 	target, err := s3BucketURL(info.EndpointURL(), strings.TrimSpace(values["bucket"]), region, pathStyle)
 	if err != nil {
 		return NewResult(checkName, OutcomeFail, err.Error())
