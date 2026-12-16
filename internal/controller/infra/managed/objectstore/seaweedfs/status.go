@@ -19,6 +19,10 @@ const (
 	SeaweedReportedReadyType  = "SeaweedReportedReady"
 	SeaweedWritableType       = "SeaweedWritable"
 	SeaweedS3ReachableType    = "SeaweedS3Reachable"
+	// SeaweedVolumeCapacityType reports whether every data and metadata volume
+	// holds the storage the spec asks for. It does not feed the infra state: a
+	// StorageClass that cannot expand must not take a healthy store down.
+	SeaweedVolumeCapacityType = "SeaweedVolumeCapacity"
 )
 
 func ComputeStatus(
@@ -86,6 +90,13 @@ func applyDefaultConditions(conditions []metav1.Condition) []metav1.Condition {
 			Reason: common.NoResourceReason,
 		})
 	}
+	if !common.ContainsType(conditions, SeaweedVolumeCapacityType) {
+		conditions = append(conditions, metav1.Condition{
+			Type:   SeaweedVolumeCapacityType,
+			Status: metav1.ConditionUnknown,
+			Reason: common.NoResourceReason,
+		})
+	}
 
 	return conditions
 }
@@ -98,7 +109,7 @@ func inferInfraState(
 	if !enabled {
 		return common.UnavailableState, nil
 	}
-	var events []corev1.Event
+	events := common.UnsupportedVolumeExpansionEvents(conditions, SeaweedVolumeCapacityType, "SeaweedVolumeExpansionUnsupported")
 	impliedStates := make(map[string]string, len(conditions))
 
 	impliedStates = inferStateFromCondition(ctx, SeaweedCustomResourceType, impliedStates, conditions)

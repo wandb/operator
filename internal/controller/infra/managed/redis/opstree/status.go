@@ -19,6 +19,10 @@ const (
 	RedisReplicationCustomResourceType = "RedisReplicationCustomResource"
 	RedisConnectionInfoType            = "RedisConnectionInfo"
 	RedisReportedReadyType             = "RedisReportedReady"
+	// RedisVolumeCapacityType reports whether every data volume holds the
+	// storage the spec asks for. It does not feed the infra state: a
+	// StorageClass that cannot expand must not take a healthy Redis down.
+	RedisVolumeCapacityType = "RedisVolumeCapacity"
 )
 
 func ComputeStatus(
@@ -72,6 +76,13 @@ func applyDefaultConditions(conditions []metav1.Condition) []metav1.Condition {
 			Reason: common.NoResourceReason,
 		})
 	}
+	if !common.ContainsType(conditions, RedisVolumeCapacityType) {
+		conditions = append(conditions, metav1.Condition{
+			Type:   RedisVolumeCapacityType,
+			Status: metav1.ConditionUnknown,
+			Reason: common.NoResourceReason,
+		})
+	}
 
 	return conditions
 }
@@ -84,7 +95,7 @@ func inferInfraState(
 	if !enabled {
 		return common.UnavailableState, nil
 	}
-	var events []corev1.Event
+	events := common.UnsupportedVolumeExpansionEvents(conditions, RedisVolumeCapacityType, "RedisVolumeExpansionUnsupported")
 	impliedStates := make(map[string]string, len(conditions))
 
 	impliedStates = inferStateFromCondition(ctx, RedisStandaloneCustomResourceType, impliedStates, conditions)
@@ -249,7 +260,7 @@ func inferState_RedisReportedReadyType(ctx context.Context, condition metav1.Con
 		switch condition.Reason {
 		case "degraded":
 			result = common.DegradedState
-		case common.RolloutInProgressReason:
+		case common.RolloutInProgressReason, SentinelMasterUnverifiedReason:
 			result = common.PendingState
 		default:
 			result = common.UnavailableState

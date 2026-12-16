@@ -58,20 +58,20 @@ var _ = Describe("Altinity installation rollout detection", func() {
 
 	It("is settled when the operator is done and every host StatefulSet has rolled", func() {
 		cl := newClient(host("chi-clickhouse-default-0-0", false), host("chi-clickhouse-default-0-1", false))
-		blocker, err := InstallationRolloutBlocker(context.Background(), cl, "wandb", chkv1.StatusCompleted, pods)
+		blocker, err := InstallationRolloutBlocker(context.Background(), cl, "wandb", InstallationProgress{Status: chkv1.StatusCompleted, Pods: pods})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(blocker).To(BeEmpty())
 	})
 
 	It("reports an in-progress operator reconcile before looking at StatefulSets", func() {
-		blocker, err := InstallationRolloutBlocker(context.Background(), newClient(), "wandb", chkv1.StatusInProgress, pods)
+		blocker, err := InstallationRolloutBlocker(context.Background(), newClient(), "wandb", InstallationProgress{Status: chkv1.StatusInProgress, Pods: pods})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(blocker).To(ContainSubstring("in progress"))
 	})
 
 	It("names the host StatefulSet that is still rolling", func() {
 		cl := newClient(host("chi-clickhouse-default-0-0", false), host("chi-clickhouse-default-0-1", true))
-		blocker, err := InstallationRolloutBlocker(context.Background(), cl, "wandb", chkv1.StatusCompleted, pods)
+		blocker, err := InstallationRolloutBlocker(context.Background(), cl, "wandb", InstallationProgress{Status: chkv1.StatusCompleted, Pods: pods})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(blocker).To(HavePrefix("chi-clickhouse-default-0-1:"))
 	})

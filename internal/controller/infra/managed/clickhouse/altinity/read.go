@@ -158,14 +158,15 @@ func ReadState(
 			})
 		}
 
-		var rolloutBlocker string
+		progress := keeper.InstallationProgress{DesiredTaskID: actual.Spec.TaskID.Value()}
 		if actual.Status != nil {
-			rolloutBlocker, err = keeper.InstallationRolloutBlocker(
-				ctx, k8sClient, nsnBuilder.Namespace(), actual.Status.Status, actual.Status.Pods,
-			)
-			if err != nil {
-				return []metav1.Condition{ctrlcommon.ApiErrorCondition(ClickHouseReportedReadyType)}, nil
-			}
+			progress.TaskID = actual.Status.TaskID
+			progress.Status = actual.Status.Status
+			progress.Pods = actual.Status.Pods
+		}
+		rolloutBlocker, err := keeper.InstallationRolloutBlocker(ctx, k8sClient, nsnBuilder.Namespace(), progress)
+		if err != nil {
+			return []metav1.Condition{ctrlcommon.ApiErrorCondition(ClickHouseReportedReadyType)}, nil
 		}
 		if rolloutBlocker != "" {
 			conditions = append(conditions, ctrlcommon.RolloutInProgressCondition(ClickHouseReportedReadyType, rolloutBlocker))

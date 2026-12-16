@@ -96,10 +96,21 @@ func writeClickHouseInstallation(
 		},
 	}
 
+	spec := desired.Spec
+	spec.TaskID = nil
+	taskID, err := keeper.SpecTaskID(spec)
+	if err != nil {
+		logx.GetSlog(ctx).Error("failed to derive the clickhouse task id", logx.ErrAttr(err))
+		return []metav1.Condition{
+			{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.ControllerErrorReason, Message: err.Error()},
+		}
+	}
+	spec.TaskID = taskID
+
 	op, err := common.WriteOwnedFields(ctx, cl, obj,
 		func(o *chiv1.ClickHouseInstallation) {
 			applyOwnedMetadata(o, desired)
-			o.Spec = desired.Spec
+			o.Spec = spec
 		},
 		clickHouseOwnedEqual,
 	)

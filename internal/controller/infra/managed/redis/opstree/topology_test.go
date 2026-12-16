@@ -165,7 +165,7 @@ var _ = Describe("Redis replication topology", func() {
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 		nsn := types.NamespacedName{Namespace: spec.Namespace, Name: spec.Name}
 
-		conditions, _ := ReadState(context.Background(), cl, nsn, wandb, ctrlcommon.OnDeleteRule{})
+		conditions, _ := readState(context.Background(), cl, nsn, wandb, ctrlcommon.OnDeleteRule{}, sentinelAdvertising("10.0.0.1"))
 		Expect(conditions).To(ContainElement(SatisfyAll(
 			HaveField("Type", RedisReportedReadyType),
 			HaveField("Status", metav1.ConditionFalse),
@@ -174,7 +174,7 @@ var _ = Describe("Redis replication topology", func() {
 
 		rolling.Status.UpdateRevision = "rev-1"
 		Expect(cl.Status().Update(context.Background(), rolling)).To(Succeed())
-		conditions, _ = ReadState(context.Background(), cl, nsn, wandb, ctrlcommon.OnDeleteRule{})
+		conditions, _ = readState(context.Background(), cl, nsn, wandb, ctrlcommon.OnDeleteRule{}, sentinelAdvertising("10.0.0.1"))
 		Expect(conditions).To(ContainElement(SatisfyAll(
 			HaveField("Type", RedisReportedReadyType),
 			HaveField("Status", metav1.ConditionTrue),
@@ -212,7 +212,7 @@ var _ = Describe("Redis replication topology", func() {
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 		nsn := types.NamespacedName{Namespace: spec.Namespace, Name: spec.Name}
 
-		conditions, _ := ReadState(context.Background(), cl, nsn, wandb, ctrlcommon.OnDeleteRule{})
+		conditions, _ := readState(context.Background(), cl, nsn, wandb, ctrlcommon.OnDeleteRule{}, sentinelAdvertising("10.0.0.1"))
 		Expect(conditions).To(ContainElement(SatisfyAll(
 			HaveField("Type", RedisReportedReadyType),
 			HaveField("Status", metav1.ConditionFalse),
@@ -222,7 +222,7 @@ var _ = Describe("Redis replication topology", func() {
 
 		stale.Spec.Template.Spec.Containers[0].Resources.Requests[corev1.ResourceMemory] = resource.MustParse("2Gi")
 		Expect(cl.Update(context.Background(), stale)).To(Succeed())
-		conditions, _ = ReadState(context.Background(), cl, nsn, wandb, ctrlcommon.OnDeleteRule{})
+		conditions, _ = readState(context.Background(), cl, nsn, wandb, ctrlcommon.OnDeleteRule{}, sentinelAdvertising("10.0.0.1"))
 		Expect(conditions).To(ContainElement(SatisfyAll(
 			HaveField("Type", RedisReportedReadyType),
 			HaveField("Status", metav1.ConditionTrue),

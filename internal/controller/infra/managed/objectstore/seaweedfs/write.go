@@ -75,6 +75,17 @@ func WriteState(
 
 	result = append(result, common.CrudActionCondition(SeaweedCustomResourceType, action))
 
+	if desiredCr != nil {
+		if err := common.GrowStatefulSetClaims(ctx, kubeClient, desiredCr.Namespace, claimTargets(desiredCr)...); err != nil {
+			logx.GetSlog(ctx).Error("failed to grow SeaweedFS volume claims", logx.ErrAttr(err))
+			result = append(result, metav1.Condition{
+				Type:   common.ReconciledType,
+				Status: metav1.ConditionFalse,
+				Reason: common.ApiErrorReason,
+			})
+		}
+	}
+
 	connInfo, err := writeSeaweedS3Config(
 		ctx, kubeClient, desiredCr, nsnBuilder, envConfig,
 	)

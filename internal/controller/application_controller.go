@@ -170,6 +170,9 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	var result ctrl.Result
 	var err error
 
+	// Deployment and StatefulSet reconciles set this from the live workload.
+	app.Status.Ready = false
+
 	switch app.Spec.Kind {
 	case "Deployment":
 		result, err = r.reconcileDeployment(ctx, &app)
@@ -219,23 +222,16 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
-	app.Status.Ready = false
-	if app.Status.DeploymentStatus != nil {
-		if app.Status.DeploymentStatus.ReadyReplicas == app.Status.DeploymentStatus.Replicas &&
-			app.Status.DeploymentStatus.Replicas > 0 {
-			app.Status.Ready = true
-		}
-	} else if app.Status.StatefulSetStatus != nil {
-		app.Status.Ready = statefulSetStatusReady(app.Status.StatefulSetStatus)
-	} else if app.Status.RolloutStatus != nil {
-		if app.Status.RolloutStatus.ReadyReplicas == app.Status.RolloutStatus.Replicas &&
-			app.Status.RolloutStatus.Replicas > 0 {
-			app.Status.Ready = true
-		}
-	} else if app.Spec.Kind == "CronJob" {
+	switch app.Spec.Kind {
+	case "Rollout":
+		app.Status.Ready = app.Status.RolloutStatus != nil &&
+			app.Status.RolloutStatus.ReadyReplicas == app.Status.RolloutStatus.Replicas &&
+			app.Status.RolloutStatus.Replicas > 0
+	case "CronJob":
 		// Only reached after reconcileCronJobs succeeded, so ready means the templates are installed.
 		app.Status.Ready = len(app.Spec.CronJobs) > 0
 	}
+	app.Status.ObservedGeneration = app.Generation
 
 	if apiequality.Semantic.DeepEqual(statusBefore, app.Status) {
 		return result, nil
@@ -322,9 +318,27 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *wa
 	}
 
 	app.Status.DeploymentStatus = &deployment.Status
+	app.Status.Ready = deploymentRolledOut(deployment)
 
 	logger.Info("Successfully reconciled Deployment", "Deployment", deployment.Name)
 	return ctrl.Result{}, nil
+}
+
+// deploymentRolledOut requires the Deployment controller to have seen the
+// current spec and replaced every pod with it. Ready/Replicas alone stays
+// satisfied through a roll or scale-up: the status still counts the old pods
+// until the controller acts on the new spec.
+func deploymentRolledOut(deployment *appsv1.Deployment) bool {
+	var desired int32 = 1
+	if deployment.Spec.Replicas != nil {
+		desired = *deployment.Spec.Replicas
+	}
+	status := deployment.Status
+	return status.ObservedGeneration >= deployment.Generation &&
+		desired > 0 &&
+		status.UpdatedReplicas == desired &&
+		status.Replicas == desired &&
+		status.ReadyReplicas == desired
 }
 
 func getSelectorLabels(app *wandbv2.Application) map[string]string {
@@ -591,6 +605,9 @@ func (r *ApplicationReconciler) reconcileStatefulSet(ctx context.Context, app *w
 	}
 
 	app.Status.StatefulSetStatus = &statefulSet.Status
+	// The status alone cannot tell whether it describes the spec just written.
+	rolledOut, _ := common.StatefulSetRolledOut(statefulSet)
+	app.Status.Ready = rolledOut && statefulSetStatusReady(&statefulSet.Status)
 
 	logger.Info("Successfully reconciled StatefulSet", "StatefulSet", statefulSet.Name)
 	return ctrl.Result{}, nil

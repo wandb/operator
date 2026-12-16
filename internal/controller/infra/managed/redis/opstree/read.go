@@ -23,6 +23,17 @@ func ReadState(
 	wandbOwner client.Object,
 	onDeleteRule ctrlcommon.OnDeleteRule,
 ) ([]metav1.Condition, *apiv2.RedisConnection) {
+	return readState(ctx, client, specNamespacedName, wandbOwner, onDeleteRule, querySentinelMaster)
+}
+
+func readState(
+	ctx context.Context,
+	client client.Client,
+	specNamespacedName types.NamespacedName,
+	wandbOwner client.Object,
+	onDeleteRule ctrlcommon.OnDeleteRule,
+	sentinelMaster sentinelMasterQuery,
+) ([]metav1.Condition, *apiv2.RedisConnection) {
 	ctx, _ = logx.WithSlog(ctx, logx.Redis)
 	log := logx.GetSlog(ctx)
 	var standaloneActual = &redisv1beta2.Redis{}
@@ -148,6 +159,16 @@ func ReadState(
 		if err != nil {
 			return []metav1.Condition{ctrlcommon.ApiErrorCondition(RedisReportedReadyType)}, nil
 		}
+		expansion, err := ctrlcommon.StatefulSetClaimExpansion(
+			ctx, client, nsnBuilder.Namespace(), claimTargets(nsnBuilder.StandaloneName(), standaloneActual.Spec.Storage)...,
+		)
+		if err != nil {
+			return []metav1.Condition{ctrlcommon.ApiErrorCondition(RedisReportedReadyType)}, nil
+		}
+		conditions = append(conditions, expansion.Condition(RedisVolumeCapacityType))
+		if blocker == "" {
+			blocker = expansion.Blocker()
+		}
 		if blocker != "" {
 			conditions = append(conditions, ctrlcommon.RolloutInProgressCondition(RedisReportedReadyType, blocker))
 		} else {
@@ -218,10 +239,35 @@ func ReadState(
 		if err != nil {
 			return []metav1.Condition{ctrlcommon.ApiErrorCondition(RedisReportedReadyType)}, nil
 		}
+		expansion, err := ctrlcommon.StatefulSetClaimExpansion(
+			ctx, client, nsnBuilder.Namespace(), claimTargets(nsnBuilder.ReplicationName(), replicationActual.Spec.Storage)...,
+		)
+		if err != nil {
+			return []metav1.Condition{ctrlcommon.ApiErrorCondition(RedisReportedReadyType)}, nil
+		}
+		conditions = append(conditions, expansion.Condition(RedisVolumeCapacityType))
+		if blocker == "" {
+			blocker = expansion.Blocker()
+		}
 		if blocker != "" {
 			conditions = append(conditions, ctrlcommon.RolloutInProgressCondition(RedisReportedReadyType, blocker))
 		} else {
-			conditions = append(conditions, computeSentinelReportedReadyCondition(ctx, sentinelPodsRunning, replicationPodsRunning)...)
+			readyConditions := computeSentinelReportedReadyCondition(ctx, sentinelPodsRunning, replicationPodsRunning)
+			if readyConditions[0].Status == metav1.ConditionTrue {
+				unverified, err := sentinelMasterUnverified(ctx, client, sentinelMaster, sentinelActual, replicationActual)
+				if err != nil {
+					return []metav1.Condition{ctrlcommon.ApiErrorCondition(RedisReportedReadyType)}, nil
+				}
+				if unverified != "" {
+					readyConditions = []metav1.Condition{{
+						Type:    RedisReportedReadyType,
+						Status:  metav1.ConditionFalse,
+						Reason:  SentinelMasterUnverifiedReason,
+						Message: unverified,
+					}}
+				}
+			}
+			conditions = append(conditions, readyConditions...)
 		}
 	}
 

@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/wandb/operator/internal/controller/common"
+	rediscommon "github.com/wandb/operator/pkg/vendored/redis-operator/common/v1beta2"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -70,6 +71,28 @@ func (t statefulSetTarget) unappliedSpec(sts *appsv1.StatefulSet) string {
 		return unappliedResources("limit", t.resources.Limits, container.Resources.Limits)
 	}
 	return ""
+}
+
+// nodeConfClaimTemplate is the claim template redis-operator adds for cluster
+// node configuration; it is not sized by the CR's data storage.
+const nodeConfClaimTemplate = "node-conf"
+
+// claimTargets is the data storage a Redis CR asks of the StatefulSet
+// redis-operator renders from it. The claim template is immutable, so a larger
+// size only ever shows on the live claims: unappliedSpec cannot see it.
+func claimTargets(statefulSet string, storage *rediscommon.Storage) []common.StatefulSetClaimTarget {
+	if storage == nil {
+		return nil
+	}
+	size, ok := storage.VolumeClaimTemplate.Spec.Resources.Requests[corev1.ResourceStorage]
+	if !ok {
+		return nil
+	}
+	return []common.StatefulSetClaimTarget{{
+		StatefulSet:   statefulSet,
+		Storage:       size,
+		SkipTemplates: []string{nodeConfClaimTemplate},
+	}}
 }
 
 func unappliedResources(kind string, want, current corev1.ResourceList) string {
