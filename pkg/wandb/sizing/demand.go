@@ -29,6 +29,7 @@ func EstimateDemand(wandb *apiv2.WeightsAndBiases, m manifest.Manifest) []PodDem
 		features[k] = v
 	}
 	m.Features = features
+	ApplyManagedBackendDefaults(w)
 	ApplyInfraSizing(w, m)
 
 	var out []PodDemand
@@ -62,7 +63,13 @@ func EstimateDemand(wandb *apiv2.WeightsAndBiases, m manifest.Manifest) []PodDem
 	}
 	for key, s := range w.Spec.Redis {
 		if c := s.ManagedRedis; c != nil {
-			out = append(out, podDemand("redis/"+key, 1, &c.Config.Resources))
+			if c.Sentinel.Enabled {
+				out = append(out,
+					podDemand("redis/"+key, 3, &c.Config.Resources),
+					podDemand("redis/"+key+"/sentinel", 3, &c.Sentinel.Config.Resources))
+			} else {
+				out = append(out, podDemand("redis/"+key, 1, &c.Config.Resources))
+			}
 		}
 	}
 	for key, s := range w.Spec.ClickHouse {

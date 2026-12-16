@@ -31,6 +31,7 @@ import (
 	"github.com/wandb/operator/internal/controller/infra/managed/redis/opstree"
 	"github.com/wandb/operator/internal/logx"
 	"github.com/wandb/operator/pkg/observability/supportbundle"
+	"github.com/wandb/operator/pkg/wandb/sizing"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -139,6 +140,7 @@ func (d *WeightsAndBiasesCustomDefaulter) Default(ctx context.Context, obj runti
 		wandb.Status.Wandb.Applications = make(map[string]appsv2.ApplicationStatus)
 	}
 
+	sizing.ApplyManagedBackendDefaults(wandb)
 	applyMySQLDefaults(wandb)
 	applyRedisDefaults(wandb)
 	applyKafkaDefaults(wandb)
@@ -222,19 +224,9 @@ func (v *WeightsAndBiasesCustomValidator) ValidateDelete(ctx context.Context, ob
 }
 
 func applyMySQLDefaults(wandb *appsv2.WeightsAndBiases) {
-	if wandb.Spec.MySQL == nil {
-		wandb.Spec.MySQL = map[string]appsv2.MySQLSpec{}
-	}
-	if len(wandb.Spec.MySQL) == 0 {
-		wandb.Spec.MySQL[appsv2.DefaultInstanceName] = appsv2.MySQLSpec{ManagedMysql: &appsv2.ManagedMysqlSpec{Telemetry: appsv2.Telemetry{Enabled: true}}}
-	}
-
 	for key, spec := range wandb.Spec.MySQL {
 		if spec.ExternalMysql != nil {
 			continue
-		}
-		if spec.ManagedMysql == nil {
-			spec.ManagedMysql = &appsv2.ManagedMysqlSpec{Telemetry: appsv2.Telemetry{Enabled: true}}
 		}
 		if spec.ManagedMysql.Name == "" {
 			spec.ManagedMysql.Name = moco.DefaultSpecName(wandb.Name, key)
@@ -247,19 +239,9 @@ func applyMySQLDefaults(wandb *appsv2.WeightsAndBiases) {
 }
 
 func applyRedisDefaults(wandb *appsv2.WeightsAndBiases) {
-	if wandb.Spec.Redis == nil {
-		wandb.Spec.Redis = map[string]appsv2.RedisSpec{}
-	}
-	if len(wandb.Spec.Redis) == 0 {
-		wandb.Spec.Redis[appsv2.DefaultInstanceName] = appsv2.RedisSpec{ManagedRedis: &appsv2.ManagedRedisSpec{Telemetry: appsv2.Telemetry{Enabled: true}}}
-	}
-
 	for key, spec := range wandb.Spec.Redis {
 		if spec.ExternalRedis != nil {
 			continue
-		}
-		if spec.ManagedRedis == nil {
-			spec.ManagedRedis = &appsv2.ManagedRedisSpec{Telemetry: appsv2.Telemetry{Enabled: true}}
 		}
 		if spec.ManagedRedis.Name == "" {
 			spec.ManagedRedis.Name = opstree.DefaultSpecName(wandb.Name, key)
@@ -267,18 +249,11 @@ func applyRedisDefaults(wandb *appsv2.WeightsAndBiases) {
 		if spec.ManagedRedis.Namespace == "" {
 			spec.ManagedRedis.Namespace = wandb.Namespace
 		}
-		if wandb.Spec.Size != appsv2.SizeDev {
-			spec.ManagedRedis.Sentinel.Enabled = true
-		}
 		wandb.Spec.Redis[key] = spec
 	}
 }
 
 func applyKafkaDefaults(wandb *appsv2.WeightsAndBiases) {
-	if wandb.Spec.Kafka.ManagedKafka == nil {
-		wandb.Spec.Kafka.ManagedKafka = &appsv2.ManagedKafkaSpec{Telemetry: appsv2.Telemetry{Enabled: true}}
-	}
-
 	spec := wandb.Spec.Kafka.ManagedKafka
 
 	if spec.Name == "" {
@@ -293,19 +268,9 @@ func applyKafkaDefaults(wandb *appsv2.WeightsAndBiases) {
 }
 
 func applyObjectStoreDefaults(wandb *appsv2.WeightsAndBiases) {
-	if wandb.Spec.ObjectStore == nil {
-		wandb.Spec.ObjectStore = map[string]appsv2.ObjectStoreSpec{}
-	}
-	if len(wandb.Spec.ObjectStore) == 0 {
-		wandb.Spec.ObjectStore[appsv2.DefaultInstanceName] = appsv2.ObjectStoreSpec{ManagedObjectStore: &appsv2.ManagedObjectStoreSpec{Telemetry: appsv2.Telemetry{Enabled: true}}}
-	}
-
 	for key, spec := range wandb.Spec.ObjectStore {
 		if spec.ExternalObjectStore != nil {
 			continue
-		}
-		if spec.ManagedObjectStore == nil {
-			spec.ManagedObjectStore = &appsv2.ManagedObjectStoreSpec{Telemetry: appsv2.Telemetry{Enabled: true}}
 		}
 		managed := spec.ManagedObjectStore
 		if managed.Name == "" {
@@ -325,19 +290,9 @@ func applyObjectStoreDefaults(wandb *appsv2.WeightsAndBiases) {
 }
 
 func applyClickHouseDefaults(wandb *appsv2.WeightsAndBiases) {
-	if wandb.Spec.ClickHouse == nil {
-		wandb.Spec.ClickHouse = map[string]appsv2.ClickHouseSpec{}
-	}
-	if len(wandb.Spec.ClickHouse) == 0 {
-		wandb.Spec.ClickHouse[appsv2.DefaultInstanceName] = appsv2.ClickHouseSpec{ManagedClickHouse: &appsv2.ManagedClickHouseSpec{Telemetry: appsv2.Telemetry{Enabled: true}}}
-	}
-
 	for key, spec := range wandb.Spec.ClickHouse {
 		if spec.ExternalClickHouse != nil {
 			continue
-		}
-		if spec.ManagedClickHouse == nil {
-			spec.ManagedClickHouse = &appsv2.ManagedClickHouseSpec{Telemetry: appsv2.Telemetry{Enabled: true}}
 		}
 		if spec.ManagedClickHouse.Name == "" {
 			spec.ManagedClickHouse.Name = altinity.DefaultSpecName(wandb.Name, key)
