@@ -3,8 +3,6 @@ package preflight
 import (
 	"context"
 	"fmt"
-	"net"
-	"net/url"
 	"sort"
 	"strings"
 
@@ -16,14 +14,14 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// RunHostnameAndReapplySafetyCheck rejects invalid public hostnames and candidate
-// CRs that would erase an existing deployment's active networking configuration.
+// RunHostnameAndReapplySafetyCheck rejects candidate CRs that would erase an
+// existing deployment's active hostname or networking configuration.
 func RunHostnameAndReapplySafetyCheck(
 	ctx context.Context,
 	spec *apiv2.WeightsAndBiasesSpec,
 	env Env,
 ) Result {
-	if problems := hostnameAndNetworkingProblems(spec); len(problems) > 0 {
+	if problems := reapplyCandidateProblems(spec); len(problems) > 0 {
 		return NewResult(HostnameAndReapplySafetyCheck, OutcomeFail, strings.Join(problems, "; "))
 	}
 	if env.Reader == nil {
@@ -36,7 +34,7 @@ func RunHostnameAndReapplySafetyCheck(
 		// NoMatch: the v2 API isn't installed yet (fresh install), so no live CR can exist.
 		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 			return NewResult(HostnameAndReapplySafetyCheck, OutcomePass,
-				fmt.Sprintf("candidate hostname and networking are valid; no live CR exists at %s", key.String()))
+				fmt.Sprintf("candidate networking is valid; no live CR exists at %s", key.String()))
 		}
 		return NewResult(HostnameAndReapplySafetyCheck, OutcomeUnknown,
 			fmt.Sprintf("read live WeightsAndBiases CR %s: %v", key.String(), err))
@@ -72,49 +70,15 @@ func RunHostnameAndReapplySafetyCheck(
 		fmt.Sprintf("candidate CR does not clear the live hostname or networking configuration at %s", key.String()))
 }
 
-func hostnameAndNetworkingProblems(spec *apiv2.WeightsAndBiasesSpec) []string {
+func reapplyCandidateProblems(spec *apiv2.WeightsAndBiasesSpec) []string {
 	if spec == nil {
 		return []string{"spec is required"}
 	}
 	var problems []string
-	if problem := productionHostnameProblem(spec.Wandb.Hostname); problem != "" {
-		problems = append(problems, problem)
-	}
 	if problem := reapplyNetworkingProblem(spec.Networking); problem != "" {
 		problems = append(problems, problem)
 	}
 	return problems
-}
-
-func productionHostnameProblem(raw string) string {
-	hostname := strings.TrimSpace(raw)
-	if hostname == "" {
-		return "spec.wandb.hostname is required"
-	}
-	if hostname != raw {
-		return "spec.wandb.hostname must not contain leading or trailing whitespace"
-	}
-
-	candidate := hostname
-	if !strings.Contains(candidate, "://") {
-		candidate = "https://" + candidate
-	}
-	parsed, err := url.Parse(candidate)
-	if err != nil || parsed.Hostname() == "" {
-		return "spec.wandb.hostname must be a valid hostname or URL"
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return "spec.wandb.hostname URL scheme must be http or https"
-	}
-
-	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
-	if host == "localhost" {
-		return "spec.wandb.hostname must not use localhost"
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		return "spec.wandb.hostname must not use a loopback address"
-	}
-	return ""
 }
 
 func reapplyNetworkingProblem(networking apiv2.NetworkingSpec) string {

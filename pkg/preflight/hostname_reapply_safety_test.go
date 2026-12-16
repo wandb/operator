@@ -43,10 +43,6 @@ func TestRunHostnameAndReapplySafetyCheckValidatesCandidate(t *testing.T) {
 		contains string
 	}{
 		{name: "missing spec", want: OutcomeFail, contains: "spec is required"},
-		{name: "missing hostname", spec: &apiv2.WeightsAndBiasesSpec{}, want: OutcomeFail, contains: "hostname is required"},
-		{name: "localhost", spec: hostnameSafetySpec("http://localhost:8080"), want: OutcomeFail, contains: "localhost"},
-		{name: "loopback", spec: hostnameSafetySpec("http://127.0.0.1:8080"), want: OutcomeFail, contains: "loopback"},
-		{name: "invalid scheme", spec: hostnameSafetySpec("ftp://wandb.example.com"), want: OutcomeFail, contains: "scheme"},
 		{
 			name: "unknown networking mode",
 			spec: hostnameSafetySpecWithNetworking(apiv2.NetworkingSpec{Mode: "load-balancer"}),
@@ -72,6 +68,17 @@ func TestRunHostnameAndReapplySafetyCheckValidatesCandidate(t *testing.T) {
 				t.Fatalf("result = %s %q, want %s containing %q", result.Outcome, result.Message, tt.want, tt.contains)
 			}
 		})
+	}
+}
+
+func TestRunHostnameAndReapplySafetyCheckAllowsLocalhostOnFreshInstall(t *testing.T) {
+	result := RunHostnameAndReapplySafetyCheck(
+		context.Background(),
+		hostnameSafetySpec("http://localhost:8080"),
+		hostnameSafetyEnv(hostnameSafetyReader(t, nil)),
+	)
+	if result.Outcome != OutcomePass || !strings.Contains(result.Message, "no live CR exists") {
+		t.Fatalf("result = %s %q, want fresh-install pass for hostname policy opt-out", result.Outcome, result.Message)
 	}
 }
 
