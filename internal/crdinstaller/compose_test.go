@@ -171,6 +171,8 @@ func TestComposeIncludesTelemetryGroups(t *testing.T) {
 		"grafanas.grafana.integreatly.org",
 		"grafanadashboards.grafana.integreatly.org",
 		"grafanadatasources.grafana.integreatly.org",
+		"grafanamanifests.grafana.integreatly.org",
+		"grafanasilences.grafana.integreatly.org",
 	} {
 		if !names[name] {
 			t.Errorf("expected telemetry CRD %s to be included", name)

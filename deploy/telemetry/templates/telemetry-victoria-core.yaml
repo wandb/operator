@@ -57,7 +57,7 @@ spec:
   {{- end }}
   image:
     repository: {{ include "telemetry.registryPrefix" . }}victoriametrics/victoria-logs
-    tag: v1.51.0
+    tag: v1.54.0
   retentionPeriod: {{ .Values.retentionPeriod | quote }}
 ---
 apiVersion: operator.victoriametrics.com/v1

@@ -374,7 +374,7 @@ and prefer digest-pinning over the mutable tag.
 - **envtest/e2e**: a local `registry:2` behind htpasswd serving a manifest;
   assert authenticated pull and authenticated image pull. Ambient paths validated
   manually per cloud (documented, not CI-gated).
-- `make lint` + `make test` before completion (per CLAUDE.md); after the
+- `make lint` + `make test` before completion (per AGENTS.md); after the
   `api/v2` edits run `make manifests generate sync-crd-embed`.
 
 ## Implementation plan
