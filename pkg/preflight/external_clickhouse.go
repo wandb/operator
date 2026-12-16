@@ -75,7 +75,7 @@ func runExternalClickHouseCheck(
 	checkName string,
 	expectedReplicated *bool,
 ) Result {
-	v, err := resolveFields(ctx, env.Resolve, map[string]apiv2.ValueOrSecret{
+	fields := map[string]apiv2.ValueOrSecret{
 		"url":         conn.URL,
 		"host":        conn.Host,
 		"httpPort":    conn.HTTPPort,
@@ -86,17 +86,19 @@ func runExternalClickHouseCheck(
 		"password":    conn.Password,
 		"replicated":  conn.Replicated,
 		"clusterName": conn.ClusterName,
-	})
+	}
+	v, err := resolveFields(ctx, env.Resolve, fields)
 	if err != nil {
 		return resolveFailure(checkName, err)
 	}
-	password := v["password"]
+	redactions := clickHouseResolvedSecretValues(fields, v)
+	redactions = append(redactions, v["password"])
 
 	replicated := false
 	if s := strings.TrimSpace(v["replicated"]); s != "" {
 		if replicated, err = strconv.ParseBool(s); err != nil {
 			return NewResult(checkName, OutcomeFail,
-				redact(fmt.Sprintf("replicated %q must be true or false", s), password))
+				redact(fmt.Sprintf("replicated %q must be true or false", s), redactions...))
 		}
 	}
 	if expectedReplicated != nil && replicated != *expectedReplicated {
@@ -109,16 +111,14 @@ func runExternalClickHouseCheck(
 	}
 	if replicated && strings.TrimSpace(v["clusterName"]) == "" {
 		return NewResult(checkName, OutcomeFail,
-			redact("clusterName is required when replicated is true", password))
+			redact("clusterName is required when replicated is true", redactions...))
 	}
 
 	endpoint, err := clickHouseEndpoints(v)
 	if err != nil {
-		return NewResult(checkName, OutcomeFail, redact(err.Error(), password))
+		return NewResult(checkName, OutcomeFail, redact(err.Error(), redactions...))
 	}
-	if endpoint.password != "" {
-		password = endpoint.password
-	}
+	redactions = append(redactions, endpoint.password)
 
 	ctx, cancel := context.WithTimeout(ctx, externalClickHouseTimeout)
 	defer cancel()
@@ -133,7 +133,7 @@ func runExternalClickHouseCheck(
 	rawVersion, err := ch.query(ctx, "SELECT version()", nil)
 	if err != nil {
 		return NewResult(checkName, OutcomeFail,
-			redact(fmt.Sprintf("query %s: %v", endpoint.httpBase.Host, err), password),
+			redact(fmt.Sprintf("query %s: %v", endpoint.httpBase.Host, err), redactions...),
 			WithFailureKind(clickHouseConnectionFailureKind(err)))
 	}
 	if replicated {
@@ -141,23 +141,23 @@ func runExternalClickHouseCheck(
 			map[string]string{"cluster": strings.TrimSpace(v["clusterName"])})
 		if err != nil {
 			return NewResult(checkName, OutcomeFail,
-				redact(fmt.Sprintf("list clusters: %v", err), password),
+				redact(fmt.Sprintf("list clusters: %v", err), redactions...),
 				WithFailureKind(clickHouseConnectionFailureKind(err)))
 		}
 		if n == "0" {
 			return NewResult(checkName, OutcomeFail,
-				redact(fmt.Sprintf("cluster %q is not defined in system.clusters", v["clusterName"]), password))
+				redact(fmt.Sprintf("cluster %q is not defined in system.clusters", v["clusterName"]), redactions...))
 		}
 		if _, err := ch.query(ctx, "SELECT count() FROM system.zookeeper WHERE path = '/'", nil); err != nil {
 			return NewResult(checkName, OutcomeFail,
-				redact(fmt.Sprintf("replicated tables need Keeper/ZooKeeper, which is not reachable: %v", err), password),
+				redact(fmt.Sprintf("replicated tables need Keeper/ZooKeeper, which is not reachable: %v", err), redactions...),
 				WithFailureKind(clickHouseConnectionFailureKind(err)))
 		}
 	}
 	if endpoint.probeNative {
 		if err := probeClickHouseNative(ctx, endpoint.nativeHost, endpoint.nativePort, endpoint.nativeTLS); err != nil {
 			return NewResult(checkName, OutcomeFail,
-				redact(fmt.Sprintf("native protocol port: %v", err), password),
+				redact(fmt.Sprintf("native protocol port: %v", err), redactions...),
 				WithFailureKind(connectFailureKind(err)))
 		}
 	}
@@ -168,6 +168,38 @@ func runExternalClickHouseCheck(
 	}
 	result.Message += fmt.Sprintf("; connector protocol %s; TLS %t", endpoint.protocol, endpoint.tls)
 	return result
+}
+
+func clickHouseResolvedSecretValues(
+	fields map[string]apiv2.ValueOrSecret,
+	resolved map[string]string,
+) []string {
+	redactions := make([]string, 0, len(fields))
+	for name, field := range fields {
+		if field.SecretKeyRef() == nil {
+			continue
+		}
+		value := resolved[name]
+		redactions = append(redactions, value)
+		if name != "url" {
+			continue
+		}
+		u, err := url.Parse(value)
+		if err != nil {
+			continue
+		}
+		redactions = append(redactions, u.Scheme, u.Host, u.Hostname(), u.Port())
+		if u.User != nil {
+			redactions = append(redactions, u.User.Username())
+			if password, ok := u.User.Password(); ok {
+				redactions = append(redactions, password)
+			}
+		}
+		for _, values := range u.Query() {
+			redactions = append(redactions, values...)
+		}
+	}
+	return redactions
 }
 
 type clickHouseEndpointConfig struct {

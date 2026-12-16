@@ -58,6 +58,90 @@ func TestClickHouseError(t *testing.T) {
 	}
 }
 
+func TestRunExternalClickHouseCheckRedactsResolvedSecretFields(t *testing.T) {
+	tests := []struct {
+		name     string
+		conn     apiv2.ClickHouseConnection
+		resolved map[string]string
+	}{
+		{
+			name: "host",
+			conn: apiv2.ClickHouseConnection{
+				URL:        apiv2.ValueOrSecret{Value: "https://public.example:8443"},
+				Host:       apiv2.ValueFromSecret("clickhouse", "host", false),
+				HTTPPort:   apiv2.ValueOrSecret{Value: "8443"},
+				HTTPScheme: apiv2.ValueOrSecret{Value: "https"},
+			},
+			resolved: map[string]string{"host": "secret-host.internal"},
+		},
+		{
+			name: "HTTP port",
+			conn: apiv2.ClickHouseConnection{
+				Host:     apiv2.ValueOrSecret{Value: "public.example"},
+				HTTPPort: apiv2.ValueFromSecret("clickhouse", "http-port", false),
+			},
+			resolved: map[string]string{"http-port": "secret-port"},
+		},
+		{
+			name: "HTTP scheme",
+			conn: apiv2.ClickHouseConnection{
+				Host:       apiv2.ValueOrSecret{Value: "public.example"},
+				HTTPPort:   apiv2.ValueOrSecret{Value: "8443"},
+				HTTPScheme: apiv2.ValueFromSecret("clickhouse", "http-scheme", false),
+			},
+			resolved: map[string]string{"http-scheme": "secret-scheme"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resolve := func(_ context.Context, value apiv2.ValueOrSecret) (string, error) {
+				if ref := value.SecretKeyRef(); ref != nil {
+					return tt.resolved[ref.Key], nil
+				}
+				return value.Value, nil
+			}
+			got := RunExternalClickHouseCheck(context.Background(), &tt.conn, Env{Resolve: resolve})
+			if got.Outcome != OutcomeFail {
+				t.Fatalf("outcome = %q (%s), want fail", got.Outcome, got.Message)
+			}
+			for _, secret := range tt.resolved {
+				if strings.Contains(got.Message, secret) {
+					t.Errorf("message %q disclosed resolved Secret value %q", got.Message, secret)
+				}
+			}
+			if !strings.Contains(got.Message, "***") {
+				t.Errorf("message %q does not show redaction", got.Message)
+			}
+		})
+	}
+}
+
+func TestClickHouseResolvedSecretValuesIncludesURLComponents(t *testing.T) {
+	fields := map[string]apiv2.ValueOrSecret{
+		"url": apiv2.ValueFromSecret("clickhouse", "url", false),
+	}
+	resolved := map[string]string{
+		"url": "clickhouse://secret-user:secret-password@secret-host.internal:19440/wandb?protocol=secret-protocol&tls=true",
+	}
+	got := clickHouseResolvedSecretValues(fields, resolved)
+	for _, want := range []string{
+		resolved["url"], "clickhouse", "secret-user", "secret-password", "secret-host.internal", "19440", "secret-protocol", "true",
+	} {
+		if !containsClickHouseString(got, want) {
+			t.Errorf("redactions = %q, want %q", got, want)
+		}
+	}
+}
+
+func containsClickHouseString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
 func TestExternalClickHouseVariantsResolveReplicatedBeforeSelecting(t *testing.T) {
 	requests := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
