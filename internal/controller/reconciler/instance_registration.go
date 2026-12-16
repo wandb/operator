@@ -97,7 +97,7 @@ func registrationTargets(obj client.Object) serviceInventory {
 }
 
 // Establish a GC edge only once the API server actually enforces the DELETE guard.
-func bindInstance(ctx context.Context, c client.Client, w *v2.WeightsAndBiases, i Instance) error {
+func activateInstance(ctx context.Context, c client.Client, w *v2.WeightsAndBiases, i Instance) error {
 	if !slices.Contains(w.Finalizers, CleanupFinalizer) || i.GetUID() == "" || summaryFor(w, i.id()).Ref.UID != i.GetUID() {
 		return fmt.Errorf("missing registration or W&B finalizer for %s", i.id())
 	}
@@ -115,6 +115,13 @@ func bindInstance(ctx context.Context, c client.Client, w *v2.WeightsAndBiases, 
 	}
 	i.Inputs.BoundUID = i.GetUID()
 	i.Inputs.Phase = v2.InstanceActive
+	return nil
+}
+
+func bindInstance(ctx context.Context, c client.Client, w *v2.WeightsAndBiases, i Instance) error {
+	if err := activateInstance(ctx, c, w, i); err != nil {
+		return err
+	}
 	if i.State.Adopted {
 		return nil
 	}

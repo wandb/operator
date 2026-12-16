@@ -216,6 +216,21 @@ func TestBetaInstanceTransfer(t *testing.T) {
 			require.Empty(t, other.Labels)
 			if policy == v2.DetachOnDelete {
 				check()
+				replacement := recreateInstallation(t, c, w)
+				require.NoError(t, reconcileInstances(ctx, c, replacement, nil))
+				require.NoError(t, CheckInstanceDeletion(ctx, c, replacement))
+				for id, original := range registeredInstances(w) {
+					s := summaryFor(replacement, id)
+					require.Equal(t, original.Ref.UID, s.Ref.UID)
+					require.Empty(t, s.Release)
+					i, err := runService(t, c, replacement, id)
+					require.NoError(t, err)
+					require.True(t, i.State.Adopted)
+					require.Empty(t, i.State.Released)
+					require.Equal(t, replacement.UID, i.Inputs.InstallationUID)
+					require.True(t, metav1.IsControlledBy(i.Object, replacement))
+				}
+				check()
 				return
 			}
 			for o := range ownerByResource {

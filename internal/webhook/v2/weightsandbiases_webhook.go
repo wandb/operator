@@ -43,6 +43,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -51,9 +52,10 @@ import (
 
 // SetupWeightsAndBiasesWebhookWithManager registers the webhook for WeightsAndBiases in the manager.
 func SetupWeightsAndBiasesWebhookWithManager(mgr ctrl.Manager) error {
-	mgr.GetWebhookServer().Register("/validate-instance-retention", &admission.Webhook{Handler: instanceDeleteGuard{reader: mgr.GetAPIReader()}})
+	reader := mgr.GetAPIReader()
+	mgr.GetWebhookServer().Register("/validate-instance-retention", &admission.Webhook{Handler: instanceDeleteGuard{reader: reader}})
 	return ctrl.NewWebhookManagedBy(mgr).For(&appsv2.WeightsAndBiases{}).
-		WithValidator(&WeightsAndBiasesCustomValidator{}).
+		WithValidator(&WeightsAndBiasesCustomValidator{reader: reader, scheme: mgr.GetScheme()}).
 		WithDefaulter(&WeightsAndBiasesCustomDefaulter{}).
 		Complete()
 }
@@ -173,7 +175,8 @@ func (d *WeightsAndBiasesCustomDefaulter) Default(ctx context.Context, obj runti
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type WeightsAndBiasesCustomValidator struct {
-	// TODO(user): Add more fields as needed for validation
+	reader client.Reader
+	scheme *runtime.Scheme
 }
 
 var _ webhook.CustomValidator = &WeightsAndBiasesCustomValidator{}
@@ -187,7 +190,7 @@ func (v *WeightsAndBiasesCustomValidator) ValidateCreate(ctx context.Context, ob
 	}
 	log.Info("Validation for WeightsAndBiases upon creation", "name", wandb.GetName())
 
-	return validateSpec(ctx, wandb, nil)
+	return v.validateSpec(ctx, wandb, nil)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type WeightsAndBiases.
@@ -208,7 +211,7 @@ func (v *WeightsAndBiasesCustomValidator) ValidateUpdate(ctx context.Context, ol
 
 	log.Info("validate V2 update", "name", newWandb.Name)
 
-	if specWarnings, err = validateSpec(ctx, newWandb, oldWandb); err != nil {
+	if specWarnings, err = v.validateSpec(ctx, newWandb, oldWandb); err != nil {
 		return specWarnings, err
 	}
 	changeWarnings, err = validateChanges(ctx, newWandb, oldWandb)
@@ -372,7 +375,7 @@ func applyManagedServiceAccountDefaults(serviceAccount *appsv2.ManagedServiceAcc
 
 // validateSpec validates the (already defaulted) spec. oldWandb is nil on
 // create; update rules use it to skip values unchanged from the stored object.
-func validateSpec(_ context.Context, newWandb, oldWandb *appsv2.WeightsAndBiases) (admission.Warnings, error) {
+func (v *WeightsAndBiasesCustomValidator) validateSpec(ctx context.Context, newWandb, oldWandb *appsv2.WeightsAndBiases) (admission.Warnings, error) {
 	var allErrors field.ErrorList
 	var warnings admission.Warnings
 
@@ -392,6 +395,9 @@ func validateSpec(_ context.Context, newWandb, oldWandb *appsv2.WeightsAndBiases
 	allErrors = append(allErrors, supportBundleErrors...)
 	warnings = append(warnings, supportBundleWarnings...)
 
+	if len(allErrors) == 0 {
+		allErrors = v.validateReattachment(ctx, newWandb, oldWandb)
+	}
 	if len(allErrors) == 0 {
 		return warnings, nil
 	}

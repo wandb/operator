@@ -12,8 +12,9 @@ an explicit registration by UID because Kubernetes cannot connect owners
 and dependents across namespaces.
 
 **Detach** removes the link from W&B to the instance. The inactive instance
-keeps its service, credentials, configuration and claim inventory. **Purge**
-orders deletion by dependency and removes the empty instance last.
+keeps its service, credentials, configuration and claim inventory. A replacement
+installation can [reattach the retained instances](#recovery-after-detach).
+**Purge** orders deletion by dependency and removes the empty instance last.
 [Two admission guards](#deletion-sequence) keep Kubernetes garbage collection
 (GC) from bypassing these decisions. The [admission comparison](retention_alternatives.md)
 describes the tradeoffs and an earlier GC experiment.
@@ -324,11 +325,67 @@ starts, recover with a migration-aware manager and keep both guards in place.
 
 ### Recovery after detach
 
-A detached instance preserves its own UID, original installation UID,
-key and resource inventory. Recreating a same-name W&B installation does
-not grant access to retained resources. Explicit readoption and permanent
-decommissioning still need a supported procedure. A retained instance can
-block namespace teardown.
+Recreate the `WeightsAndBiases` CR with the **same name and namespace** and
+the **previous W&B UID** in the `weightsandbiases.apps.wandb.com/adopt-from-uid`
+annotation. Kubernetes assigns the replacement a new UID. Reusing the name
+alone leaves the retained instances detached.
+
+1. Start with the original installation manifest. Keep the service keys,
+   managed or external modes, resource names, namespaces and object store
+   dependencies. Keep the original sizing for recovery. Restore any
+   customer-supplied Secrets the installation needs.
+2. Check that the old W&B CR is gone and the instances have finished detaching.
+   For example, inspect a retained MySQL instance with the command below.
+   The output should show the old W&B UID, `Detach` and `detach`. Verify the
+   same source UID on the other retained instances.
+
+   ```sh
+   kubectl -n wandb get mysqlinstance wandb-mysql \
+     -o jsonpath='{.spec.installationUID}{" "}{.spec.phase}{" "}{.status.released}{"\n"}'
+   ```
+
+3. Add the annotation to the original manifest and apply it. The following
+   example shows just the metadata. Replace the example UID with the value
+   from step 2. Omit server-managed metadata and status.
+
+   ```yaml
+   metadata:
+     name: wandb
+     namespace: wandb
+     annotations:
+       weightsandbiases.apps.wandb.com/adopt-from-uid: "<previous-wandb-uid>"
+   ```
+
+4. Wait for the instance summaries on W&B to report ready. Verify that
+   each `ref.uid` matches the original instance UID and that the application
+   can read existing data. You can then remove the annotation. Use the
+   replacement's UID for a future recovery.
+
+The initial request must resolve every requested instance to a detached
+instance from that installation. Leave out optional services that were
+purged or that you want to provision later. Add them after recovery. Moving
+an installation or renaming its instances requires a separate migration.
+
+[Admission](../../../internal/webhook/v2/instance_retention.go) checks the
+live objects before accepting the request. The [registration
+path](../../../internal/controller/reconciler/instance_reattachment.go) repeats
+the checks, records all instance UIDs in W&B status as `Reattaching`, and
+restores the bindings in dependency order. During this step, admission
+blocks parent deletion and changes to the request or infrastructure settings.
+The operator confirms DELETE protection before restoring each same-namespace
+owner reference. Cross-namespace instances regain their explicit binding
+and Argo CD tracking. The provider resources retain their existing owners.
+
+If interrupted, reconciliation resumes from the recorded UIDs. It clears
+the release acknowledgment only after persisting the new owner and
+installation UID. The typed controller waits for resolved configuration
+before reconciling. The original resource inventory and Redis topology
+survive, including standalone Redis adopted during a beta upgrade.
+
+This procedure covers infrastructure instances. Installation-wide manifest
+Secrets have the [separate retention limitations](#which-resources-follow-the-policy)
+described above. Permanent decommissioning of detached instances still needs
+a supported procedure. A retained instance can block namespace teardown.
 
 Endpoint failures block admission. Removing the webhook configuration
 exposes attached instances to GC. Keep the guards in place while attached

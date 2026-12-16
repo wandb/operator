@@ -2,7 +2,10 @@ package v2
 
 import corev1 "k8s.io/api/core/v1"
 
-const InstanceRetired = "Retired"
+const (
+	InstanceRetired     = "Retired"
+	InstanceReattaching = "Reattaching"
+)
 
 // ConnectionKey resolves one key in the operator-generated Secret without
 // exposing the customer's input or persisting a selector per field.

@@ -168,10 +168,25 @@ func projectInstance(w *v2.WeightsAndBiases, i Instance) bool {
 	return s.Ready
 }
 
+// Register stores before consumers so even a partially configured installation
+// records the store UID its consumers depend on.
+func registrationOrder(plan map[string]Instance) []string {
+	keys := slices.Sorted(maps.Keys(plan))
+	slices.SortStableFunc(keys, func(a, b string) int {
+		return strings.Compare(plan[a].Inputs.ObjectStoreKey, plan[b].Inputs.ObjectStoreKey)
+	})
+	return keys
+}
+
 // Reserve names before creating service instances. A restart between creation
 // and recording the UID can resume only with the original creation token.
 func reconcileInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBiases, m *manifest.Manifest) error {
 	plan := instancePlan(w, m)
+	if _, requested := w.Annotations[AdoptFromUID]; requested && needsReattachment(w) {
+		if err := reattachInstances(ctx, c, w, plan); err != nil {
+			return err
+		}
+	}
 	before := w.Status.DeepCopy()
 	// Keep retired identities for cleanup without serving stale connection data.
 	for id, summary := range registeredInstances(w) {
@@ -187,7 +202,7 @@ func reconcileInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBi
 			setSummary(w, id, summary)
 		}
 	}
-	keys := slices.Sorted(maps.Keys(plan))
+	keys := registrationOrder(plan)
 	for _, id := range keys {
 		want := plan[id]
 		summary := summaryFor(w, id)
@@ -205,10 +220,6 @@ func reconcileInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBi
 		return err
 	}
 	before = w.Status.DeepCopy()
-	// Register stores first so deletion remains safe even if manifest resolution fails.
-	slices.SortStableFunc(keys, func(a, b string) int {
-		return strings.Compare(plan[a].Inputs.ObjectStoreKey, plan[b].Inputs.ObjectStoreKey)
-	})
 	for _, id := range keys {
 		summary := summaryFor(w, id)
 		if m == nil && summary.Ref.UID != "" && summary.Ref.CreationID == "" {
@@ -340,6 +351,9 @@ func releaseInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBias
 // CheckInstanceDeletion rejects a partial beta migration before Kubernetes can
 // start foreground garbage collection. Use the live instance, including retired keys.
 func CheckInstanceDeletion(ctx context.Context, reader client.Reader, w *v2.WeightsAndBiases) error {
+	if Reattaching(w) {
+		return fmt.Errorf("waiting for instance reattachment")
+	}
 	plan := instancePlan(w, nil)
 	registered := registeredInstances(w)
 	if len(registered) > 0 && !slices.Contains(w.Finalizers, CleanupFinalizer) {
