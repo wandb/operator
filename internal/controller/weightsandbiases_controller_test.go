@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -29,8 +30,10 @@ var manifestsDir, _ = filepath.Abs("../../hack/testing-manifests/server-manifest
 var manifestsRepository = fmt.Sprintf("file://%s", manifestsDir)
 
 var _ = Describe("WeightsAndBiases Controller V2", func() {
+	// Protected MySQL instances outlive their parent in envtest, which does not run GC.
+	var WandbName string
+	BeforeEach(func() { WandbName = "test-wandb-v2-" + rand.String(6) })
 	const (
-		WandbName      = "test-wandb-v2"
 		WandbNamespace = "default"
 		timeout        = time.Second * 10
 		interval       = time.Millisecond * 250
@@ -56,23 +59,6 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 		// in the envtest setup, so garbage collection doesn't cascade. Without
 		// this explicit pass, Applications from earlier It blocks leak into the
 		// next test's namespace and break assertions that count them.
-		redis := &apiv2.RedisInstance{ObjectMeta: metav1.ObjectMeta{Name: WandbName + "-redis", Namespace: WandbNamespace}}
-		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, redis))).To(Succeed())
-		if err := k8sClient.Get(ctx, wandbLookupKey, wandb); err == nil {
-			for _, kind := range []string{"MySQLInstance", "ObjectStoreInstance", "ClickHouseInstance", "BufstreamInstance"} {
-				for _, summary := range v2.InstanceSummaries(wandb, kind) {
-					ref := summary.Ref
-					if ref.UID == "" {
-						continue
-					}
-					instance := v2.NewInstance(kind)
-					key := client.ObjectKey{Name: ref.Name, Namespace: ref.Namespace}
-					if err := k8sClient.Get(ctx, key, instance); err == nil && instance.GetUID() == ref.UID {
-						Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, instance))).To(Succeed())
-					}
-				}
-			}
-		}
 		appList := &apiv2.ApplicationList{}
 		if err := k8sClient.List(ctx, appList, client.InNamespace(WandbNamespace)); err == nil {
 			for i := range appList.Items {
@@ -171,6 +157,17 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 			Expect(k8sClient.Get(ctx, wandbLookupKey, wandb)).Should(Succeed())
 
 			Expect(utils.ContainsString(wandb.GetFinalizers(), "wandb.apps.wandb.com/cleanup")).Should(BeTrue())
+
+			By("Checking that the registered MySQL instance is attached and protected")
+			ref := wandb.Status.MySQLStatus[apiv2.DefaultInstanceName].Ref
+			Expect(ref.UID).NotTo(BeEmpty())
+			db := &apiv2.MySQLInstance{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, db)).To(Succeed())
+			Expect(db.UID).To(Equal(ref.UID))
+			Expect(db.Spec.BoundUID).To(Equal(ref.UID))
+			Expect(db.Spec.Phase).To(Equal(apiv2.InstanceActive))
+			Expect(metav1.IsControlledBy(db, wandb)).To(BeTrue())
+			Expect(k8sClient.Delete(ctx, db, client.DryRunAll)).To(MatchError(ContainSubstring(v2.InstanceAdmissionDenied)))
 		})
 
 		It("Should create a MySQL init job when deployment type is moco", func() {

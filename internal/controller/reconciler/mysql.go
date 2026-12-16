@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	mocov1beta2 "github.com/cybozu-go/moco/api/v1beta2"
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/internal/controller/infra/managed/mysql/moco"
@@ -20,95 +19,44 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
-func managedMysqlWriteState(
-	ctx context.Context,
-	client client.Client,
-	owner client.Object,
-	wandb *apiv2.WeightsAndBiases,
-	spec *apiv2.ManagedMysqlSpec,
-	mfst manifest.Manifest,
-) []metav1.Condition {
-	var specNamespacedName = managedMysqlSpecNamespacedName(spec)
-	logger := ctrl.LoggerFrom(ctx)
-
-	dbPasswordSecret := &corev1.Secret{}
-	err := client.Get(ctx, types.NamespacedName{Name: fmt.Sprintf("%s-%s", specNamespacedName.Name, "db-password"), Namespace: specNamespacedName.Namespace}, dbPasswordSecret)
+func managedMysqlWriteState(ctx context.Context, c client.Client, db *apiv2.MySQLInstance) []metav1.Condition {
+	desired, confMap, err := moco.ToMocoMySQLClusterSpec(db, c.Scheme())
 	if err != nil {
-		if errors.IsNotFound(err) {
-			dbPasswordSecret.Name = fmt.Sprintf("%s-%s", specNamespacedName.Name, "db-password")
-			dbPasswordSecret.Namespace = specNamespacedName.Namespace
-			userPassword, err := utils.GenerateRandomPassword(32)
-			if err != nil {
-				logger.Error(err, "failed to generate random password")
-				return []metav1.Condition{
-					{
-						Type:   common.ReconciledType,
-						Status: metav1.ConditionFalse,
-						Reason: common.ControllerErrorReason,
-					},
-				}
-			}
-			rootPassword, err := utils.GenerateRandomPassword(32)
-			if err != nil {
-				logger.Error(err, "failed to generate random password")
-				return []metav1.Condition{
-					{
-						Type:   common.ReconciledType,
-						Status: metav1.ConditionFalse,
-						Reason: common.ControllerErrorReason,
-					},
-				}
-			}
-
-			dbPasswordSecret.Labels = moco.BuildWandbMysqlLabels(wandb)
-			dbPasswordSecret.Data = map[string][]byte{
-				"rootUser":     []byte("root"),
-				"rootPassword": []byte(rootPassword),
-				"rootHost":     []byte("%"),
-				"password":     []byte(userPassword),
-			}
-			if err = common.SetInstanceController(owner, client.Scheme(), dbPasswordSecret); err != nil {
-				return instanceError(err)
-			}
-			if err = client.Create(ctx, dbPasswordSecret); err != nil {
-				logger.Error(err, "failed to create db password secret")
-				return []metav1.Condition{
-					{
-						Type:   common.ReconciledType,
-						Status: metav1.ConditionFalse,
-						Reason: common.ApiErrorReason,
-					},
-				}
-			}
-		} else {
-			logger.Error(err, "failed to retrieve db password secret")
-			return []metav1.Condition{
-				{
-					Type:   common.ReconciledType,
-					Status: metav1.ConditionFalse,
-					Reason: common.ApiErrorReason,
-				},
-			}
-		}
-	}
-
-	var desired *mocov1beta2.MySQLCluster
-	var confMap *corev1.ConfigMap
-	desired, confMap, err = moco.ToMocoMySQLClusterSpec(ctx, *spec, wandb, client.Scheme(), mfst)
-	if err != nil {
-		logger.Error(err, "failed to translate moco spec")
-		return []metav1.Condition{
-			{
-				Type:   common.ReconciledType,
-				Status: metav1.ConditionFalse,
-				Reason: common.ControllerErrorReason,
-			},
-		}
-	}
-	if err := common.SetInstanceController(owner, client.Scheme(), desired, confMap); err != nil {
 		return instanceError(err)
 	}
-	return moco.WriteState(ctx, client, specNamespacedName, desired, confMap)
+
+	pw := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: db.Name + "-db-password", Namespace: db.Namespace}}
+	err = c.Get(ctx, client.ObjectKeyFromObject(pw), pw)
+	if err != nil && !errors.IsNotFound(err) {
+		ctrl.LoggerFrom(ctx).Error(err, "failed to retrieve db password secret")
+		return []metav1.Condition{{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.ApiErrorReason}}
+	}
+	if errors.IsNotFound(err) {
+		userPassword, err := utils.GenerateRandomPassword(32)
+		if err != nil {
+			return instanceError(err)
+		}
+		rootPassword, err := utils.GenerateRandomPassword(32)
+		if err != nil {
+			return instanceError(err)
+		}
+		pw.Labels = moco.InstanceLabels(db)
+		pw.Data = map[string][]byte{
+			"rootUser":     []byte("root"),
+			"rootPassword": []byte(rootPassword),
+			"rootHost":     []byte("%"),
+			"password":     []byte(userPassword),
+		}
+		if err := common.SetInstanceController(db, c.Scheme(), pw); err != nil {
+			return instanceError(err)
+		}
+		if err := c.Create(ctx, pw); err != nil {
+			ctrl.LoggerFrom(ctx).Error(err, "failed to create db password secret")
+			return []metav1.Condition{{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.ApiErrorReason}}
+		}
+	}
+
+	return moco.WriteState(ctx, c, db, desired, confMap)
 }
 
 func managedMysqlSpecNamespacedName(spec *apiv2.ManagedMysqlSpec) types.NamespacedName {

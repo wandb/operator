@@ -3,6 +3,7 @@ package reconciler
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	v2 "github.com/wandb/operator/api/v2"
@@ -17,6 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -25,42 +27,120 @@ const (
 	redisStandalone = "Standalone"
 	redisSentinel   = "Sentinel"
 	redisExternal   = "External"
-	redisOwnerUID   = "weightsandbiases.apps.wandb.com/redis-uid"
 )
 
 type redisService struct {
 	client.Client
 	instance *v2.RedisInstance
-	parent   *v2.WeightsAndBiases
-	release  v2.OnDeletePolicy
 	live     map[string]client.Object
 }
 
-func ReconcileRedis(ctx context.Context, c client.Client, i *v2.RedisInstance) (time.Duration, error) {
-	valid := i.Namespace == i.Spec.InstallationNamespace
-	if spec := i.Spec.Managed; spec != nil {
-		valid = spec.Name == i.Name && spec.Namespace == i.Namespace
-	}
-	return reconcileInstance(ctx, c, redisInstance(i), valid, planRedis, func(w *v2.WeightsAndBiases, release v2.OnDeletePolicy) instanceOperations {
-		return &redisService{Client: c, instance: i, parent: w, release: release, live: map[string]client.Object{}}
-	})
-}
-
-func (s *redisService) discoverAndAdopt(ctx context.Context) error {
-	if err := s.discover(ctx); err != nil {
-		return err
-	}
-	if !s.instance.Status.Adopted {
-		return s.adopt(ctx)
-	}
-	return nil
-}
-
-func (s *redisService) sync(ctx context.Context) (time.Duration, error) {
-	i := s.instance
-	if i.Spec.Managed != nil && len(i.Spec.Images) == 0 {
+func ReconcileRedis(ctx context.Context, c client.Client, i *v2.RedisInstance, storage client.Reader) (time.Duration, error) {
+	if !i.DeletionTimestamp.IsZero() || i.Status.Released != "" || i.Spec.Phase == "" || i.Spec.Phase == v2.InstanceRetired {
 		return 0, nil
 	}
+	if !validInstanceBinding(i) {
+		return 0, fmt.Errorf("invalid Redis binding for %s", client.ObjectKeyFromObject(i))
+	}
+	state := &i.Status.InstanceStatus
+	before := state.DeepCopy()
+	topology := i.Status.Topology
+	if state.Resources == nil {
+		state.Resources = map[string]types.UID{}
+	}
+	s := redisService{Client: c, instance: i, live: map[string]client.Object{}}
+	var delay time.Duration
+	var err error
+	switch i.Spec.Phase {
+	case v2.InstanceAdoptBeta:
+		if !state.Adopted {
+			err = s.adopt(ctx)
+		}
+	case v2.InstanceDetach:
+		err = detachInstance(ctx, c, i, state)
+	case v2.InstancePurge:
+		delay, err = s.purge(ctx)
+	case v2.InstanceActive:
+		if i.Spec.Configured {
+			delay, err = s.sync(ctx, storage)
+		}
+	default:
+		return 0, fmt.Errorf("unknown Redis phase %q", i.Spec.Phase)
+	}
+	// Topology is outside InstanceStatus and must be persisted in the same update.
+	if i.Status.Topology != topology {
+		before = nil
+	}
+	return finishInstance(ctx, c, i, state, before, delay, err)
+}
+
+func redisConnectionName(i *v2.RedisInstance) string {
+	if i.Spec.Managed == nil {
+		return externalredis.ConnectionSecretNameFor(i.Spec.Key)
+	}
+	return opstree.CreateNsNameBuilder(client.ObjectKeyFromObject(i)).ConnectionName()
+}
+
+func redisInventory(i *v2.RedisInstance) serviceInventory {
+	var inv serviceInventory
+	if i.Spec.Managed != nil {
+		n := opstree.CreateNsNameBuilder(client.ObjectKeyFromObject(i))
+		inv.root(&sentinel.RedisSentinel{}, n.SentinelName())
+		inv.root(&replication.RedisReplication{}, n.ReplicationName())
+		inv.root(&redis.Redis{}, n.StandaloneName())
+	}
+	inv.add(&corev1.Secret{}, redisConnectionName(i))
+	if i.Spec.Managed == nil {
+		inv.add(&corev1.Secret{}, inputSecretName(i))
+	}
+	return inv
+}
+
+func (s *redisService) sync(ctx context.Context, storage client.Reader) (time.Duration, error) {
+	i := s.instance
+	i.Status.ConnectionSecretRef = nil
+	if i.Spec.Managed == nil {
+		resources := &serviceClient{Client: s.Client, owner: i, state: &i.Status.InstanceStatus}
+		if err := resources.allow(redisInventory(i)); err != nil {
+			return 0, err
+		}
+		i.Status.Topology = redisExternal
+		cond := externalredis.WriteState(ctx, resources, i)
+		if !meta.IsStatusConditionFalse(cond, common.ReconciledType) {
+			i.Status.ConnectionSecretRef = &corev1.LocalObjectReference{Name: redisConnectionName(i)}
+		}
+		externalStatus(&i.Status.InstanceStatus, i.Generation, cond, i.Status.ConnectionSecretRef != nil)
+		if !i.Status.Ready {
+			return 5 * time.Second, nil
+		}
+		return time.Minute, nil
+	}
+	if len(i.Spec.Images) == 0 {
+		return 0, fmt.Errorf("missing resolved Redis images for %s", i.Name)
+	}
+	// Adoption is the only path that may select standalone. Fresh services always use Sentinel.
+	topology := i.Status.Topology
+	switch topology {
+	case redisStandalone:
+		if !i.Status.Adopted || i.Status.Resources["Redis/"+i.Name] == "" {
+			return 0, fmt.Errorf("unverified standalone Redis instance %s", i.Name)
+		}
+	case "":
+		if i.Status.Adopted || i.Status.Resources["Redis/"+i.Name] != "" {
+			return 0, fmt.Errorf("missing topology for existing Redis instance %s", i.Name)
+		}
+		topology = redisSentinel
+	case redisSentinel:
+	default:
+		return 0, fmt.Errorf("invalid managed Redis topology %q", topology)
+	}
+	if err := s.load(ctx, topology, nil); err != nil {
+		return 0, err
+	}
+	if err := s.claims(ctx, topology, storage); err != nil {
+		return 0, err
+	}
+	i.Status.Topology = topology
 	if pending, err := s.waitForRedisResize(ctx); err != nil {
 		return 0, err
 	} else if pending {
@@ -73,24 +153,15 @@ func (s *redisService) sync(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	name := s.connectionName()
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s.parent.Namespace, Name: name}, Type: corev1.SecretTypeOpaque, StringData: data}
-	if i.Namespace == secret.Namespace {
-		if err := ctrl.SetControllerReference(i, secret, s.Scheme()); err != nil {
-			return 0, err
-		}
-	} else {
-		secret.Annotations = map[string]string{redisOwnerUID: string(i.UID)}
+	name := redisConnectionName(i)
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: i.Namespace, Name: name}, Type: corev1.SecretTypeOpaque, StringData: data}
+	if err := ctrl.SetControllerReference(i, secret, s.Scheme()); err != nil {
+		return 0, err
 	}
 	if err := s.apply(ctx, "Secret", secret); err != nil {
 		return 0, err
 	}
 	i.Status.ConnectionSecretRef = &corev1.LocalObjectReference{Name: name}
-	if i.Spec.Managed == nil {
-		i.Status.Ready = true
-		i.Status.State = common.HealthyState
-		return time.Minute, nil
-	}
 	conditions, err := opstree.Observe(ctx, s.Client, i)
 	if err != nil {
 		return 0, err
@@ -109,30 +180,32 @@ func (s *redisService) sync(ctx context.Context) (time.Duration, error) {
 	return time.Minute, nil
 }
 
-func (s *redisService) connectionName() string {
-	if s.instance.Spec.Managed == nil {
-		return externalredis.ConnectionSecretNameFor(s.instance.Spec.Key)
+// Only transfer and purge need all possible roots. Active reconciles read the
+// selected topology once and reuse those objects for resize and provisioning.
+func (s *redisService) load(ctx context.Context, topology string, legacy *v2.WeightsAndBiases) error {
+	i := s.instance
+	for _, target := range redisInventory(i).targets {
+		obj := target.obj
+		gvk, err := s.GroupVersionKindFor(obj)
+		if err != nil {
+			return err
+		}
+		if target.root && (topology == redisSentinel && gvk.Kind == "Redis" || topology == redisStandalone && gvk.Kind != "Redis") {
+			continue
+		}
+		obj.SetNamespace(i.Namespace)
+		if err := s.lookup(ctx, gvk.Kind, obj, legacy); err != nil {
+			return err
+		}
 	}
-	return opstree.CreateNsNameBuilder(client.ObjectKeyFromObject(s.instance)).ConnectionName()
+	return nil
 }
 
-func (s *redisService) discover(ctx context.Context) error {
-	i := s.instance
-	if i.Spec.Managed != nil {
-		n := opstree.CreateNsNameBuilder(client.ObjectKeyFromObject(i))
-		if err := s.lookup(ctx, "Redis", n.StandaloneNsName(), &redis.Redis{}); err != nil {
-			return err
-		}
-		if err := s.lookup(ctx, "RedisReplication", n.ReplicationNsName(), &replication.RedisReplication{}); err != nil {
-			return err
-		}
-		if err := s.lookup(ctx, "RedisSentinel", n.SentinelNsName(), &sentinel.RedisSentinel{}); err != nil {
-			return err
-		}
-	}
-	if err := s.lookup(ctx, "Secret", client.ObjectKey{Namespace: s.parent.Namespace, Name: s.connectionName()}, &corev1.Secret{}); err != nil {
+func (s *redisService) discover(ctx context.Context, legacy *v2.WeightsAndBiases) error {
+	if err := s.load(ctx, "", legacy); err != nil {
 		return err
 	}
+	i := s.instance
 	selected := i.Status.Topology
 	standalone := s.live["Redis"] != nil
 	ha := s.live["RedisReplication"] != nil || s.live["RedisSentinel"] != nil
@@ -147,7 +220,7 @@ func (s *redisService) discover(ctx context.Context) error {
 		selected = redisSentinel
 	case selected == "":
 		if s.live["Secret"] != nil {
-			return fmt.Errorf("missing Redis provider for existing connection %s", s.connectionName())
+			return fmt.Errorf("missing Redis provider for existing connection %s", redisConnectionName(i))
 		}
 		selected = redisSentinel
 	}
@@ -155,7 +228,7 @@ func (s *redisService) discover(ctx context.Context) error {
 		return fmt.Errorf("unexpected Redis topology change from %s to %s", i.Status.Topology, selected)
 	}
 	if selected != redisExternal {
-		if err := s.claims(ctx, selected); err != nil {
+		if err := s.claims(ctx, selected, nil); err != nil {
 			return err
 		}
 	}
@@ -163,13 +236,14 @@ func (s *redisService) discover(ctx context.Context) error {
 	return nil
 }
 
-func (s *redisService) lookup(ctx context.Context, kind string, key client.ObjectKey, obj client.Object) error {
+func (s *redisService) lookup(ctx context.Context, kind string, obj client.Object, legacy *v2.WeightsAndBiases) error {
+	key := client.ObjectKeyFromObject(obj)
 	i := s.instance
 	id := kind + "/" + key.Name
 	expected := i.Status.Resources[id]
 	err := s.Get(ctx, key, obj)
 	if apierrors.IsNotFound(err) {
-		if expected != "" && s.release != v2.PurgeOnDelete {
+		if expected != "" && i.Spec.Phase != v2.InstancePurge {
 			return fmt.Errorf("recorded %s %s disappeared", kind, key)
 		}
 		return nil
@@ -180,17 +254,16 @@ func (s *redisService) lookup(ctx context.Context, kind string, key client.Objec
 	if expected != "" && expected != obj.GetUID() {
 		return fmt.Errorf("%s %s was replaced", kind, key)
 	}
-	if obj.GetDeletionTimestamp() != nil && s.release != v2.PurgeOnDelete {
+	if obj.GetDeletionTimestamp() != nil && i.Spec.Phase != v2.InstancePurge {
 		return fmt.Errorf("%s %s is terminating", kind, key)
 	}
-	refs := obj.GetOwnerReferences()
-	owned := len(refs) == 1 && refs[0].UID == i.UID
-	if kind == "Secret" && key.Namespace != i.Namespace {
-		owned = len(refs) == 0 && obj.GetAnnotations()[redisOwnerUID] == string(i.UID)
+	ref := metav1.GetControllerOf(obj)
+	owned := soleOwner(obj, i.UID) && ref != nil && ref.Name == i.Name && ref.Kind == "RedisInstance" && ref.APIVersion == v2.GroupVersion.String()
+	if !owned && (legacy == nil || !legacyInstallationOwner(obj, legacy)) {
+		return fmt.Errorf("unverified %s %s", kind, key)
 	}
-	beta := !i.Status.Adopted && len(refs) == 1 && refs[0].UID == s.parent.UID && refs[0].Kind == "WeightsAndBiases" && key.Namespace == s.parent.Namespace
-	if !owned && !beta {
-		return fmt.Errorf("refusing to adopt foreign %s %s", kind, key)
+	if kind == "Secret" && key.Name == inputSecretName(i) {
+		kind = "InputSecret"
 	}
 	s.live[kind] = obj
 	i.Status.Resources[id] = obj.GetUID()
@@ -199,9 +272,15 @@ func (s *redisService) lookup(ctx context.Context, kind string, key client.Objec
 
 func (s *redisService) adopt(ctx context.Context) error {
 	i := s.instance
+	w, err := instanceParentFor(ctx, s.Client, i, "")
+	if err != nil {
+		return err
+	}
+	if err := s.discover(ctx, w); err != nil {
+		return err
+	}
 	for _, obj := range s.live {
-		refs := obj.GetOwnerReferences()
-		if len(refs) != 1 || refs[0].UID != s.parent.UID {
+		if !legacyInstallationOwner(obj, w) {
 			continue
 		}
 		old := obj.DeepCopyObject().(client.Object)
@@ -227,7 +306,24 @@ func (s *redisService) adopt(ctx context.Context) error {
 			return err
 		}
 	}
+	i.Status.Adopted = true
+	i.Status.State = common.PendingState
 	return nil
+}
+
+func (s *redisService) purge(ctx context.Context) (time.Duration, error) {
+	i := s.instance
+	if _, err := instanceParentFor(ctx, s.Client, i, v2.PurgeOnDelete); err != nil {
+		return 0, err
+	}
+	before := maps.Clone(i.Status.Resources)
+	if err := s.discover(ctx, nil); err != nil {
+		return 0, err
+	}
+	if !maps.Equal(before, i.Status.Resources) {
+		return time.Second, nil
+	}
+	return s.deleteResources(ctx)
 }
 
 func (s *redisService) renderInputs() *v2.RedisInstance {
@@ -263,17 +359,6 @@ func (s *redisService) waitForRedisResize(ctx context.Context) (bool, error) {
 }
 
 func (s *redisService) provision(ctx context.Context) (map[string]string, error) {
-	if s.instance.Spec.Managed == nil {
-		connection := s.parent.Spec.Redis[s.instance.Spec.Key].ExternalRedis
-		if connection == nil {
-			return nil, fmt.Errorf("missing external Redis settings for %q", s.instance.Spec.Key)
-		}
-		data, conds := externalredis.ConnectionData(ctx, s.Client, s.parent.Namespace, connection)
-		if len(conds) > 0 {
-			return nil, fmt.Errorf("resolve external Redis: %s", conds[0].Message)
-		}
-		return data, nil
-	}
 	i := s.renderInputs()
 	if i.Status.Topology == redisStandalone {
 		root, err := opstree.ToRedisStandaloneVendorSpec(ctx, i, s.Scheme())

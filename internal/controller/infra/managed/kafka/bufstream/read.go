@@ -7,18 +7,16 @@ import (
 	ctrlcommon "github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/internal/logx"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func ReadState(
 	ctx context.Context,
 	cl client.Client,
-	specNamespacedName types.NamespacedName,
-	owner client.Object,
+	instance *apiv2.BufstreamInstance,
 ) ([]metav1.Condition, *apiv2.KafkaConnection) {
 	ctx, log := logx.WithSlog(ctx, logx.Kafka)
-	nsnBuilder := createNsNameBuilder(specNamespacedName)
+	nsnBuilder := CreateNsNameBuilder(client.ObjectKeyFromObject(instance))
 
 	bufApp := &apiv2.Application{}
 	found, err := ctrlcommon.GetResource(ctx, cl, nsnBuilder.BufstreamNsName(), ApplicationResourceType, bufApp)
@@ -46,7 +44,7 @@ func ReadState(
 	}
 
 	connInfo := readConnectionDetails(nsnBuilder)
-	connection, err := writeKafkaConnInfo(ctx, cl, owner, nsnBuilder, connInfo)
+	connection, err := writeKafkaConnInfo(ctx, cl, instance, nsnBuilder, connInfo)
 	if err != nil {
 		return []metav1.Condition{{
 			Type:   KafkaConnectionInfoType,

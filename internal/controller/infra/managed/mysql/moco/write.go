@@ -9,6 +9,7 @@ import (
 	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/internal/logx"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,17 +29,15 @@ const (
 func WriteState(
 	ctx context.Context,
 	cl client.Client,
-	specNamespacedName types.NamespacedName,
+	db *apiv2.MySQLInstance,
 	desired *mocov1beta2.MySQLCluster,
 	confMap *corev1.ConfigMap,
 ) []metav1.Condition {
 	ctx, _ = logx.WithSlog(ctx, logx.Mysql)
 	var actual = &mocov1beta2.MySQLCluster{}
 
-	nsnBuilder := createNsNameBuilder(specNamespacedName)
-
 	found, err := common.GetResource(
-		ctx, cl, nsnBuilder.ClusterNsName(), ResourceTypeName, actual,
+		ctx, cl, client.ObjectKeyFromObject(db), ResourceTypeName, actual,
 	)
 	if err != nil {
 		return []metav1.Condition{
@@ -104,6 +103,13 @@ func WriteState(
 		}
 	}
 
+	if err := checkNewClaims(ctx, cl, db, actual, desired); err != nil {
+		return []metav1.Condition{{
+			Type: common.ReconciledType, Status: metav1.ConditionFalse,
+			Reason: "ClaimPreflightFailed", Message: err.Error(),
+		}}
+	}
+
 	result := make([]metav1.Condition, 0)
 
 	if confMap != nil {
@@ -167,4 +173,37 @@ func WriteState(
 	}
 
 	return result
+}
+
+// StatefulSets reuse a pre-existing claim by name. Check each new ordinal before
+// creating or growing the cluster, while a collision can still be stopped.
+func checkNewClaims(ctx context.Context, c client.Reader, db *apiv2.MySQLInstance, actual, desired *mocov1beta2.MySQLCluster) error {
+	var first int32
+	if actual != nil {
+		first = actual.Spec.Replicas
+	}
+	for i := first; i < desired.Spec.Replicas; i++ {
+		for _, template := range desired.Spec.VolumeClaimTemplates {
+			key := client.ObjectKey{Namespace: db.Namespace, Name: template.Name + "-" + desired.PodName(int(i))}
+			uid := db.Status.Resources["PersistentVolumeClaim/"+key.Name]
+			claim := &corev1.PersistentVolumeClaim{}
+			err := c.Get(ctx, key, claim)
+			if apierrors.IsNotFound(err) && uid == "" {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("cannot verify MySQL claim %s: %w", key, err)
+			}
+			if uid == "" || uid != claim.UID || !claim.DeletionTimestamp.IsZero() {
+				return fmt.Errorf("cannot reuse unverified or terminating MySQL claim %s", key)
+			}
+			for _, ref := range claim.OwnerReferences {
+				if ref.UID == "" || (ref.UID != db.Status.Resources["MySQLCluster/"+db.Name] &&
+					ref.UID != db.Status.Resources["StatefulSet/"+desired.PrefixedName()]) {
+					return fmt.Errorf("cannot reuse shared MySQL claim %s", key)
+				}
+			}
+		}
+	}
+	return nil
 }

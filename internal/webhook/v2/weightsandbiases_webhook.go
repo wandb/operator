@@ -490,10 +490,43 @@ func validateNotificationSpec(wandb *appsv2.WeightsAndBiases) field.ErrorList {
 	return errors
 }
 
+// Until the UID has been registered the spec is the only durable record of
+// the intended service mode. Keep it through recovery of an interrupted create.
+func validateReservations(next, old *appsv2.WeightsAndBiases) field.ErrorList {
+	var errs field.ErrorList
+	check := func(ref appsv2.InstanceReference, present bool, path *field.Path) {
+		if !present && ref.CreationID != "" && ref.UID == "" {
+			errs = append(errs, field.Forbidden(path, "wait for instance registration before removing this key"))
+		}
+	}
+	spec := field.NewPath("spec")
+	for key := range old.Spec.MySQL {
+		_, ok := next.Spec.MySQL[key]
+		check(old.Status.MySQLStatus[key].Ref, ok, spec.Child("mysql").Key(key))
+	}
+	for key := range old.Spec.Redis {
+		_, ok := next.Spec.Redis[key]
+		check(old.Status.RedisStatus[key].Ref, ok, spec.Child("redis").Key(key))
+	}
+	for key := range old.Spec.ObjectStore {
+		_, ok := next.Spec.ObjectStore[key]
+		check(old.Status.ObjectStoreStatus[key].Ref, ok, spec.Child("objectStore").Key(key))
+	}
+	for key := range old.Spec.ClickHouse {
+		_, ok := next.Spec.ClickHouse[key]
+		check(old.Status.ClickHouseStatus[key].Ref, ok, spec.Child("clickhouse").Key(key))
+	}
+	if old.Spec.Kafka.ManagedKafka != nil && old.Status.KafkaStatus != nil {
+		check(old.Status.KafkaStatus.Ref, next.Spec.Kafka.ManagedKafka != nil, spec.Child("kafka").Child("managedKafka"))
+	}
+	return errs
+}
+
 func validateChanges(_ context.Context, newWandb *appsv2.WeightsAndBiases, oldWandb *appsv2.WeightsAndBiases) (admission.Warnings, error) {
 	var allErrors field.ErrorList
 	var warnings admission.Warnings
 
+	allErrors = append(allErrors, validateReservations(newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateRedisChanges(newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateMySQLChanges(newWandb, oldWandb)...)
 

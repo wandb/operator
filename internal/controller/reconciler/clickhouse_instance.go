@@ -4,10 +4,12 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	v2 "github.com/wandb/operator/api/v2"
+	"github.com/wandb/operator/internal/controller/common"
 	externalch "github.com/wandb/operator/internal/controller/infra/external/clickhouse"
 	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity"
 	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity/keeper"
@@ -18,13 +20,42 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-type clickHouseService struct{ *v2.ClickHouseInstance }
-
-func ReconcileClickHouse(ctx context.Context, c client.Client, obj *v2.ClickHouseInstance) (time.Duration, error) {
-	return reconcileService(ctx, c, clickHouseService{obj}, planClickHouse)
+func ReconcileClickHouse(ctx context.Context, c client.Client, obj *v2.ClickHouseInstance, storage client.Reader) (time.Duration, error) {
+	if !obj.DeletionTimestamp.IsZero() || obj.Status.Released != "" || obj.Spec.Phase == "" || obj.Spec.Phase == v2.InstanceRetired {
+		return 0, nil
+	}
+	if !validInstanceBinding(obj) {
+		return 0, fmt.Errorf("invalid ClickHouse binding for %s", client.ObjectKeyFromObject(obj))
+	}
+	before := obj.Status.DeepCopy()
+	if obj.Status.Resources == nil {
+		obj.Status.Resources = map[string]types.UID{}
+	}
+	resources := &serviceClient{Client: c, owner: obj, state: &obj.Status}
+	var delay time.Duration
+	var err error
+	switch obj.Spec.Phase {
+	case v2.InstanceAdoptBeta:
+		if !obj.Status.Adopted {
+			err = adoptInstance(ctx, resources, obj, clickHouseInventory(obj))
+		}
+	case v2.InstanceDetach:
+		err = detachInstance(ctx, c, obj, &obj.Status)
+	case v2.InstancePurge:
+		delay, err = purgeInstance(ctx, resources, obj, clickHouseInventory(obj))
+	case v2.InstanceActive:
+		if obj.Spec.Configured {
+			delay, err = syncClickHouse(ctx, resources, obj, storage)
+		}
+	default:
+		return 0, fmt.Errorf("unknown ClickHouse phase %q", obj.Spec.Phase)
+	}
+	return finishInstance(ctx, c, obj, &obj.Status, before, delay, err)
 }
 
 func planClickHouse(w *v2.WeightsAndBiases, key string, m *manifest.Manifest) (Instance, bool) {
@@ -33,95 +64,106 @@ func planClickHouse(w *v2.WeightsAndBiases, key string, m *manifest.Manifest) (I
 		return Instance{}, false
 	}
 
-	managed := sp.ManagedClickHouse
-	name, ns, infra := altinity.DefaultSpecName(w.Name, key), w.Namespace, v2.ManagedInfraSpec{}
-	if managed != nil {
-		name, ns, infra = managed.Name, managed.Namespace, managed.ManagedInfraSpec
+	managed := sp.ManagedClickHouse.DeepCopy()
+	obj := &v2.ClickHouseInstance{Spec: v2.ClickHouseInstanceSpec{Managed: managed}}
+	if managed == nil {
+		return plannedInstance(w, InstanceFor(obj), key, altinity.DefaultSpecName(w.Name, key), w.Namespace, v2.ManagedInfraSpec{}, ""), true
 	}
-	cfg, _ := infraSizingConfig(m.Clickhouse, key)
-	keeper, _ := infraSizingConfig(m.ClickhouseKeeper, key)
-	images := map[string]manifest.ImageRef{"server": cfg.Images["server"], "keeper": keeper.Images["keeper"]}
-	obj := &v2.ClickHouseInstance{Spec: v2.ClickHouseInstanceSpec{Managed: managed.DeepCopy()}}
-	return plannedInstance(w, clickHouseService{obj}.instance(), key, name, ns, infra, images, clickHouseObjectStoreInstance), true
+
+	plan := plannedInstance(w, InstanceFor(obj), key, managed.Name, managed.Namespace, managed.ManagedInfraSpec, clickHouseObjectStoreInstance)
+	managed.Affinity = w.GetAffinity(managed.ManagedInfraSpec).DeepCopy()
+	if tolerations := w.GetTolerations(managed.ManagedInfraSpec); tolerations != nil {
+		resolved := slices.Clone(*tolerations)
+		managed.Tolerations = &resolved
+	}
+	obj.Spec.ImagePullSecrets = slices.Clone(w.Spec.Global.ImagePullSecrets)
+	server, _ := infraSizingConfig(m.Clickhouse, key)
+	coord, _ := infraSizingConfig(m.ClickhouseKeeper, key)
+	obj.Spec.Images = map[string]string{
+		"server": altinity.ClickHouseImage(server.Images["server"], w.Spec.Global.ImageRegistry),
+		"keeper": keeper.KeeperImage(coord.Images["keeper"], w.Spec.Global.ImageRegistry),
+	}
+	return plan, true
 }
 
-func (s clickHouseService) instance() Instance {
-	return Instance{
-		Object:  s.ClickHouseInstance,
-		Kind:    "ClickHouseInstance",
-		Inputs:  &s.Spec.InstanceInputs,
-		State:   &s.Status,
-		managed: s.Spec.Managed != nil,
-	}
-}
-
-func (s clickHouseService) validAddress() bool {
-	spec := s.Spec.Managed
-	if spec == nil {
-		return s.Namespace == s.Spec.InstallationNamespace
-	}
-	return spec.Name == s.Name && spec.Namespace == s.Namespace
-}
-
-func (s clickHouseService) inventory(_ *v2.WeightsAndBiases) serviceInventory {
-	obj := s.ClickHouseInstance
+func clickHouseInventory(obj *v2.ClickHouseInstance) serviceInventory {
 	var inv serviceInventory
 	if obj.Spec.Managed == nil {
 		inv.add(&corev1.Secret{}, externalch.ConnectionSecretNameFor(obj.Spec.Key))
+		inv.add(&corev1.Secret{}, inputSecretName(obj))
 		return inv
 	}
 	inv.root(&chi.ClickHouseInstallation{}, obj.Name)
 	k := &chk.ClickHouseKeeperInstallation{}
 	inv.root(k, altinity.KeeperNsName(obj.Spec.Managed).Name).beforeDelete = func(ctx context.Context, c client.Client) (bool, error) {
-		return s.stopKeeper(ctx, c, k)
+		return stopKeeper(ctx, c, obj, k)
 	}
 	sa := obj.Spec.Managed.ServiceAccount
 	if sa.Create == nil || *sa.Create {
 		inv.add(&corev1.ServiceAccount{}, cmp.Or(sa.ServiceAccountName, obj.Name))
 	}
+	inv.add(&corev1.Secret{}, storeInputName(obj))
 	inv.add(&corev1.Secret{}, altinity.CreateNsNameBuilder(client.ObjectKeyFromObject(obj)).ConnectionName())
 	return inv
 }
 
-func (s clickHouseService) provision(ctx context.Context, c client.Client, w *v2.WeightsAndBiases) error {
-	obj := s.ClickHouseInstance
-	key := obj.Spec.Key
-	nn := client.ObjectKeyFromObject(obj)
-	old := obj.Status.Conditions
-	gen := obj.Generation
-
+func syncClickHouse(ctx context.Context, c *serviceClient, obj *v2.ClickHouseInstance, storage client.Reader) (time.Duration, error) {
+	if err := c.allow(clickHouseInventory(obj)); err != nil {
+		return 0, err
+	}
+	obj.Status.ConnectionSecretRef = nil
 	if obj.Spec.Managed == nil {
-		conn := w.Spec.ClickHouse[key].ExternalClickHouse
-		if conn == nil {
-			return fmt.Errorf("missing external ClickHouse configuration for %s", key)
+		if len(obj.Spec.External) == 0 {
+			return 0, fmt.Errorf("missing external ClickHouse settings for %s", obj.Spec.Key)
 		}
-		cond := externalch.WriteState(ctx, c, obj, key, conn)
-		cond, output := externalch.ReadState(ctx, c, w, key, cond)
-		if output != nil {
+		cond := externalch.WriteState(ctx, c, obj)
+		cond, output := externalch.ReadState(ctx, c, obj, cond)
+		if output != nil && !meta.IsStatusConditionFalse(cond, common.ReconciledType) {
 			obj.Status.ConnectionSecretRef = connectionSecretRef(output.URL)
 		}
-		externalStatus(&obj.Status, obj.Generation, cond, output != nil && obj.Status.ConnectionSecretRef != nil)
-		return nil
+		externalStatus(&obj.Status, obj.Generation, cond, obj.Status.ConnectionSecretRef != nil)
+	} else {
+		store, err := instanceObjectStore(ctx, c, obj.Spec.InstanceInputs)
+		if err != nil {
+			return 0, err
+		}
+		if store == nil {
+			obj.Status.State, obj.Status.Ready = common.PendingState, false
+			return 5 * time.Second, nil
+		}
+		connection, err := localStoreConnection(ctx, c, store)
+		if err != nil {
+			return 0, err
+		}
+		cond := managedClickHouseWriteState(ctx, c, obj, connection, store.Spec.Managed != nil)
+		if meta.IsStatusConditionFalse(cond, common.ReconciledType) {
+			obj.Status.Conditions = common.ComputeConditionUpdates(obj.Status.Conditions, cond, obj.Generation, common.DefaultConditionExpiry)
+			obj.Status.State, obj.Status.Ready = common.ErrorState, false
+			return 5 * time.Second, nil
+		}
+		observed, conn := altinity.ReadState(ctx, c, obj)
+		cond = append(cond, observed...)
+		cond = append(cond, keeper.ReadState(ctx, c, altinity.KeeperNsName(obj.Spec.Managed))...)
+		status, _, _ := altinity.ComputeStatus(ctx, true, obj.Status.Conditions, cond, obj.Generation)
+		obj.Status.WBInfraStatus = status
+		if conn != nil {
+			obj.Status.ConnectionSecretRef = connectionSecretRef(conn.URL)
+		}
+		obj.Status.Ready = status.Ready && obj.Status.ConnectionSecretRef != nil
+		if err := c.observeStorage(ctx, storage, obj.Spec.InstanceInputs); err != nil {
+			return 0, err
+		}
 	}
-	cfg := instanceConfig(obj.Spec.Images)
-	m := manifest.Manifest{Clickhouse: cfg, ClickhouseKeeper: cfg}
-	cond := managedClickHouseWriteState(ctx, c, obj, w, obj.Spec.Managed, m)
-	observed, conn := altinity.ReadState(ctx, c, nn, obj)
-	cond = append(cond, observed...)
-	cond = append(cond, keeper.ReadState(ctx, c, altinity.KeeperNsName(obj.Spec.Managed))...)
-	status, _, _ := altinity.ComputeStatus(ctx, true, old, cond, gen)
-	obj.Status.WBInfraStatus = status
-	if conn != nil {
-		obj.Status.ConnectionSecretRef = connectionSecretRef(conn.URL)
+	if !obj.Status.Ready {
+		return 5 * time.Second, nil
 	}
-	obj.Status.Ready = status.Ready && conn != nil && obj.Status.ConnectionSecretRef != nil
-	return nil
+	return time.Minute, nil
 }
 
 // Keeper can finish an in-flight reconcile after its CR is gone, briefly
 // recreating the StatefulSet and allocating a new, untracked claim. Wait for
 // the provider to acknowledge a stopped generation before deleting the root.
-func (s clickHouseService) stopKeeper(ctx context.Context, c client.Client, k *chk.ClickHouseKeeperInstallation) (bool, error) {
+func stopKeeper(ctx context.Context, c client.Client, obj *v2.ClickHouseInstance, k *chk.ClickHouseKeeperInstallation) (bool, error) {
 	if !k.Spec.Stop.IsTrue() {
 		before := k.DeepCopy()
 		k.Spec.Stop = altinitytypes.NewStringBool(true)
@@ -134,13 +176,13 @@ func (s clickHouseService) stopKeeper(ctx context.Context, c client.Client, k *c
 	if applied == nil || applied.Generation != k.Generation || !applied.Spec.Stop.IsTrue() {
 		return false, nil
 	}
-	for id, uid := range s.Status.Resources {
+	for id, uid := range obj.Status.Resources {
 		name, ok := strings.CutPrefix(id, "StatefulSet/")
 		if !ok {
 			continue
 		}
 		sts := &appsv1.StatefulSet{}
-		err := c.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, sts)
+		err := c.Get(ctx, client.ObjectKey{Namespace: obj.Namespace, Name: name}, sts)
 		if apierrors.IsNotFound(err) {
 			continue
 		}

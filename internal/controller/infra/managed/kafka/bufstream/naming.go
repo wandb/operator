@@ -145,7 +145,3 @@ func (n *NsNameBuilder) ConnectionName() string {
 func (n *NsNameBuilder) ConnectionNsName() types.NamespacedName {
 	return types.NamespacedName{Namespace: n.Namespace(), Name: n.ConnectionName()}
 }
-
-func createNsNameBuilder(baseNsName types.NamespacedName) *NsNameBuilder {
-	return CreateNsNameBuilder(baseNsName)
-}

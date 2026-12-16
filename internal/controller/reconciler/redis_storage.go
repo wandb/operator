@@ -13,8 +13,11 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+const RedisClaimIndex = "redisInstanceClaim"
 
 func claimFor(name, sts string) bool {
 	index := strings.LastIndexByte(name, '-')
@@ -29,12 +32,35 @@ func claimFor(name, sts string) bool {
 	return err == nil && n >= 0 && strconv.Itoa(n) == ord
 }
 
+// RedisClaimInstances indexes candidates only. An orphan can lose its labels
+// and owner, and custom volume template names may contain hyphens.
+func RedisClaimInstances(obj client.Object) []string {
+	pvc := obj.(*corev1.PersistentVolumeClaim)
+	last := strings.LastIndexByte(pvc.Name, '-')
+	if last < 0 {
+		return nil
+	}
+	names := sets.New[string]()
+	base := pvc.Name[:last]
+	for {
+		_, workload, ok := strings.Cut(base, "-")
+		if !ok || workload == "" {
+			break
+		}
+		if claimFor(pvc.Name, workload) && possibleRedisClaim(pvc, workload) {
+			names.Insert(workload, strings.TrimSuffix(workload, "-replica"))
+		}
+		base = workload
+	}
+	return names.Delete("").UnsortedList()
+}
+
 func possibleRedisClaim(pvc *corev1.PersistentVolumeClaim, name string) bool {
 	return pvc.Labels["app"] == "" || pvc.Labels["app"] == name ||
 		strings.HasPrefix(pvc.Name, name+"-"+name+"-") || strings.HasPrefix(pvc.Name, "redis-data-"+name+"-")
 }
 
-func (s *redisService) claims(ctx context.Context, topology string) error {
+func (s *redisService) claims(ctx context.Context, topology string, storage client.Reader) error {
 	i := s.instance
 	name, kind, setup := i.Name, "Redis", "standalone"
 	if topology == redisSentinel {
@@ -54,11 +80,12 @@ func (s *redisService) claims(ctx context.Context, topology string) error {
 			return fmt.Errorf("unverified Redis StatefulSet %s", name)
 		}
 		i.Status.Resources[id] = sts.UID
-	} else if s.release == v2.PurgeOnDelete {
+	} else if i.Spec.Phase == v2.InstancePurge {
 		delete(i.Status.Resources, id)
 	}
 	// A leftover standalone claim is evidence of an earlier installation even when its CR is missing.
-	if topology == redisSentinel && !i.Status.Adopted {
+	initial := topology == redisSentinel && i.Status.Topology == ""
+	if initial {
 		if err := s.Get(ctx, client.ObjectKey{Namespace: i.Namespace, Name: i.Name}, &appsv1.StatefulSet{}); err == nil {
 			return fmt.Errorf("standalone Redis workload %q still exists", i.Name)
 		} else if !apierrors.IsNotFound(err) {
@@ -66,13 +93,19 @@ func (s *redisService) claims(ctx context.Context, topology string) error {
 		}
 	}
 	claims := &corev1.PersistentVolumeClaimList{}
-	if err := s.List(ctx, claims, client.InNamespace(i.Namespace)); err != nil {
+	opts := []client.ListOption{client.InNamespace(i.Namespace)}
+	if storage == nil {
+		storage = s.Client
+	} else {
+		opts = append(opts, client.MatchingFields{RedisClaimIndex: i.Name})
+	}
+	if err := storage.List(ctx, claims, opts...); err != nil {
 		return err
 	}
 	seen := map[string]bool{}
 	for j := range claims.Items {
 		pvc := &claims.Items[j]
-		if topology == redisSentinel && !i.Status.Adopted && claimFor(pvc.Name, i.Name) &&
+		if initial && claimFor(pvc.Name, i.Name) &&
 			possibleRedisClaim(pvc, i.Name) {
 			return fmt.Errorf("standalone Redis claim %s still exists", pvc.Name)
 		}
@@ -83,7 +116,7 @@ func (s *redisService) claims(ctx context.Context, topology string) error {
 		uid := i.Status.Resources[key]
 		template := false
 		for _, t := range sts.Spec.VolumeClaimTemplates {
-			if strings.HasPrefix(pvc.Name, t.Name+"-"+name+"-") {
+			if pvc.Name[:strings.LastIndexByte(pvc.Name, '-')] == t.Name+"-"+name {
 				template = true
 			}
 		}
@@ -106,7 +139,7 @@ func (s *redisService) claims(ctx context.Context, topology string) error {
 		}
 		typed := pvc.Labels["app"] == name && pvc.Labels["redis_setup_type"] == setup
 		labelled := true
-		labels := common.BuildWandbLabels(s.parent, "redis")
+		labels := common.InstanceLabels(i.Spec.InstanceInputs, "redis")
 		for k, v := range labels {
 			if existing, ok := pvc.Labels[k]; ok && existing != v {
 				return fmt.Errorf("foreign Redis claim %s", pvc.Name)
@@ -118,7 +151,7 @@ func (s *redisService) claims(ctx context.Context, topology string) error {
 			return fmt.Errorf("unverified Redis claim %s", pvc.Name)
 		}
 		i.Status.Resources[key] = pvc.UID
-		if !labelled && s.release == "" && i.Status.Adopted {
+		if !labelled && i.Spec.Phase == v2.InstanceActive {
 			original := pvc.DeepCopy()
 			if pvc.Labels == nil {
 				pvc.Labels = map[string]string{}
@@ -129,7 +162,7 @@ func (s *redisService) claims(ctx context.Context, topology string) error {
 			}
 		}
 	}
-	if s.release != v2.PurgeOnDelete {
+	if i.Spec.Phase != v2.InstancePurge {
 		for id := range i.Status.Resources {
 			if strings.HasPrefix(id, "PersistentVolumeClaim/") && !seen[id] {
 				return fmt.Errorf("recorded Redis claim %s disappeared", id)
@@ -147,7 +180,7 @@ func deleteRedisObject(ctx context.Context, c client.Client, obj client.Object) 
 	return client.IgnoreNotFound(c.Delete(ctx, obj, client.Preconditions{UID: &uid, ResourceVersion: &rv}))
 }
 
-func (s *redisService) purge(ctx context.Context) (time.Duration, error) {
+func (s *redisService) deleteResources(ctx context.Context) (time.Duration, error) {
 	i := s.instance
 	for _, kind := range []string{"RedisSentinel", "RedisReplication", "Redis"} {
 		if obj := s.live[kind]; obj != nil {
@@ -167,8 +200,10 @@ func (s *redisService) purge(ctx context.Context) (time.Duration, error) {
 			}
 		}
 	}
-	if secret := s.live["Secret"]; secret != nil {
-		return 2 * time.Second, deleteRedisObject(ctx, s.Client, secret)
+	for _, kind := range []string{"Secret", "InputSecret"} {
+		if secret := s.live[kind]; secret != nil {
+			return 2 * time.Second, deleteRedisObject(ctx, s.Client, secret)
+		}
 	}
 	pending := false
 	for id, uid := range i.Status.Resources {

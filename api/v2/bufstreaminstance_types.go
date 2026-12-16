@@ -1,10 +1,14 @@
 package v2
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+import (
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 type BufstreamInstanceSpec struct {
-	InstanceInputs `json:",inline"`
-	Managed        *ManagedKafkaSpec `json:"managed,omitempty"`
+	InstanceInputs   `json:",inline"`
+	Managed          *ManagedKafkaSpec             `json:"managed,omitempty"`
+	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
 }
 
 // +kubebuilder:object:root=true

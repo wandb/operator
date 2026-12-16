@@ -18,6 +18,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
+func TestRedisClaimInstances(t *testing.T) {
+	require.ElementsMatch(t, []string{"my-cache", "my-cache-replica"},
+		RedisClaimInstances(testRedisPVC("custom-data-my-cache-replica-2", "my-cache-replica")))
+	orphan := testRedisPVC("legacy-data-my-cache-0", "my-cache")
+	orphan.Labels = nil
+	require.Contains(t, RedisClaimInstances(orphan), "my-cache")
+	require.NotContains(t, RedisClaimInstances(testRedisPVC("data-other-my-cache-1", "other-my-cache")), "my-cache")
+	require.Empty(t, RedisClaimInstances(testRedisPVC("legacy-data-my-cache-01", "my-cache")))
+}
+
 func TestRedisClaimInventory(t *testing.T) {
 	for _, tc := range []struct {
 		name, topology, root, workload, setup, template string
@@ -31,7 +41,9 @@ func TestRedisClaimInventory(t *testing.T) {
 			ctx := t.Context()
 			parent := &v2.WeightsAndBiases{ObjectMeta: metav1.ObjectMeta{Name: "pilot", Namespace: "default"}}
 			i := &v2.RedisInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "cache"}}
-			i.Status.Adopted = true
+			i.Spec.Installation = parent.Name
+			i.Spec.InstallationNamespace = parent.Namespace
+			i.Spec.Phase = v2.InstanceActive
 			i.Status.Resources = map[string]types.UID{tc.root: "provider"}
 			sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: tc.workload, Namespace: i.Namespace, UID: "workload", OwnerReferences: []metav1.OwnerReference{{UID: "provider"}}}}
 			sts.Spec.VolumeClaimTemplates = []corev1.PersistentVolumeClaim{{ObjectMeta: metav1.ObjectMeta{Name: tc.template}}}
@@ -51,8 +63,8 @@ func TestRedisClaimInventory(t *testing.T) {
 				objects = append(objects, p)
 			}
 			c := fake.NewClientBuilder().WithObjects(objects...).Build()
-			s := redisService{Client: c, instance: i, parent: parent}
-			require.NoError(t, s.claims(ctx, tc.topology))
+			s := redisService{Client: c, instance: i}
+			require.NoError(t, s.claims(ctx, tc.topology, nil))
 			for _, p := range []*corev1.PersistentVolumeClaim{active, scaledDown} {
 				require.Equal(t, p.UID, i.Status.Resources["PersistentVolumeClaim/"+p.Name])
 				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(p), p))
@@ -60,9 +72,9 @@ func TestRedisClaimInventory(t *testing.T) {
 				require.Equal(t, parent.Name, p.Labels[common.WandbNameLabel])
 			}
 			require.NoError(t, c.Delete(ctx, sts))
-			s.release = v2.PurgeOnDelete
-			require.NoError(t, s.claims(ctx, tc.topology))
-			_, err := s.purge(ctx)
+			i.Spec.Phase = v2.InstancePurge
+			require.NoError(t, s.claims(ctx, tc.topology, nil))
+			_, err := s.deleteResources(ctx)
 			require.NoError(t, err)
 			for _, p := range []*corev1.PersistentVolumeClaim{active, scaledDown} {
 				require.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(p), p)))
@@ -82,10 +94,13 @@ func TestRedisClaimConflicts(t *testing.T) {
 	pvc.UID = "new"
 	i.Status.Resources = map[string]types.UID{"Redis/cache": "provider", "PersistentVolumeClaim/" + pvc.Name: "original"}
 	parent := &v2.WeightsAndBiases{ObjectMeta: metav1.ObjectMeta{Name: "pilot", Namespace: "default"}}
-	s := redisService{instance: i, parent: parent, release: v2.PurgeOnDelete}
+	i.Spec.Installation = parent.Name
+	i.Spec.InstallationNamespace = parent.Namespace
+	i.Spec.Phase = v2.InstancePurge
+	s := redisService{instance: i}
 	check := func(msg string) {
 		s.Client = fake.NewClientBuilder().WithObjects(pvc).Build()
-		require.ErrorContains(t, s.claims(ctx, redisStandalone), msg)
+		require.ErrorContains(t, s.claims(ctx, redisStandalone, nil), msg)
 		require.NoError(t, s.Get(ctx, client.ObjectKeyFromObject(pvc), pvc))
 		require.Nil(t, pvc.DeletionTimestamp)
 	}
@@ -102,5 +117,5 @@ func TestRedisClaimConflicts(t *testing.T) {
 			return unavailable
 		},
 	}).Build()
-	require.ErrorIs(t, s.claims(ctx, redisStandalone), unavailable)
+	require.ErrorIs(t, s.claims(ctx, redisStandalone, nil), unavailable)
 }

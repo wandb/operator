@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,7 +14,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -45,11 +48,11 @@ func (v *serviceInventory) root(obj client.Object, name string) *serviceTarget {
 	return t
 }
 
-// Restrict existing renderers to the exact inventory discovered on this pass.
-// An object appearing between discovery and a read must never be overwritten.
+// Constrain renderer writes to the declared targets and their recorded identities.
 type serviceClient struct {
 	client.Client
-	i       Instance
+	owner   client.Object
+	state   *v2.InstanceStatus
 	targets map[string]serviceTarget
 }
 
@@ -63,14 +66,32 @@ func (c *serviceClient) identity(obj client.Object) (string, error) {
 
 func (c *serviceClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	err := c.Client.Get(ctx, key, obj, opts...)
-	if err != nil || key.Namespace != c.i.GetNamespace() {
+	if err != nil || key.Namespace != c.owner.GetNamespace() {
 		return err
 	}
 	id, err := c.identity(obj)
 	if err != nil {
 		return err
 	}
-	if t, known := c.targets[id]; known && (c.i.State.Resources[id] != obj.GetUID() || !c.owned(t, obj)) {
+	t, known := c.targets[id]
+	if !known {
+		return nil
+	}
+	if !obj.GetDeletionTimestamp().IsZero() || !c.owned(t, obj) {
+		return fmt.Errorf("unexpected owner or terminating %s", id)
+	}
+	// A successful Create may outlive a failed status write. Recover only the exact controller's target.
+	if c.state.Resources[id] == "" {
+		ref := metav1.GetControllerOf(obj)
+		gvk, err := c.GroupVersionKindFor(c.owner)
+		if err != nil {
+			return err
+		}
+		if t.parent != "" || (ref != nil && ref.Name == c.owner.GetName() && ref.Kind == gvk.Kind && ref.APIVersion == gvk.GroupVersion().String()) {
+			c.state.Resources[id] = obj.GetUID()
+		}
+	}
+	if c.state.Resources[id] != obj.GetUID() {
 		return fmt.Errorf("unexpected identity for %s", id)
 	}
 	return nil
@@ -78,9 +99,9 @@ func (c *serviceClient) Get(ctx context.Context, key client.ObjectKey, obj clien
 
 func (c *serviceClient) owned(target serviceTarget, obj client.Object) bool {
 	if target.parent != "" {
-		return soleOwner(obj, c.i.State.Resources[target.parent])
+		return soleOwner(obj, c.state.Resources[target.parent])
 	}
-	return soleOwner(obj, c.i.GetUID())
+	return soleOwner(obj, c.owner.GetUID())
 }
 
 func (c *serviceClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
@@ -89,7 +110,7 @@ func (c *serviceClient) Update(ctx context.Context, obj client.Object, opts ...c
 		return err
 	}
 	t, ok := c.targets[id]
-	if !ok || c.i.GetNamespace() != obj.GetNamespace() || c.i.State.Resources[id] != obj.GetUID() || obj.GetResourceVersion() == "" || !c.owned(t, obj) {
+	if !ok || c.owner.GetNamespace() != obj.GetNamespace() || c.state.Resources[id] != obj.GetUID() || obj.GetResourceVersion() == "" || !c.owned(t, obj) {
 		return fmt.Errorf("unverified update of %s", id)
 	}
 	return c.Client.Update(ctx, obj, opts...)
@@ -101,7 +122,7 @@ func (c *serviceClient) Create(ctx context.Context, obj client.Object, opts ...c
 		return err
 	}
 	target, ok := c.targets[id]
-	if !ok || c.i.State.Resources[id] != "" || c.i.GetNamespace() != obj.GetNamespace() {
+	if !ok || c.state.Resources[id] != "" || c.owner.GetNamespace() != obj.GetNamespace() {
 		return fmt.Errorf("unplanned creation of %s", id)
 	}
 	if !c.owned(target, obj) {
@@ -110,7 +131,7 @@ func (c *serviceClient) Create(ctx context.Context, obj client.Object, opts ...c
 	if err = c.Client.Create(ctx, obj, opts...); err != nil {
 		return err
 	}
-	c.i.State.Resources[id] = obj.GetUID()
+	c.state.Resources[id] = obj.GetUID()
 	return nil
 }
 
@@ -119,21 +140,33 @@ func soleOwner(obj client.Object, uid types.UID) bool {
 	return uid != "" && len(refs) == 1 && refs[0].UID == uid
 }
 
-func (c *serviceClient) discover(ctx context.Context, w *v2.WeightsAndBiases, inventory serviceInventory, purging bool) ([]serviceTarget, error) {
-	i := c.i
-	var transfer []client.Object
-	var live []serviceTarget
-	for _, t := range inventory.targets {
-		obj := t.obj
-		obj.SetNamespace(i.GetNamespace())
-		id, err := c.identity(obj)
+func (c *serviceClient) allow(inventory serviceInventory) error {
+	c.targets = make(map[string]serviceTarget, len(inventory.targets))
+	for j := range inventory.targets {
+		t := &inventory.targets[j]
+		t.obj.SetNamespace(c.owner.GetNamespace())
+		id, err := c.identity(t.obj)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		t.id = id
-		c.targets[id] = t
-		old := i.State.Resources[id]
-		err = c.Client.Get(ctx, client.ObjectKeyFromObject(obj), obj)
+		c.targets[id] = *t
+	}
+	return nil
+}
+
+func (c *serviceClient) discover(ctx context.Context, w *v2.WeightsAndBiases, inventory serviceInventory, purging bool) ([]serviceTarget, error) {
+	if err := c.allow(inventory); err != nil {
+		return nil, err
+	}
+	var transfer []client.Object
+	var live []serviceTarget
+	var managed bool
+	for _, t := range inventory.targets {
+		managed = managed || t.root
+		obj, id := t.obj, t.id
+		old := c.state.Resources[id]
+		err := c.Client.Get(ctx, client.ObjectKeyFromObject(obj), obj)
 		if apierrors.IsNotFound(err) {
 			if old != "" && !purging {
 				return nil, fmt.Errorf("recorded %s disappeared", id)
@@ -151,13 +184,13 @@ func (c *serviceClient) discover(ctx context.Context, w *v2.WeightsAndBiases, in
 		}
 		switch {
 		case t.parent != "":
-			if !soleOwner(obj, i.State.Resources[t.parent]) {
-				return nil, fmt.Errorf("unverified provider Secret %s", id)
+			if !soleOwner(obj, c.state.Resources[t.parent]) {
+				return nil, fmt.Errorf("unverified provider object %s", id)
 			}
-		case soleOwner(obj, i.GetUID()):
-		case !i.State.Adopted && obj.GetNamespace() == w.Namespace && soleOwner(obj, w.UID) && obj.GetOwnerReferences()[0].Kind == "WeightsAndBiases":
+		case soleOwner(obj, c.owner.GetUID()):
+		case !purging && !c.state.Adopted && legacyInstallationOwner(obj, w):
 			transfer = append(transfer, obj)
-		case !i.State.Adopted && t.verifyOrphan != nil && len(obj.GetOwnerReferences()) == 0:
+		case !purging && !c.state.Adopted && t.verifyOrphan != nil && len(obj.GetOwnerReferences()) == 0:
 			if err := t.verifyOrphan(); err != nil {
 				return nil, err
 			}
@@ -165,17 +198,17 @@ func (c *serviceClient) discover(ctx context.Context, w *v2.WeightsAndBiases, in
 		default:
 			return nil, fmt.Errorf("refusing to adopt foreign %s", id)
 		}
-		i.State.Resources[id] = obj.GetUID()
+		c.state.Resources[id] = obj.GetUID()
 		live = append(live, t)
 	}
-	if i.managed {
-		if err := c.discoverStorage(ctx, w, inventory.claimLabels, purging); err != nil {
+	if managed {
+		if err := c.discoverStorage(ctx, c.Client, client.ObjectKeyFromObject(w), inventory.claimLabels, purging); err != nil {
 			return nil, err
 		}
 	}
 	for _, obj := range transfer {
 		before := obj.DeepCopyObject().(client.Object)
-		if err := common.SetInstanceController(i.Object, c.Scheme(), obj); err != nil {
+		if err := common.SetInstanceController(c.owner, c.Scheme(), obj); err != nil {
 			return nil, err
 		}
 		if err := c.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
@@ -185,16 +218,31 @@ func (c *serviceClient) discover(ctx context.Context, w *v2.WeightsAndBiases, in
 	return live, nil
 }
 
-func (c *serviceClient) discoverStorage(ctx context.Context, w *v2.WeightsAndBiases, claimLabels map[string]string, purge bool) error {
-	i := c.i
-	ns := client.InNamespace(i.GetNamespace())
+func legacyInstallationOwner(obj client.Object, w *v2.WeightsAndBiases) bool {
+	if obj.GetNamespace() != w.Namespace || !soleOwner(obj, w.UID) {
+		return false
+	}
+	ref := obj.GetOwnerReferences()[0]
+	return ref.Kind == "WeightsAndBiases" && ref.Name == w.Name
+}
+
+func (c *serviceClient) discoverStorage(ctx context.Context, reader client.Reader, w client.ObjectKey, claimLabels map[string]string, purge bool, opts ...client.ListOption) error {
+	opts = append(opts, client.InNamespace(c.owner.GetNamespace()))
 	workloads := &appsv1.StatefulSetList{}
-	if err := c.List(ctx, workloads, ns); err != nil {
+	if err := reader.List(ctx, workloads, opts...); err != nil {
 		return err
 	}
+	claims := &corev1.PersistentVolumeClaimList{}
+	if err := reader.List(ctx, claims, opts...); err != nil {
+		return err
+	}
+	return c.recordStorage(ctx, w, claimLabels, purge, workloads, claims)
+}
+
+func (c *serviceClient) recordStorage(ctx context.Context, w client.ObjectKey, claimLabels map[string]string, purge bool, workloads *appsv1.StatefulSetList, claims *corev1.PersistentVolumeClaimList) error {
 	roots := map[types.UID]bool{}
 	for id, t := range c.targets {
-		if uid := i.State.Resources[id]; t.root && uid != "" {
+		if uid := c.state.Resources[id]; t.root && uid != "" {
 			roots[uid] = true
 		}
 	}
@@ -207,46 +255,60 @@ func (c *serviceClient) discoverStorage(ctx context.Context, w *v2.WeightsAndBia
 			continue
 		}
 		id := "StatefulSet/" + sts.Name
-		i.State.Resources[id] = sts.UID
+		c.state.Resources[id] = sts.UID
 		seen[id] = true
 		sets = append(sets, sts)
 	}
-	for id := range i.State.Resources {
+	for id := range c.state.Resources {
 		if strings.HasPrefix(id, "StatefulSet/") && !seen[id] && purge {
-			delete(i.State.Resources, id)
+			delete(c.state.Resources, id)
 		}
-	}
-	claims := &corev1.PersistentVolumeClaimList{}
-	if err := c.List(ctx, claims, ns); err != nil {
-		return err
 	}
 	for j := range claims.Items {
 		pvc := &claims.Items[j]
 		id := "PersistentVolumeClaim/" + pvc.Name
-		uid := i.State.Resources[id]
+		uid := c.state.Resources[id]
 		if uid != "" && uid != pvc.UID {
 			return fmt.Errorf("recorded %s was replaced", id)
 		}
 		verified := uid != ""
-		for _, sts := range sets {
-			// A mounted pre-existing claim can belong to the user. Only a
-			// provider owner or a controller-created claim template proves provenance.
-			for _, owner := range pvc.OwnerReferences {
-				if roots[owner.UID] || owner.UID == sts.UID {
-					verified = true
-				}
+		// A provider may own a claim even before its StatefulSet is visible.
+		for _, owner := range pvc.OwnerReferences {
+			if roots[owner.UID] || (owner.Kind == "StatefulSet" && owner.UID != "" && owner.UID == c.state.Resources["StatefulSet/"+owner.Name]) {
+				verified = true
 			}
+		}
+		for _, sts := range sets {
 			for _, template := range sts.Spec.VolumeClaimTemplates {
-				if claimFor(pvc.Name, sts.Name) && pvc.Name[:strings.LastIndexByte(pvc.Name, '-')] == template.Name+"-"+sts.Name {
-					verified = true
+				if verified || !claimFor(pvc.Name, sts.Name) || pvc.Name[:strings.LastIndexByte(pvc.Name, '-')] != template.Name+"-"+sts.Name {
+					continue
 				}
+				if db, ok := c.owner.(*v2.MySQLInstance); ok {
+					match, err := mysqlTemplateClaim(db, sts, pvc)
+					if err != nil {
+						return err
+					}
+					if !match {
+						continue
+					}
+				} else {
+					ordinal, err := strconv.ParseInt(pvc.Name[strings.LastIndexByte(pvc.Name, '-')+1:], 10, 32)
+					if err != nil || ordinal >= int64(ptr.Deref(sts.Spec.Replicas, 1)) {
+						continue
+					}
+					selector, err := metav1.LabelSelectorAsSelector(sts.Spec.Selector)
+					if err != nil || selector.Empty() || !selector.Matches(labels.Set(pvc.Labels)) {
+						return fmt.Errorf("cannot verify claim %s against StatefulSet %s", pvc.Name, sts.Name)
+					}
+				}
+				verified = true
 			}
 		}
 		if !verified {
 			continue
 		}
 		for _, owner := range pvc.OwnerReferences {
-			if !roots[owner.UID] && (owner.Kind != "StatefulSet" || i.State.Resources["StatefulSet/"+owner.Name] != owner.UID) {
+			if !roots[owner.UID] && (owner.Kind != "StatefulSet" || c.state.Resources["StatefulSet/"+owner.Name] != owner.UID) {
 				return fmt.Errorf("shared claim %s", pvc.Name)
 			}
 		}
@@ -257,7 +319,7 @@ func (c *serviceClient) discoverStorage(ctx context.Context, w *v2.WeightsAndBia
 			return fmt.Errorf("foreign claim namespace for %s", pvc.Name)
 		}
 		seen[id] = true
-		i.State.Resources[id] = pvc.UID
+		c.state.Resources[id] = pvc.UID
 		if !purge && len(claimLabels) > 0 && !common.HasAllLabelKeys(pvc.Labels, claimLabels) {
 			before := pvc.DeepCopy()
 			if pvc.Labels == nil {
@@ -269,7 +331,7 @@ func (c *serviceClient) discoverStorage(ctx context.Context, w *v2.WeightsAndBia
 			}
 		}
 	}
-	for id := range i.State.Resources {
+	for id := range c.state.Resources {
 		if !purge && strings.HasPrefix(id, "PersistentVolumeClaim/") && !seen[id] {
 			return fmt.Errorf("recorded %s disappeared", id)
 		}
@@ -285,7 +347,8 @@ func deleteInstanceObject(ctx context.Context, c client.Client, obj client.Objec
 	return client.IgnoreNotFound(c.Delete(ctx, obj, client.Preconditions{UID: &uid, ResourceVersion: &rv}, client.PropagationPolicy(metav1.DeletePropagationForeground)))
 }
 
-func (i Instance) purge(ctx context.Context, c client.Client, live []serviceTarget) (time.Duration, error) {
+func (sc *serviceClient) purgeResources(ctx context.Context, live []serviceTarget) (time.Duration, error) {
+	c := sc.Client
 	const retry = 2 * time.Second
 	for _, t := range live {
 		if t.root {
@@ -297,7 +360,7 @@ func (i Instance) purge(ctx context.Context, c client.Client, live []serviceTarg
 			return retry, deleteInstanceObject(ctx, c, t.obj)
 		}
 	}
-	for id := range i.State.Resources {
+	for id := range sc.state.Resources {
 		if strings.HasPrefix(id, "StatefulSet/") {
 			return retry, nil
 		}
@@ -313,13 +376,13 @@ func (i Instance) purge(ctx context.Context, c client.Client, live []serviceTarg
 	if len(live) > 0 {
 		return retry, nil
 	}
-	for id, uid := range i.State.Resources {
+	for id, uid := range sc.state.Resources {
 		name, ok := strings.CutPrefix(id, "PersistentVolumeClaim/")
 		if !ok {
 			continue
 		}
 		claim := &corev1.PersistentVolumeClaim{}
-		err := c.Get(ctx, client.ObjectKey{Namespace: i.GetNamespace(), Name: name}, claim)
+		err := c.Get(ctx, client.ObjectKey{Namespace: sc.owner.GetNamespace(), Name: name}, claim)
 		if apierrors.IsNotFound(err) {
 			continue
 		}
@@ -331,7 +394,60 @@ func (i Instance) purge(ctx context.Context, c client.Client, live []serviceTarg
 		}
 		return retry, deleteInstanceObject(ctx, c, claim)
 	}
-	i.State.Released = v2.PurgeOnDelete
-	i.State.Ready = false
+	sc.state.Released = v2.PurgeOnDelete
+	sc.state.Ready = false
 	return 0, nil
 }
+
+// The active path looks up only a provider's descendants in the manager cache.
+// Adoption and purge still use a live inventory while lineage is visible.
+func (c *serviceClient) observeStorage(ctx context.Context, storage client.Reader, inputs v2.InstanceInputs) error {
+	if storage == nil {
+		return nil
+	}
+	ns := client.InNamespace(c.owner.GetNamespace())
+	workloads := &appsv1.StatefulSetList{}
+	keys := map[string]bool{}
+	for id, t := range c.targets {
+		uid := c.state.Resources[id]
+		if !t.root || uid == "" {
+			continue
+		}
+		list := &appsv1.StatefulSetList{}
+		keys[string(uid)] = true
+		if err := storage.List(ctx, list, ns, client.MatchingFields{StorageIndex: string(uid)}); err != nil {
+			return err
+		}
+		workloads.Items = append(workloads.Items, list.Items...)
+		for j := range list.Items {
+			sts := &list.Items[j]
+			keys[string(sts.UID)] = true
+			for _, template := range sts.Spec.VolumeClaimTemplates {
+				keys["claim/"+template.Name+"-"+sts.Name] = true
+			}
+		}
+	}
+	for id := range c.state.Resources {
+		if strings.HasPrefix(id, "PersistentVolumeClaim/") {
+			keys[id] = true
+		}
+	}
+	claims := &corev1.PersistentVolumeClaimList{}
+	seen := map[types.UID]bool{}
+	for key := range keys {
+		list := &corev1.PersistentVolumeClaimList{}
+		if err := storage.List(ctx, list, ns, client.MatchingFields{StorageIndex: key}); err != nil {
+			return err
+		}
+		for j := range list.Items {
+			claim := &list.Items[j]
+			if !seen[claim.UID] {
+				claims.Items = append(claims.Items, *claim)
+				seen[claim.UID] = true
+			}
+		}
+	}
+	return c.recordStorage(ctx, client.ObjectKey{Name: inputs.Installation, Namespace: inputs.InstallationNamespace}, nil, false, workloads, claims)
+}
+
+const StorageIndex = "instanceStorage"

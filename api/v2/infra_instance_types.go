@@ -28,17 +28,32 @@ type InstanceSummary struct {
 	Purged bool `json:"purged,omitempty"`
 }
 
+const (
+	InstanceAdoptBeta = "AdoptBeta"
+	InstanceActive    = "Active"
+	InstanceDetach    = "Detach"
+	InstancePurge     = "Purge"
+)
+
 // InstanceInputs identifies the requesting installation and its resolved, non-secret inputs.
 type InstanceInputs struct {
-	Installation          string            `json:"installation"`
-	InstallationNamespace string            `json:"installationNamespace"`
-	InstallationUID       types.UID         `json:"installationUID"`
-	Key                   string            `json:"key"`
-	Configured            bool              `json:"configured,omitempty"`
-	Images                map[string]string `json:"images,omitempty"`
-	ExternalGeneration    int64             `json:"externalGeneration,omitempty"`
-	ObjectStoreKey        string            `json:"objectStoreKey,omitempty"`
-	ObjectStoreUID        types.UID         `json:"objectStoreUID,omitempty"`
+	// The parent activates this exact UID only after persisting its registration.
+	BoundUID types.UID `json:"boundUID,omitempty"`
+	// +kubebuilder:validation:Enum=AdoptBeta;Active;Retired;Detach;Purge
+	Phase string `json:"phase,omitempty"`
+	// Keep the previous store protected until its consumer reports readiness on the new binding.
+	PreviousObjectStoreKey string            `json:"previousObjectStoreKey,omitempty"`
+	ObjectStoreName        string            `json:"objectStoreName,omitempty"`
+	ObjectStoreNamespace   string            `json:"objectStoreNamespace,omitempty"`
+	Installation           string            `json:"installation"`
+	InstallationNamespace  string            `json:"installationNamespace"`
+	InstallationUID        types.UID         `json:"installationUID"`
+	Key                    string            `json:"key"`
+	Configured             bool              `json:"configured,omitempty"`
+	Images                 map[string]string `json:"images,omitempty"`
+	ExternalGeneration     int64             `json:"externalGeneration,omitempty"`
+	ObjectStoreKey         string            `json:"objectStoreKey,omitempty"`
+	ObjectStoreUID         types.UID         `json:"objectStoreUID,omitempty"`
 }
 
 type InstanceStatus struct {

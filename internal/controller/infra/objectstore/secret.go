@@ -125,7 +125,24 @@ func Resolve(
 	}
 
 	resolver := &utils.ConnSecretResolver{Client: cl, Namespace: namespace, Cache: map[string]*corev1.Secret{}}
+	return resolve(ctx, resolver, conn)
+}
 
+// ResolveSecret consumes the exact Secret whose ownership and UID the instance
+// verified. A second lookup could return a same-name replacement.
+func ResolveSecret(ctx context.Context, secret *corev1.Secret) (ConnInfo, error) {
+	if secret == nil || secret.Name == "" || !secret.DeletionTimestamp.IsZero() {
+		return ConnInfo{}, fmt.Errorf("object store connection Secret is unavailable")
+	}
+	if strings.TrimSpace(string(secret.Data["Bucket"])) == "" {
+		return ConnInfo{}, fmt.Errorf("object store connection Secret %s has no bucket", secret.Name)
+	}
+	resolver := &utils.ConnSecretResolver{Namespace: secret.Namespace, Cache: map[string]*corev1.Secret{secret.Name: secret}}
+	conn := selectors(secret.Name, false, func(string) bool { return true })
+	return resolve(ctx, resolver, conn)
+}
+
+func resolve(ctx context.Context, resolver *utils.ConnSecretResolver, conn *apiv2.ObjectStoreConnection) (ConnInfo, error) {
 	info := ConnInfo{}
 	// Capture the selectors for consumers that inject creds by reference
 	// (ClickHouse disk, Bufstream); see the precondition on Resolve.

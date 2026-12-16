@@ -334,6 +334,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err = controller.SetupStorageIndex(mgr); err != nil {
+		setupLog.Error(err, "unable to index instance storage")
+		os.Exit(1)
+	}
 	if err = (&controller.MySQLInstanceReconciler{}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "MySQLInstance")
 		os.Exit(1)
@@ -388,11 +392,16 @@ func main() {
 			setupLog.Error(err, "unable to create webhook", "webhook", "Application")
 			os.Exit(1)
 		}
-	}
-
-	if enableWebhooks && enableV2 {
 		if err := webhookv2.SetupWeightsAndBiasesWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create webhook", "webhook", "WeightsAndBiases")
+			os.Exit(1)
+		}
+		if err := webhookv2.SetupInstanceWebhookWithManager(mgr, os.Getenv("POD_NAMESPACE"), os.Getenv("POD_SERVICE_ACCOUNT")); err != nil {
+			setupLog.Error(err, "unable to create webhook", "webhook", "Infrastructure instances")
+			os.Exit(1)
+		}
+		if err := mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker()); err != nil {
+			setupLog.Error(err, "unable to set up webhook ready check")
 			os.Exit(1)
 		}
 	}

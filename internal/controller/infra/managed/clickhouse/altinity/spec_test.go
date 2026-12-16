@@ -23,11 +23,12 @@ var _ = Describe("ClickHouse vendor specs", func() {
 	})
 
 	It("renders hardened pod templates with writable runtime mounts", func() {
-		wandb := clickHouseWandb()
+		obj := clickHouseInstance()
 
-		chi, err := ToClickHouseVendorSpec(context.Background(), wandb, wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse, clickHouseScheme(), testObjectStorageConn(), testObjectStorageEndpoint, true, manifest.Manifest{})
+		chi, err := ToClickHouseVendorSpec(context.Background(), obj, clickHouseScheme(), testObjectStorageConn(), testObjectStorageEndpoint, true)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(chi).NotTo(BeNil())
+		Expect(metav1.IsControlledBy(chi, obj)).To(BeTrue())
 		Expect(chi.Spec.Templates.PodTemplates).To(HaveLen(1))
 
 		podSpec := chi.Spec.Templates.PodTemplates[0].Spec
@@ -67,8 +68,8 @@ var _ = Describe("ClickHouse vendor specs", func() {
 	It("omits fixed ClickHouse IDs in OpenShift mode", func() {
 		utils.SetOpenShiftMode(true)
 
-		wandb := clickHouseWandb()
-		chi, err := ToClickHouseVendorSpec(context.Background(), wandb, wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse, clickHouseScheme(), testObjectStorageConn(), testObjectStorageEndpoint, true, manifest.Manifest{})
+		obj := clickHouseInstance()
+		chi, err := ToClickHouseVendorSpec(context.Background(), obj, clickHouseScheme(), testObjectStorageConn(), testObjectStorageEndpoint, true)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(chi).NotTo(BeNil())
 
@@ -79,8 +80,8 @@ var _ = Describe("ClickHouse vendor specs", func() {
 	})
 
 	It("backs storage with the object store, sets a default policy, and wires keeper", func() {
-		wandb := clickHouseWandb()
-		chi, err := ToClickHouseVendorSpec(context.Background(), wandb, wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse, clickHouseScheme(), testObjectStorageConn(), testObjectStorageEndpoint, true, manifest.Manifest{})
+		obj := clickHouseInstance()
+		chi, err := ToClickHouseVendorSpec(context.Background(), obj, clickHouseScheme(), testObjectStorageConn(), testObjectStorageEndpoint, true)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(chi).NotTo(BeNil())
 
@@ -112,15 +113,15 @@ var _ = Describe("ClickHouse vendor specs", func() {
 	})
 
 	It("does not gate ClickHouse for bring-your-own object storage", func() {
-		wandb := clickHouseWandb()
-		chi, err := ToClickHouseVendorSpec(context.Background(), wandb, wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse, clickHouseScheme(), testObjectStorageConn(), testObjectStorageEndpoint, false, manifest.Manifest{})
+		obj := clickHouseInstance()
+		chi, err := ToClickHouseVendorSpec(context.Background(), obj, clickHouseScheme(), testObjectStorageConn(), testObjectStorageEndpoint, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(chi.Spec.Templates.PodTemplates[0].Spec.InitContainers).To(BeEmpty())
 	})
 
 	It("wires ambient object storage credentials through the configured service account", func() {
-		wandb := clickHouseWandb()
-		spec := wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse
+		obj := clickHouseInstance()
+		spec := obj.Spec.Managed
 		spec.ServiceAccount = apiv2.ManagedServiceAccountSpec{
 			ServiceAccountName: "clickhouse-workload-identity",
 			Annotations: map[string]string{
@@ -132,14 +133,15 @@ var _ = Describe("ClickHouse vendor specs", func() {
 		objStorage.AccessKey = ""
 		objStorage.SecretKey = ""
 
-		serviceAccount, err := ToServiceAccount(wandb, spec, objStorage, clickHouseScheme())
+		serviceAccount, err := ToServiceAccount(obj, objStorage, clickHouseScheme())
 		Expect(err).NotTo(HaveOccurred())
+		Expect(metav1.IsControlledBy(serviceAccount, obj)).To(BeTrue())
 		Expect(serviceAccount.Name).To(Equal("clickhouse-workload-identity"))
 		Expect(serviceAccount.Annotations).To(Equal(spec.ServiceAccount.Annotations))
 		Expect(serviceAccount.AutomountServiceAccountToken).NotTo(BeNil())
 		Expect(*serviceAccount.AutomountServiceAccountToken).To(BeTrue())
 
-		chi, err := ToClickHouseVendorSpec(context.Background(), wandb, spec, clickHouseScheme(), objStorage, testObjectStorageEndpoint, false, manifest.Manifest{})
+		chi, err := ToClickHouseVendorSpec(context.Background(), obj, clickHouseScheme(), objStorage, testObjectStorageEndpoint, false)
 		Expect(err).NotTo(HaveOccurred())
 		podSpec := chi.Spec.Templates.PodTemplates[0].Spec
 		Expect(podSpec.ServiceAccountName).To(Equal(serviceAccount.Name))
@@ -148,19 +150,19 @@ var _ = Describe("ClickHouse vendor specs", func() {
 	})
 
 	It("can reference an existing ClickHouse service account", func() {
-		wandb := clickHouseWandb()
-		spec := wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse
+		obj := clickHouseInstance()
+		spec := obj.Spec.Managed
 		create := false
 		spec.ServiceAccount = apiv2.ManagedServiceAccountSpec{
 			Create:             &create,
 			ServiceAccountName: "existing-clickhouse-identity",
 		}
 
-		serviceAccount, err := ToServiceAccount(wandb, spec, testObjectStorageConn(), clickHouseScheme())
+		serviceAccount, err := ToServiceAccount(obj, testObjectStorageConn(), clickHouseScheme())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(serviceAccount).To(BeNil())
 
-		chi, err := ToClickHouseVendorSpec(context.Background(), wandb, spec, clickHouseScheme(), testObjectStorageConn(), testObjectStorageEndpoint, false, manifest.Manifest{})
+		chi, err := ToClickHouseVendorSpec(context.Background(), obj, clickHouseScheme(), testObjectStorageConn(), testObjectStorageEndpoint, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(chi.Spec.Templates.PodTemplates[0].Spec.ServiceAccountName).To(Equal("existing-clickhouse-identity"))
 	})
@@ -186,32 +188,21 @@ func clickHouseScheme() *runtime.Scheme {
 	return scheme
 }
 
-func clickHouseWandb() *apiv2.WeightsAndBiases {
-	tolerations := []corev1.Toleration{}
-	return &apiv2.WeightsAndBiases{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: apiv2.GroupVersion.String(),
-			Kind:       "WeightsAndBiases",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "wandb",
-			Namespace: "wandb",
-		},
-		Spec: apiv2.WeightsAndBiasesSpec{
-			Tolerations: &tolerations,
-			ClickHouse: map[string]apiv2.ClickHouseSpec{
-				apiv2.DefaultInstanceName: {
-					ManagedClickHouse: &apiv2.ManagedClickHouseSpec{
-						Name:        "clickhouse",
-						Namespace:   "wandb",
-						Replicas:    1,
-						StorageSize: "10Gi",
-						Config: apiv2.ClickHouseConfig{
-							Resources: corev1.ResourceRequirements{
-								Requests: corev1.ResourceList{
-									corev1.ResourceCPU: resource.MustParse("500m"),
-								},
-							},
+func clickHouseInstance() *apiv2.ClickHouseInstance {
+	return &apiv2.ClickHouseInstance{
+		ObjectMeta: metav1.ObjectMeta{Name: "clickhouse", Namespace: "wandb", UID: "clickhouse-id"},
+		Spec: apiv2.ClickHouseInstanceSpec{
+			InstanceInputs: apiv2.InstanceInputs{
+				Installation: "wandb", InstallationNamespace: "wandb",
+				Images: map[string]string{"server": ClickHouseImage(manifest.ImageRef{}, "")},
+			},
+			Managed: &apiv2.ManagedClickHouseSpec{
+				Name: "clickhouse", Namespace: "wandb",
+				Replicas: 1, StorageSize: "10Gi",
+				Config: apiv2.ClickHouseConfig{
+					Resources: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{
+							corev1.ResourceCPU: resource.MustParse("500m"),
 						},
 					},
 				},

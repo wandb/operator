@@ -1,7 +1,7 @@
 package moco
 
 import (
-	"context"
+	"errors"
 
 	mocov1beta2 "github.com/cybozu-go/moco/api/v1beta2"
 	mococonstants "github.com/cybozu-go/moco/pkg/constants"
@@ -15,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 const (
@@ -31,11 +30,10 @@ const (
 )
 
 func MocoMySQLImage(img manifest.ImageRef, globalImageRegistry string) string {
-	if out := img.GetImage(globalImageRegistry); out != "" {
-		return out
+	if img.Repository == "" {
+		img = manifest.ImageRef{Repository: defaultMocoMySQLImage}
 	}
-	// Fallback for older manifests that don't supply the image.
-	return defaultMocoMySQLImage
+	return img.GetImage(globalImageRegistry)
 }
 
 const (
@@ -47,20 +45,19 @@ const (
 )
 
 func ToMocoMySQLClusterSpec(
-	ctx context.Context,
-	spec apiv2.ManagedMysqlSpec,
-	wandb *apiv2.WeightsAndBiases,
+	db *apiv2.MySQLInstance,
 	scheme *runtime.Scheme,
-	mfst manifest.Manifest,
 ) (*mocov1beta2.MySQLCluster, *corev1.ConfigMap, error) {
-
-	replicas := spec.Replicas
+	spec := db.Spec.Managed
+	if spec == nil || db.Spec.Images["mysql"] == "" {
+		return nil, nil, errors.New("managed MySQL requires a resolved spec and image")
+	}
 
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      MyCnfConfigMapName(spec.Name),
-			Namespace: spec.Namespace,
-			Labels:    BuildWandbMysqlLabels(wandb),
+			Name:      MyCnfConfigMapName(db.Name),
+			Namespace: db.Namespace,
+			Labels:    InstanceLabels(db),
 		},
 		Data: map[string]string{
 			"sync_binlog":                    "1",
@@ -68,20 +65,17 @@ func ToMocoMySQLClusterSpec(
 			"local_infile":                   "ON",
 		},
 	}
-	if err := controllerutil.SetControllerReference(wandb, cm, scheme); err != nil {
-		return nil, nil, err
-	}
-
 	cluster := &mocov1beta2.MySQLCluster{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: spec.Name, Namespace: spec.Namespace,
-			Labels: BuildWandbMysqlLabels(wandb),
+			Name:      db.Name,
+			Namespace: db.Namespace,
+			Labels:    InstanceLabels(db),
 		},
 		Spec: mocov1beta2.MySQLClusterSpec{
-			Replicas:           replicas,
-			MySQLConfigMapName: ptr.To(MyCnfConfigMapName(spec.Name)),
+			Replicas:           spec.Replicas,
+			MySQLConfigMapName: ptr.To(cm.Name),
 			PodTemplate: mocov1beta2.PodTemplateSpec{
-				Spec:                buildMocoPodSpec(spec.Config.Resources, mfst.Mysql["default"].Images["mysql"], wandb),
+				Spec:                buildMocoPodSpec(spec.Config.Resources, db.Spec.Images["mysql"], db.Spec.ImagePullSecrets),
 				OverwriteContainers: mocoOverwriteContainers(),
 			},
 			VolumeClaimTemplates: []mocov1beta2.PersistentVolumeClaim{
@@ -98,16 +92,16 @@ func ToMocoMySQLClusterSpec(
 		cluster.Spec.Collectors = []string{"engine_innodb_status", "info_schema.innodb_metrics"}
 	}
 
-	if err := controllerutil.SetControllerReference(wandb, cluster, scheme); err != nil {
+	if err := common.SetInstanceController(db, scheme, cluster, cm); err != nil {
 		return nil, nil, err
 	}
 	return cluster, cm, nil
 }
 
-func buildMocoPodSpec(resources corev1.ResourceRequirements, img manifest.ImageRef, wandb *apiv2.WeightsAndBiases) mocov1beta2.PodSpecApplyConfiguration {
+func buildMocoPodSpec(resources corev1.ResourceRequirements, image string, pullSecrets []corev1.LocalObjectReference) mocov1beta2.PodSpecApplyConfiguration {
 	container := corev1ac.Container().
 		WithName("mysqld").
-		WithImage(MocoMySQLImage(img, wandb.Spec.Global.ImageRegistry)).
+		WithImage(image).
 		WithSecurityContext(mocoContainerSecurityContext())
 
 	if resources.Requests != nil || resources.Limits != nil {
@@ -121,7 +115,7 @@ func buildMocoPodSpec(resources corev1.ResourceRequirements, img manifest.ImageR
 	podSpec := corev1ac.PodSpec().
 		WithSecurityContext(mocoPodSecurityContext()).
 		WithContainers(container)
-	for _, s := range wandb.Spec.Global.ImagePullSecrets {
+	for _, s := range pullSecrets {
 		podSpec = podSpec.WithImagePullSecrets(corev1ac.LocalObjectReference().WithName(s.Name))
 	}
 	return mocov1beta2.PodSpecApplyConfiguration(*podSpec)
@@ -201,6 +195,6 @@ func buildPVCSpec(storageSize string) mocov1beta2.PersistentVolumeClaimSpecApply
 	return mocov1beta2.PersistentVolumeClaimSpecApplyConfiguration(*pvcSpec)
 }
 
-func BuildWandbMysqlLabels(wandb *apiv2.WeightsAndBiases) map[string]string {
-	return common.BuildWandbLabels(wandb, MysqlModuleName)
+func InstanceLabels(db *apiv2.MySQLInstance) map[string]string {
+	return common.InstanceLabels(db.Spec.InstanceInputs, MysqlModuleName)
 }

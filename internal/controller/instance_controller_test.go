@@ -13,7 +13,6 @@ import (
 	replication "github.com/wandb/operator/pkg/vendored/redis-operator/redisreplication/v1beta2"
 	sentinel "github.com/wandb/operator/pkg/vendored/redis-operator/redissentinel/v1beta2"
 	seaweed "github.com/wandb/operator/pkg/vendored/seaweedfs-operator/seaweed.seaweedfs.com/v1"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -21,7 +20,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -59,6 +57,10 @@ func TestInstanceControllerIsolation(t *testing.T) {
 		o.SetNamespace(ns)
 		o.SetUID(types.UID(tc.kind))
 		*reconciler.InstanceFor(o).Inputs = v2.InstanceInputs{Installation: w.Name, InstallationNamespace: ns, InstallationUID: w.UID, Key: "default"}
+		i := reconciler.InstanceFor(o)
+		i.Inputs.Phase, i.Inputs.BoundUID = v2.InstanceAdoptBeta, o.GetUID()
+		w.Finalizers = []string{reconciler.CleanupFinalizer}
+		require.NoError(t, ctrl.SetControllerReference(w, o, scheme))
 		summary := v2.InstanceSummary{Ref: v2.InstanceReference{Name: name, Namespace: ns, UID: o.GetUID()}}
 		group := map[string]v2.InstanceSummary{"default": summary}
 		switch tc.kind {
@@ -79,23 +81,7 @@ func TestInstanceControllerIsolation(t *testing.T) {
 		t.Run(tc.kind, func(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(objects...).WithObjects(objects...).WithObjects(w).Build()
 			req := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: ns, Name: name}}
-			require.Equal(t, []ctrl.Request{req}, instanceRequests(tc.kind)(t.Context(), w))
-			// Projecting health back to the parent must not create a feedback loop.
-			next := w.DeepCopy()
-			s := reconciler.InstanceSummaries(next, tc.kind)["default"]
-			update := func() bool {
-				if tc.kind == "BufstreamInstance" {
-					next.Status.KafkaStatus = &s
-				} else {
-					reconciler.InstanceSummaries(next, tc.kind)["default"] = s
-				}
-				return instanceParentChanged(tc.kind)(event.UpdateEvent{ObjectOld: w, ObjectNew: next})
-			}
-			s.Ready = true
-			s.ConnectionSecretRef = &corev1.LocalObjectReference{Name: "output"}
-			require.False(t, update())
-			s.Release = v2.DetachOnDelete
-			require.True(t, update())
+			require.Equal(t, []ctrl.Request{{NamespacedName: client.ObjectKeyFromObject(w)}}, instanceParent(t.Context(), tc.obj))
 			r := tc.controller(c)
 			_, err := r.Reconcile(t.Context(), req)
 			require.NoError(t, err)

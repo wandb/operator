@@ -7,10 +7,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func redisInstance(obj *v2.RedisInstance) Instance {
-	return Instance{Object: obj, Kind: "RedisInstance", Inputs: &obj.Spec.InstanceInputs, State: &obj.Status.InstanceStatus, managed: obj.Spec.Managed != nil}
-}
-
 func planRedis(w *v2.WeightsAndBiases, key string, m *manifest.Manifest) (Instance, bool) {
 	spec, ok := w.Spec.Redis[key]
 	if !ok {
@@ -19,7 +15,7 @@ func planRedis(w *v2.WeightsAndBiases, key string, m *manifest.Manifest) (Instan
 	addr := redisAddress(w, key)
 	obj := &v2.RedisInstance{Spec: redisSpec(w, key, m)}
 	obj.Name, obj.Namespace = addr.Name, addr.Namespace
-	i := redisInstance(obj)
+	i := InstanceFor(obj)
 	var infra v2.ManagedInfraSpec
 	if spec.ManagedRedis != nil {
 		infra = spec.ManagedRedis.ManagedInfraSpec
@@ -32,7 +28,6 @@ func redisSpec(w *v2.WeightsAndBiases, key string, m *manifest.Manifest) v2.Redi
 	s := v2.RedisInstanceSpec{InstanceInputs: v2.InstanceInputs{Installation: w.Name, InstallationNamespace: w.Namespace, InstallationUID: w.UID, Key: key}}
 	managed := w.Spec.Redis[key].ManagedRedis
 	if managed == nil {
-		s.ExternalGeneration = w.Generation
 		return s
 	}
 	s.Managed = managed.DeepCopy()

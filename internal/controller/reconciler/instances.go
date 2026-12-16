@@ -12,10 +12,11 @@ import (
 	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+const InstallationAdmissionDenied = "instance-retention: installation deletion blocked"
 
 const creationID = "apps.wandb.com/instance-creation-id"
 
@@ -32,15 +33,15 @@ type Instance struct {
 func InstanceFor(o client.Object) Instance {
 	switch obj := o.(type) {
 	case *v2.RedisInstance:
-		return redisInstance(obj)
+		return Instance{Object: obj, Kind: "RedisInstance", Inputs: &obj.Spec.InstanceInputs, State: &obj.Status.InstanceStatus, managed: obj.Spec.Managed != nil}
 	case *v2.MySQLInstance:
-		return mysqlService{obj}.instance()
+		return Instance{Object: obj, Kind: "MySQLInstance", Inputs: &obj.Spec.InstanceInputs, State: &obj.Status, managed: obj.Spec.Managed != nil}
 	case *v2.ObjectStoreInstance:
-		return objectStoreService{obj}.instance()
+		return Instance{Object: obj, Kind: "ObjectStoreInstance", Inputs: &obj.Spec.InstanceInputs, State: &obj.Status, managed: obj.Spec.Managed != nil}
 	case *v2.ClickHouseInstance:
-		return clickHouseService{obj}.instance()
+		return Instance{Object: obj, Kind: "ClickHouseInstance", Inputs: &obj.Spec.InstanceInputs, State: &obj.Status, managed: obj.Spec.Managed != nil}
 	case *v2.BufstreamInstance:
-		return bufstreamService{obj}.instance()
+		return Instance{Object: obj, Kind: "BufstreamInstance", Inputs: &obj.Spec.InstanceInputs, State: &obj.Status, managed: obj.Spec.Managed != nil}
 	default:
 		panic(fmt.Sprintf("unsupported service instance %T", o))
 	}
@@ -67,14 +68,14 @@ func (i Instance) id() string { return i.Kind + "/" + i.Inputs.Key }
 
 func (i Instance) Matches(w *v2.WeightsAndBiases, id string) bool {
 	ref := summaryFor(w, id).Ref
+	ownersOK := len(i.GetOwnerReferences()) == 0
+	if i.Inputs.BoundUID != "" {
+		ownersOK = i.Inputs.BoundUID == i.GetUID() && instanceOwnerMatches(i.Object, i.Inputs, !w.DeletionTimestamp.IsZero())
+	}
 	return i.id() == id && i.Inputs.InstallationUID == w.UID && i.Inputs.Installation == w.Name && i.Inputs.InstallationNamespace == w.Namespace &&
-		ref.Name == i.GetName() && ref.Namespace == i.GetNamespace() && len(i.GetOwnerReferences()) == 0 &&
+		ref.Name == i.GetName() && ref.Namespace == i.GetNamespace() && ownersOK &&
 		((ref.UID != "" && ref.UID == i.GetUID()) || (ref.UID == "" && ref.CreationID != "" && ref.CreationID == i.GetAnnotations()[creationID]))
 }
-
-// A service controller only resolves its own key. W&B uses the same functions
-// to assemble the complete plan for registration and deletion.
-type planService func(*v2.WeightsAndBiases, string, *manifest.Manifest) (Instance, bool)
 
 func instancePlan(w *v2.WeightsAndBiases, m *manifest.Manifest) map[string]Instance {
 	plan := map[string]Instance{}
@@ -104,26 +105,16 @@ func instancePlan(w *v2.WeightsAndBiases, m *manifest.Manifest) map[string]Insta
 	return plan
 }
 
-func plannedInstance(w *v2.WeightsAndBiases, i Instance, key, name, namespace string, infra v2.ManagedInfraSpec, images map[string]manifest.ImageRef, dependency string) Instance {
+func plannedInstance(w *v2.WeightsAndBiases, i Instance, key, name, namespace string, infra v2.ManagedInfraSpec, dependency string) Instance {
 	i.SetName(name)
 	i.SetNamespace(namespace)
 	*i.Inputs = v2.InstanceInputs{Installation: w.Name, InstallationNamespace: w.Namespace, InstallationUID: w.UID, Key: key}
-	if i.managed {
-		if dependency != "" {
-			if _, ok := w.Spec.ObjectStore[dependency]; !ok {
-				dependency = v2.DefaultInstanceName
-			}
-			i.Inputs.ObjectStoreKey = dependency
-			i.Inputs.ObjectStoreUID = w.Status.ObjectStoreStatus[dependency].Ref.UID
+	if i.managed && dependency != "" {
+		if _, ok := w.Spec.ObjectStore[dependency]; !ok {
+			dependency = v2.DefaultInstanceName
 		}
-		if len(images) > 0 {
-			i.Inputs.Images = map[string]string{}
-			for k, image := range images {
-				i.Inputs.Images[k] = image.GetImage("")
-			}
-		}
-	} else {
-		i.Inputs.ExternalGeneration = w.Generation
+		i.Inputs.ObjectStoreKey = dependency
+		setStoreBinding(i.Inputs, w.Status.ObjectStoreStatus[dependency].Ref)
 	}
 	i.policy = instancePolicy(w, infra)
 	return i
@@ -136,28 +127,19 @@ func instancePolicy(w *v2.WeightsAndBiases, infra v2.ManagedInfraSpec) v2.OnDele
 	return v2.DetachOnDelete
 }
 
-func replaceSpec[T any](live *T, desired T) bool {
-	if equality.Semantic.DeepEqual(*live, desired) {
-		return false
-	}
-	*live = desired
-	return true
-}
-
-func syncInstanceSpec(live, want client.Object) bool {
+func syncInstanceSpec(live, want client.Object) {
 	switch obj := live.(type) {
-	case *v2.RedisInstance:
-		return replaceSpec(&obj.Spec, want.(*v2.RedisInstance).Spec)
 	case *v2.MySQLInstance:
-		return replaceSpec(&obj.Spec, want.(*v2.MySQLInstance).Spec)
+		obj.Spec = want.(*v2.MySQLInstance).Spec
+	case *v2.RedisInstance:
+		obj.Spec = want.(*v2.RedisInstance).Spec
 	case *v2.ObjectStoreInstance:
-		return replaceSpec(&obj.Spec, want.(*v2.ObjectStoreInstance).Spec)
+		obj.Spec = want.(*v2.ObjectStoreInstance).Spec
 	case *v2.ClickHouseInstance:
-		return replaceSpec(&obj.Spec, want.(*v2.ClickHouseInstance).Spec)
+		obj.Spec = want.(*v2.ClickHouseInstance).Spec
 	case *v2.BufstreamInstance:
-		return replaceSpec(&obj.Spec, want.(*v2.BufstreamInstance).Spec)
+		obj.Spec = want.(*v2.BufstreamInstance).Spec
 	}
-	return false
 }
 
 func connectionSecretRef(url v2.ValueOrSecret) *corev1.LocalObjectReference {
@@ -174,7 +156,8 @@ func projectInstance(w *v2.WeightsAndBiases, i Instance) bool {
 	s.Ready = false
 	s.State = common.PendingState
 	s.ConnectionSecretRef = nil
-	if i.State.Adopted && i.State.ObservedGeneration == i.GetGeneration() {
+	active := i.Inputs.Phase == v2.InstanceActive && i.Inputs.Configured && i.Inputs.BoundUID == i.GetUID()
+	if active && i.State.ObservedGeneration == i.GetGeneration() {
 		s.State = i.State.State
 		if ref := i.State.ConnectionSecretRef; ref != nil && ref.Name != "" {
 			s.ConnectionSecretRef = ref.DeepCopy()
@@ -185,7 +168,7 @@ func projectInstance(w *v2.WeightsAndBiases, i Instance) bool {
 	return s.Ready
 }
 
-// Reserve names before creating independent objects. A restart between creation
+// Reserve names before creating service instances. A restart between creation
 // and recording the UID can resume only with the original creation token.
 func reconcileInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBiases, m *manifest.Manifest) error {
 	plan := instancePlan(w, m)
@@ -193,6 +176,11 @@ func reconcileInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBi
 	// Keep retired identities for cleanup without serving stale connection data.
 	for id, summary := range registeredInstances(w) {
 		if _, active := plan[id]; !active {
+			if summary.State != v2.InstanceRetired {
+				if err := retireInstance(ctx, c, w, id, summary.Ref); err != nil {
+					return err
+				}
+			}
 			summary.Ready = false
 			summary.State = v2.InstanceRetired
 			summary.ConnectionSecretRef = nil
@@ -223,19 +211,21 @@ func reconcileInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBi
 	})
 	for _, id := range keys {
 		summary := summaryFor(w, id)
-		if m == nil && summary.Ref.UID != "" {
+		if m == nil && summary.Ref.UID != "" && summary.Ref.CreationID == "" {
 			continue
 		}
 		want := plan[id]
 		if dep := want.Inputs.ObjectStoreKey; dep != "" {
-			want.Inputs.ObjectStoreUID = w.Status.ObjectStoreStatus[dep].Ref.UID
+			setStoreBinding(want.Inputs, w.Status.ObjectStoreStatus[dep].Ref)
 		}
 		live := NewInstance(want.Kind)
 		err := c.Get(ctx, client.ObjectKeyFromObject(want.Object), live)
 		if apierrors.IsNotFound(err) && summary.Ref.UID == "" {
 			live = want.DeepCopyObject().(client.Object)
 			live.SetAnnotations(map[string]string{creationID: summary.Ref.CreationID})
-			trackInstance(live, w)
+			if want.GetNamespace() != w.Namespace {
+				trackInstance(live, w)
+			}
 			if err = c.Create(ctx, live); err != nil {
 				return err
 			}
@@ -246,14 +236,18 @@ func reconcileInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBi
 		if !i.Matches(w, id) || !i.GetDeletionTimestamp().IsZero() || i.State.Released != "" || i.managed != want.managed {
 			return fmt.Errorf("cannot take over or change mode of %s", id)
 		}
-		old := maps.Clone(live.GetAnnotations())
-		trackInstance(live, w)
-		if (m != nil && syncInstanceSpec(live, want.Object)) || !maps.Equal(old, live.GetAnnotations()) {
-			if err = c.Update(ctx, live); err != nil {
+		summary.Ref.UID = live.GetUID()
+		// Keep the reservation until activation so retries still run without a manifest.
+		if i.Inputs.BoundUID == "" {
+			setSummary(w, id, summary)
+			if err = updateWandbStatusIfChanged(ctx, c, w, *before); err != nil {
 				return err
 			}
+			before = w.Status.DeepCopy()
 		}
-		summary.Ref.UID = live.GetUID()
+		if err = configureInstance(ctx, c, w, i, want); err != nil {
+			return err
+		}
 		summary.Ref.CreationID = ""
 		setSummary(w, id, summary)
 		if m != nil {
@@ -287,8 +281,12 @@ func releaseInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBias
 		if !i.Matches(w, id) || summary.Ref.UID == "" {
 			return false, fmt.Errorf("identity of %s changed during cleanup", id)
 		}
-		if key := i.Inputs.ObjectStoreKey; key != "" && !summary.Purged {
-			blocked["ObjectStoreInstance/"+key] = true
+		if !summary.Purged {
+			for _, key := range []string{i.Inputs.ObjectStoreKey, i.Inputs.PreviousObjectStoreKey} {
+				if key != "" {
+					blocked["ObjectStoreInstance/"+key] = true
+				}
+			}
 		}
 		live[id] = i
 	}
@@ -316,6 +314,8 @@ func releaseInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBias
 			}
 			setSummary(w, id, summary)
 			done = false
+		} else if summary.Release == v2.DetachOnDelete && i.State.Released == summary.Release && len(i.GetOwnerReferences()) != 0 {
+			return false, fmt.Errorf("instance %s still attached after detach", id)
 		} else if summary.Release != i.State.Released {
 			done = false
 		} else if summary.Release == v2.PurgeOnDelete {
@@ -324,7 +324,17 @@ func releaseInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBias
 			done = false
 		}
 	}
-	return done, updateWandbStatusIfChanged(ctx, c, w, *before)
+	if err := updateWandbStatusIfChanged(ctx, c, w, *before); err != nil {
+		return false, err
+	}
+	for id, i := range live {
+		if action := summaryFor(w, id).Release; action != "" && i.State.Released == "" {
+			if err := requestInstanceRelease(ctx, c, i, action); err != nil {
+				return false, err
+			}
+		}
+	}
+	return done, nil
 }
 
 // CheckInstanceDeletion rejects a partial beta migration before Kubernetes can
@@ -350,7 +360,9 @@ func CheckInstanceDeletion(ctx context.Context, reader client.Reader, w *v2.Weig
 			return err
 		}
 		i := InstanceFor(obj)
-		if !i.Matches(w, id) || !i.State.Adopted || i.State.Released != "" || !i.GetDeletionTimestamp().IsZero() {
+		phase := i.Inputs.Phase
+		complete := validInstanceBinding(obj) && (phase == v2.InstanceActive || phase == v2.InstanceRetired || (phase == v2.InstanceAdoptBeta && i.State.Adopted))
+		if !i.Matches(w, id) || !complete || i.State.Released != "" || !i.GetDeletionTimestamp().IsZero() {
 			return fmt.Errorf("waiting for %s ownership transfer", id)
 		}
 		policy := summary.OnDelete
@@ -363,14 +375,17 @@ func CheckInstanceDeletion(ctx context.Context, reader client.Reader, w *v2.Weig
 		if policy != v2.DetachOnDelete && policy != v2.PurgeOnDelete {
 			return fmt.Errorf("invalid deletion policy for %s", id)
 		}
-		if key := i.Inputs.ObjectStoreKey; key != "" {
+		for _, key := range []string{i.Inputs.ObjectStoreKey, i.Inputs.PreviousObjectStoreKey} {
+			if key == "" {
+				continue
+			}
 			storeID := "ObjectStoreInstance/" + key
 			store := summaryFor(w, storeID)
 			onDelete := store.OnDelete
 			if want, ok := plan[storeID]; ok {
 				onDelete = want.policy
 			}
-			if store.Ref.UID == "" || store.Ref.UID != i.Inputs.ObjectStoreUID {
+			if store.Ref.UID == "" || (key == i.Inputs.ObjectStoreKey && (store.Ref.UID != i.Inputs.ObjectStoreUID || store.Ref.Name != i.Inputs.ObjectStoreName || store.Ref.Namespace != i.Inputs.ObjectStoreNamespace)) {
 				return fmt.Errorf("waiting for %s dependency on %s", id, storeID)
 			}
 			if policy != v2.PurgeOnDelete && onDelete == v2.PurgeOnDelete {
@@ -378,5 +393,5 @@ func CheckInstanceDeletion(ctx context.Context, reader client.Reader, w *v2.Weig
 			}
 		}
 	}
-	return nil
+	return checkLegacyRoots(ctx, reader, w)
 }

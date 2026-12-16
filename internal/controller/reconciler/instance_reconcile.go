@@ -4,91 +4,30 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
-	"github.com/wandb/operator/pkg/wandb/manifest"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-type serviceProvider interface {
-	instance() Instance
-	validAddress() bool
-	inventory(*v2.WeightsAndBiases) serviceInventory
-	provision(context.Context, client.Client, *v2.WeightsAndBiases) error
-}
-
-// Keep ownership, release and status checkpoints identical across providers.
-func reconcileService(ctx context.Context, c client.Client, provider serviceProvider, desired planService) (time.Duration, error) {
-	i := provider.instance()
-	return reconcileInstance(ctx, c, i, provider.validAddress(), desired, func(w *v2.WeightsAndBiases, release v2.OnDeletePolicy) instanceOperations {
-		return &serviceRun{serviceClient: &serviceClient{Client: c, i: i, targets: map[string]serviceTarget{}}, provider: provider, w: w, release: release}
-	})
-}
-
-type instanceOperations interface {
-	discoverAndAdopt(context.Context) error
-	sync(context.Context) (time.Duration, error)
-	purge(context.Context) (time.Duration, error)
-}
-
-type serviceRun struct {
-	*serviceClient
-	provider serviceProvider
-	w        *v2.WeightsAndBiases
-	release  v2.OnDeletePolicy
-	live     []serviceTarget
-}
-
-func reconcileInstance(ctx context.Context, c client.Client, i Instance, validAddress bool, desired planService, start func(*v2.WeightsAndBiases, v2.OnDeletePolicy) instanceOperations) (time.Duration, error) {
-	obj := i.Object
-	if !i.GetDeletionTimestamp().IsZero() || i.State.Released != "" {
-		return 0, nil
-	}
-	w := &v2.WeightsAndBiases{}
-	if err := c.Get(ctx, client.ObjectKey{Name: i.Inputs.Installation, Namespace: i.Inputs.InstallationNamespace}, w); err != nil {
-		return 0, client.IgnoreNotFound(err)
-	}
-	summary := summaryFor(w, i.id())
-	if summary.Ref.UID == "" || !i.Matches(w, i.id()) {
-		return 0, nil
-	}
-	if !w.DeletionTimestamp.IsZero() && summary.Release == "" {
-		return 0, nil
-	}
-	if summary.Release != "" && w.DeletionTimestamp.IsZero() {
-		return 0, fmt.Errorf("release requested for a running installation")
-	}
-	plan, active := desired(w, i.Inputs.Key, &manifest.Manifest{})
-	if !active && summary.Release == "" {
-		return 0, nil
-	}
-	if active && (client.ObjectKeyFromObject(plan.Object) != client.ObjectKeyFromObject(obj) || plan.managed != i.managed) {
-		return 0, fmt.Errorf("instance identity or mode changed for %s", i.id())
-	}
-	if !validAddress {
-		return 0, fmt.Errorf("provider address differs from instance %s", i.id())
-	}
-	before := i.DeepCopyObject().(client.Object)
-	delay, err := i.reconcile(ctx, c, summary.Release, start(w, summary.Release))
+func finishInstance(ctx context.Context, c client.Client, obj client.Object, state, before *v2.InstanceStatus, delay time.Duration, err error) (time.Duration, error) {
 	if err != nil {
-		i.State.Ready = false
-		i.State.State = common.ErrorState
-		meta.SetStatusCondition(&i.State.Conditions, metav1.Condition{Type: "InstanceReady", Status: metav1.ConditionFalse, Reason: "ReconciliationFailed", Message: err.Error(), ObservedGeneration: i.GetGeneration()})
+		state.Ready = false
+		state.State = common.ErrorState
+		meta.SetStatusCondition(&state.Conditions, metav1.Condition{Type: "InstanceReady", Status: metav1.ConditionFalse, Reason: "ReconciliationFailed", Message: err.Error(), ObservedGeneration: obj.GetGeneration()})
 	} else {
-		meta.RemoveStatusCondition(&i.State.Conditions, "InstanceReady")
+		meta.RemoveStatusCondition(&state.Conditions, "InstanceReady")
 	}
-	if len(i.State.Resources) == 0 {
-		i.State.Resources = nil
+	if len(state.Resources) == 0 {
+		state.Resources = nil
 	}
-	i.State.ObservedGeneration = i.GetGeneration()
-	if !equality.Semantic.DeepEqual(before, obj) {
+	state.ObservedGeneration = obj.GetGeneration()
+	if !equality.Semantic.DeepEqual(before, state) {
 		if statusErr := c.Status().Update(ctx, obj); statusErr != nil {
 			return 0, statusErr
 		}
@@ -96,71 +35,66 @@ func reconcileInstance(ctx context.Context, c client.Client, i Instance, validAd
 	return delay, err
 }
 
-func (i Instance) reconcile(ctx context.Context, c client.Client, release v2.OnDeletePolicy, ops instanceOperations) (time.Duration, error) {
-	if i.State.Resources == nil {
-		i.State.Resources = map[string]types.UID{}
+// Only adoption and release require an uncached read of the installation.
+func instanceParentFor(ctx context.Context, reader client.Reader, obj client.Object, action v2.OnDeletePolicy) (*v2.WeightsAndBiases, error) {
+	i := InstanceFor(obj)
+	w := &v2.WeightsAndBiases{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: i.Inputs.InstallationNamespace, Name: i.Inputs.Installation}, w); err != nil {
+		return nil, err
 	}
-	previous := maps.Clone(i.State.Resources)
-	if err := ops.discoverAndAdopt(ctx); err != nil {
-		return 0, err
+	s := summaryFor(w, i.id())
+	if !i.Matches(w, i.id()) || s.Ref.UID != obj.GetUID() || !slices.Contains(w.Finalizers, CleanupFinalizer) ||
+		s.Release != action || w.DeletionTimestamp.IsZero() != (action == "") {
+		return nil, fmt.Errorf("unverified command for %s", i.id())
 	}
-	if !i.State.Adopted {
-		i.State.Adopted = true
-		i.State.State = common.PendingState
-		return time.Second, nil
+	return w, nil
+}
+
+func adoptInstance(ctx context.Context, c *serviceClient, obj client.Object, inv serviceInventory) error {
+	w, err := instanceParentFor(ctx, c.Client, obj, "")
+	if err != nil {
+		return err
 	}
-	switch release {
-	case v2.DetachOnDelete:
-		old := i.DeepCopyObject().(client.Object)
-		trackInstance(i.Object, nil)
-		if !maps.Equal(old.GetAnnotations(), i.GetAnnotations()) {
-			if err := c.Patch(ctx, i.Object, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{})); err != nil {
-				return 0, err
-			}
+	if _, err := c.discover(ctx, w, inv, false); err != nil {
+		return err
+	}
+	c.state.Adopted = true
+	c.state.State = common.PendingState
+	return nil
+}
+
+func detachInstance(ctx context.Context, c client.Client, obj client.Object, state *v2.InstanceStatus) error {
+	w, err := instanceParentFor(ctx, c, obj, v2.DetachOnDelete)
+	if err != nil {
+		return err
+	}
+	old := obj.DeepCopyObject().(client.Object)
+	obj.SetOwnerReferences(nil)
+	if obj.GetNamespace() != w.Namespace {
+		trackInstance(obj, nil)
+	}
+	if len(old.GetOwnerReferences()) > 0 || !maps.Equal(old.GetAnnotations(), obj.GetAnnotations()) {
+		if err := c.Patch(ctx, obj, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{})); err != nil {
+			return err
 		}
-		i.State.Released = v2.DetachOnDelete
-		return 0, nil
-	case v2.PurgeOnDelete:
-		if !maps.Equal(previous, i.State.Resources) {
-			return time.Second, nil
-		}
-		return ops.purge(ctx)
 	}
-	if !i.Inputs.Configured {
-		return 0, nil
-	}
-	return ops.sync(ctx)
+	state.Released = v2.DetachOnDelete
+	state.Ready = false
+	return nil
 }
 
-func (s *serviceRun) discoverAndAdopt(ctx context.Context) error {
-	live, err := s.discover(ctx, s.w, s.provider.inventory(s.w), s.release == v2.PurgeOnDelete)
-	s.live = live
-	return err
-}
-
-func (s *serviceRun) purge(ctx context.Context) (time.Duration, error) {
-	return s.i.purge(ctx, s.Client, s.live)
-}
-
-func (s *serviceRun) sync(ctx context.Context) (time.Duration, error) {
-	i, w := s.i, s.w
-	ready, err := i.loadStorage(ctx, s.Client, w)
+func purgeInstance(ctx context.Context, c *serviceClient, obj client.Object, inv serviceInventory) (time.Duration, error) {
+	w, err := instanceParentFor(ctx, c.Client, obj, v2.PurgeOnDelete)
 	if err != nil {
 		return 0, err
 	}
-	if !ready {
-		i.State.State = common.PendingState
-		i.State.Ready = false
-		return 5 * time.Second, nil
-	}
-	if w.Spec.Tolerations == nil {
-		w.Spec.Tolerations = &[]corev1.Toleration{}
-	}
-	if err := s.provider.provision(ctx, s.serviceClient, w); err != nil {
+	previous := maps.Clone(c.state.Resources)
+	live, err := c.discover(ctx, w, inv, true)
+	if err != nil {
 		return 0, err
 	}
-	if !i.State.Ready {
-		return 5 * time.Second, nil
+	if !maps.Equal(previous, c.state.Resources) {
+		return time.Second, nil
 	}
-	return time.Minute, nil
+	return c.purgeResources(ctx, live)
 }

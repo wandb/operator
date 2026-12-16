@@ -48,6 +48,7 @@ func TestInstanceSummaryBetaRegistrationAndRecovery(t *testing.T) {
 	s.Release = v2.PurgeOnDelete
 	s.Purged = true
 	setSummary(w, id, s)
+	obj.Inputs.Configured = true
 	obj.State.Ready = true
 	obj.State.State = "Healthy"
 	obj.State.ConnectionSecretRef = &corev1.LocalObjectReference{Name: "db-connection"}

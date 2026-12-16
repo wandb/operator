@@ -7,7 +7,6 @@ import (
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/infra/objectstore"
 	"github.com/wandb/operator/pkg/utils"
-	"github.com/wandb/operator/pkg/wandb/manifest"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -21,17 +20,16 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	return scheme
 }
 
-func testWandb() *apiv2.WeightsAndBiases {
-	return &apiv2.WeightsAndBiases{
-		ObjectMeta: metav1.ObjectMeta{Name: "wandb", Namespace: "default"},
-		Spec: apiv2.WeightsAndBiasesSpec{
-			Kafka: apiv2.KafkaSpec{
-				ManagedKafka: &apiv2.ManagedKafkaSpec{
-					Name:        "wandb-kafka",
-					Namespace:   "default",
-					Replicas:    2,
-					StorageSize: "20Gi",
-				},
+func testInstance() *apiv2.BufstreamInstance {
+	return &apiv2.BufstreamInstance{
+		ObjectMeta: metav1.ObjectMeta{Name: "wandb-kafka", Namespace: "default", UID: "broker-id"},
+		Spec: apiv2.BufstreamInstanceSpec{
+			InstanceInputs: apiv2.InstanceInputs{Installation: "wandb", InstallationNamespace: "default", Images: ResolveImages(nil, "")},
+			Managed: &apiv2.ManagedKafkaSpec{
+				Name:        "wandb-kafka",
+				Namespace:   "default",
+				Replicas:    2,
+				StorageSize: "20Gi",
 			},
 		},
 	}
@@ -47,10 +45,10 @@ func setOpenShiftMode(t *testing.T, enabled bool) {
 
 func TestToEtcdApplication(t *testing.T) {
 	setOpenShiftMode(t, false)
-	wandb := testWandb()
+	instance := testInstance()
 	nsn := CreateNsNameBuilder(types.NamespacedName{Namespace: "default", Name: "wandb-kafka"})
 
-	app, err := ToEtcdApplication(wandb, nsn, testScheme(t), manifest.Manifest{})
+	app, err := ToEtcdApplication(instance, nsn, testScheme(t))
 	require.NoError(t, err)
 
 	require.Equal(t, "wandb-kafka-etcd", app.Name)
@@ -67,10 +65,10 @@ func TestToEtcdApplication(t *testing.T) {
 
 func TestToEtcdApplicationHA(t *testing.T) {
 	setOpenShiftMode(t, false)
-	wandb := testWandb()
+	instance := testInstance()
 	nsn := CreateNsNameBuilder(types.NamespacedName{Namespace: "default", Name: "wandb-kafka"})
 
-	app, err := ToEtcdApplication(wandb, nsn, testScheme(t), manifest.Manifest{})
+	app, err := ToEtcdApplication(instance, nsn, testScheme(t))
 	require.NoError(t, err)
 
 	// Odd-sized HA cluster fronted by a headless service.
@@ -121,10 +119,10 @@ func testStorage() objectstore.ConnInfo {
 
 func TestToBufstreamApplication(t *testing.T) {
 	setOpenShiftMode(t, false)
-	wandb := testWandb()
+	instance := testInstance()
 	nsn := CreateNsNameBuilder(types.NamespacedName{Namespace: "default", Name: "wandb-kafka"})
 
-	app, err := ToBufstreamApplication(wandb, nsn, testStorage(), true, testScheme(t), manifest.Manifest{})
+	app, err := ToBufstreamApplication(instance, nsn, testStorage(), true, testScheme(t))
 	require.NoError(t, err)
 
 	require.Equal(t, "wandb-kafka", app.Name)
@@ -176,7 +174,7 @@ func TestBufstreamPeerAddressAcrossObjectStores(t *testing.T) {
 		"Azure":              {Provider: apiv2.ObjectStoreProviderAzure, URI: "https://account.blob.core.windows.net/container", Bucket: "container"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			app, err := ToBufstreamApplication(testWandb(), nsn, storage, false, testScheme(t), manifest.Manifest{})
+			app, err := ToBufstreamApplication(testInstance(), nsn, storage, false, testScheme(t))
 			require.NoError(t, err)
 			container := app.Spec.PodTemplate.Spec.Containers[0]
 			env := map[string]corev1.EnvVar{}
@@ -198,7 +196,7 @@ func TestBufstreamPeerAddressAcrossObjectStores(t *testing.T) {
 
 func TestBringYourOwnObjectStoresDoNotGetBucketInitializer(t *testing.T) {
 	setOpenShiftMode(t, false)
-	wandb := testWandb()
+	instance := testInstance()
 	nsn := CreateNsNameBuilder(types.NamespacedName{Namespace: "default", Name: "wandb-kafka"})
 
 	tests := map[string]objectstore.ConnInfo{
@@ -209,7 +207,7 @@ func TestBringYourOwnObjectStoresDoNotGetBucketInitializer(t *testing.T) {
 	}
 	for name, storage := range tests {
 		t.Run(name, func(t *testing.T) {
-			app, err := ToBufstreamApplication(wandb, nsn, storage, false, testScheme(t), manifest.Manifest{})
+			app, err := ToBufstreamApplication(instance, nsn, storage, false, testScheme(t))
 			require.NoError(t, err)
 			require.Empty(t, app.Spec.PodTemplate.Spec.InitContainers)
 		})
@@ -218,28 +216,28 @@ func TestBringYourOwnObjectStoresDoNotGetBucketInitializer(t *testing.T) {
 
 func TestToBufstreamApplicationDefaultsReplicas(t *testing.T) {
 	setOpenShiftMode(t, false)
-	wandb := testWandb()
-	wandb.Spec.Kafka.ManagedKafka.Replicas = 0
+	instance := testInstance()
+	instance.Spec.Managed.Replicas = 0
 	nsn := CreateNsNameBuilder(types.NamespacedName{Namespace: "default", Name: "wandb-kafka"})
 
-	app, err := ToBufstreamApplication(wandb, nsn, testStorage(), true, testScheme(t), manifest.Manifest{})
+	app, err := ToBufstreamApplication(instance, nsn, testStorage(), true, testScheme(t))
 	require.NoError(t, err)
 	require.Equal(t, int32(BufstreamReplicas), *app.Spec.Replicas)
 }
 
 func TestApplicationsSecurityContextInOpenShiftMode(t *testing.T) {
 	setOpenShiftMode(t, true)
-	wandb := testWandb()
+	instance := testInstance()
 	nsn := CreateNsNameBuilder(types.NamespacedName{Namespace: "default", Name: "wandb-kafka"})
 
 	// etcd tolerates an arbitrary UID, so it omits fixed IDs for restricted-v2.
-	etcd, err := ToEtcdApplication(wandb, nsn, testScheme(t), manifest.Manifest{})
+	etcd, err := ToEtcdApplication(instance, nsn, testScheme(t))
 	require.NoError(t, err)
 	requireOpenShiftKafkaPodSecurityContext(t, etcd.Spec.PodTemplate.Spec.SecurityContext)
 	requireOpenShiftKafkaContainerSecurityContext(t, etcd.Spec.PodTemplate.Spec.Containers[0].SecurityContext)
 
 	// Bufstream keeps its fixed UID even on OpenShift (nonroot-v2 admits it).
-	bufstream, err := ToBufstreamApplication(wandb, nsn, testStorage(), true, testScheme(t), manifest.Manifest{})
+	bufstream, err := ToBufstreamApplication(instance, nsn, testStorage(), true, testScheme(t))
 	require.NoError(t, err)
 	requireKafkaPodSecurityContext(t, bufstream.Spec.PodTemplate.Spec.SecurityContext)
 	requireKafkaContainerSecurityContext(t, bufstream.Spec.PodTemplate.Spec.Containers[0].SecurityContext)
@@ -249,16 +247,16 @@ func TestApplicationsSecurityContextInOpenShiftMode(t *testing.T) {
 
 func TestApplicationsUseDedicatedServiceAccount(t *testing.T) {
 	setOpenShiftMode(t, false)
-	wandb := testWandb()
+	instance := testInstance()
 	nsn := CreateNsNameBuilder(types.NamespacedName{Namespace: "default", Name: "wandb-kafka"})
 
-	etcd, err := ToEtcdApplication(wandb, nsn, testScheme(t), manifest.Manifest{})
+	etcd, err := ToEtcdApplication(instance, nsn, testScheme(t))
 	require.NoError(t, err)
 	require.Equal(t, nsn.ServiceAccountName(), etcd.Spec.PodTemplate.Spec.ServiceAccountName)
 	require.NotNil(t, etcd.Spec.PodTemplate.Spec.AutomountServiceAccountToken)
 	require.False(t, *etcd.Spec.PodTemplate.Spec.AutomountServiceAccountToken)
 
-	bufstream, err := ToBufstreamApplication(wandb, nsn, testStorage(), true, testScheme(t), manifest.Manifest{})
+	bufstream, err := ToBufstreamApplication(instance, nsn, testStorage(), true, testScheme(t))
 	require.NoError(t, err)
 	require.Equal(t, nsn.ServiceAccountName(), bufstream.Spec.PodTemplate.Spec.ServiceAccountName)
 	require.NotNil(t, bufstream.Spec.PodTemplate.Spec.AutomountServiceAccountToken)
@@ -267,8 +265,8 @@ func TestApplicationsUseDedicatedServiceAccount(t *testing.T) {
 
 func TestApplicationsUseWorkloadIdentityForAmbientCredentials(t *testing.T) {
 	setOpenShiftMode(t, false)
-	wandb := testWandb()
-	wandb.Spec.Kafka.ManagedKafka.ServiceAccount = apiv2.ManagedServiceAccountSpec{
+	instance := testInstance()
+	instance.Spec.Managed.ServiceAccount = apiv2.ManagedServiceAccountSpec{
 		ServiceAccountName: "kafka-workload-identity",
 		Annotations: map[string]string{
 			"eks.amazonaws.com/role-arn": "arn:aws:iam::123456789012:role/wandb-kafka",
@@ -279,20 +277,20 @@ func TestApplicationsUseWorkloadIdentityForAmbientCredentials(t *testing.T) {
 	storage.AccessKey = ""
 	storage.SecretKey = ""
 
-	sa, err := ToServiceAccount(wandb, nsn, storage, testScheme(t))
+	sa, err := ToServiceAccount(instance, nsn, storage, testScheme(t))
 	require.NoError(t, err)
 	require.Equal(t, "kafka-workload-identity", sa.Name)
-	require.Equal(t, wandb.Spec.Kafka.ManagedKafka.ServiceAccount.Annotations, sa.Annotations)
+	require.Equal(t, instance.Spec.Managed.ServiceAccount.Annotations, sa.Annotations)
 	require.NotNil(t, sa.AutomountServiceAccountToken)
 	require.True(t, *sa.AutomountServiceAccountToken)
 
-	bufstream, err := ToBufstreamApplication(wandb, nsn, storage, false, testScheme(t), manifest.Manifest{})
+	bufstream, err := ToBufstreamApplication(instance, nsn, storage, false, testScheme(t))
 	require.NoError(t, err)
 	require.Equal(t, sa.Name, bufstream.Spec.PodTemplate.Spec.ServiceAccountName)
 	require.NotNil(t, bufstream.Spec.PodTemplate.Spec.AutomountServiceAccountToken)
 	require.True(t, *bufstream.Spec.PodTemplate.Spec.AutomountServiceAccountToken)
 
-	etcd, err := ToEtcdApplication(wandb, nsn, testScheme(t), manifest.Manifest{})
+	etcd, err := ToEtcdApplication(instance, nsn, testScheme(t))
 	require.NoError(t, err)
 	require.Equal(t, sa.Name, etcd.Spec.PodTemplate.Spec.ServiceAccountName)
 	require.NotNil(t, etcd.Spec.PodTemplate.Spec.AutomountServiceAccountToken)
@@ -300,42 +298,41 @@ func TestApplicationsUseWorkloadIdentityForAmbientCredentials(t *testing.T) {
 }
 
 func TestToServiceAccount(t *testing.T) {
-	wandb := testWandb()
+	instance := testInstance()
 	nsn := CreateNsNameBuilder(types.NamespacedName{Namespace: "default", Name: "wandb-kafka"})
 
-	sa, err := ToServiceAccount(wandb, nsn, testStorage(), testScheme(t))
+	sa, err := ToServiceAccount(instance, nsn, testStorage(), testScheme(t))
 	require.NoError(t, err)
 	require.Equal(t, nsn.ServiceAccountName(), sa.Name)
 	require.Equal(t, "default", sa.Namespace)
 	require.NotNil(t, sa.AutomountServiceAccountToken)
 	require.False(t, *sa.AutomountServiceAccountToken)
-	// Same-namespace resources are owned by the CR for GC.
-	require.Len(t, sa.OwnerReferences, 1)
+	require.True(t, metav1.IsControlledBy(sa, instance))
 }
 
 func TestToServiceAccountCanReferenceExistingIdentity(t *testing.T) {
-	wandb := testWandb()
+	instance := testInstance()
 	create := false
-	wandb.Spec.Kafka.ManagedKafka.ServiceAccount = apiv2.ManagedServiceAccountSpec{
+	instance.Spec.Managed.ServiceAccount = apiv2.ManagedServiceAccountSpec{
 		Create:             &create,
 		ServiceAccountName: "existing-kafka-identity",
 	}
 	nsn := CreateNsNameBuilder(types.NamespacedName{Namespace: "default", Name: "wandb-kafka"})
 
-	sa, err := ToServiceAccount(wandb, nsn, testStorage(), testScheme(t))
+	sa, err := ToServiceAccount(instance, nsn, testStorage(), testScheme(t))
 	require.NoError(t, err)
 	require.Nil(t, sa)
 
-	app, err := ToBufstreamApplication(wandb, nsn, testStorage(), false, testScheme(t), manifest.Manifest{})
+	app, err := ToBufstreamApplication(instance, nsn, testStorage(), false, testScheme(t))
 	require.NoError(t, err)
 	require.Equal(t, "existing-kafka-identity", app.Spec.PodTemplate.Spec.ServiceAccountName)
 }
 
 func TestToSccRoleBinding(t *testing.T) {
-	wandb := testWandb()
+	instance := testInstance()
 	nsn := CreateNsNameBuilder(types.NamespacedName{Namespace: "default", Name: "wandb-kafka"})
 
-	rb, err := ToSccRoleBinding(wandb, nsn, testScheme(t))
+	rb, err := ToSccRoleBinding(instance, nsn, testScheme(t))
 	require.NoError(t, err)
 	require.Equal(t, nsn.SccRoleBindingName(), rb.Name)
 	require.Equal(t, "default", rb.Namespace)
@@ -348,11 +345,11 @@ func TestToSccRoleBinding(t *testing.T) {
 }
 
 func TestToCredentialsSecret(t *testing.T) {
-	wandb := testWandb()
+	instance := testInstance()
 	nsn := CreateNsNameBuilder(types.NamespacedName{Namespace: "default", Name: "wandb-kafka"})
 	storage := objectstore.ConnInfo{AccessKey: "ak", SecretKey: "sk"}
 
-	secret, err := ToCredentialsSecret(wandb, nsn, storage, testScheme(t))
+	secret, err := ToCredentialsSecret(instance, nsn, storage, testScheme(t))
 	require.NoError(t, err)
 	require.Equal(t, "ak", secret.StringData[EnvStorageAccessKeyID])
 	require.Equal(t, "sk", secret.StringData[EnvStorageSecretAccessKey])

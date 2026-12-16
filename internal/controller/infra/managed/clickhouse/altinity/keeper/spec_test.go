@@ -23,8 +23,8 @@ var _ = Describe("Keeper vendor spec", func() {
 	})
 
 	It("builds a CHK with explicit replicas, storage, and a hardened pod", func() {
-		wandb := keeperWandb()
-		wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse.Keeper = apiv2.ClickHouseKeeperSpec{
+		obj := keeperInstance()
+		obj.Spec.Managed.Keeper = apiv2.ClickHouseKeeperSpec{
 			Replicas:    5,
 			StorageSize: "20Gi",
 			Config: apiv2.ClickHouseConfig{
@@ -34,9 +34,10 @@ var _ = Describe("Keeper vendor spec", func() {
 			},
 		}
 
-		chk, err := ToKeeperVendorSpec(context.Background(), wandb, wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse, keeperScheme(), keeperNsName(), manifest.Manifest{})
+		chk, err := ToKeeperVendorSpec(context.Background(), obj, keeperScheme(), keeperNsName())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(chk).NotTo(BeNil())
+		Expect(metav1.IsControlledBy(chk, obj)).To(BeTrue())
 		Expect(chk.Name).To(Equal("clickhouse-chk"))
 		Expect(chk.Namespace).To(Equal("wandb"))
 
@@ -76,36 +77,31 @@ var _ = Describe("Keeper vendor spec", func() {
 		Expect(*sc.RunAsNonRoot).To(BeTrue())
 	})
 
-	It("uses the Keeper image from the server manifest", func() {
-		wandb := keeperWandb()
-		wandb.Spec.Global.ImageRegistry = "myregistry.io"
-		mfst := manifest.Manifest{
-			ClickhouseKeeper: map[string]manifest.InfraConfig{
-				"default": {
-					Images: map[string]manifest.ImageRef{
-						"keeper": {Registry: "docker.io", Repository: "altinity/clickhouse-keeper", Tag: "25.8"},
-					},
-				},
-			},
-		}
+	It("applies the registry to the default Keeper image", func() {
+		Expect(KeeperImage(manifest.ImageRef{}, "myregistry.io")).To(Equal("myregistry.io/" + defaultKeeperImage))
+	})
 
-		chk, err := ToKeeperVendorSpec(context.Background(), wandb, wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse, keeperScheme(), keeperNsName(), mfst)
+	It("uses the resolved Keeper image", func() {
+		obj := keeperInstance()
+		obj.Spec.Images["keeper"] = KeeperImage(manifest.ImageRef{Registry: "docker.io", Repository: "altinity/clickhouse-keeper", Tag: "25.8"}, "myregistry.io")
+
+		chk, err := ToKeeperVendorSpec(context.Background(), obj, keeperScheme(), keeperNsName())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(chk.Spec.Templates.PodTemplates[0].Spec.Containers[0].Image).
 			To(Equal("myregistry.io/docker.io/altinity/clickhouse-keeper:25.8"))
 	})
 
 	It("errors when keeper storage size is unset (no operator defaults)", func() {
-		wandb := keeperWandb()
-		wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse.Keeper = apiv2.ClickHouseKeeperSpec{}
-		_, err := ToKeeperVendorSpec(context.Background(), wandb, wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse, keeperScheme(), keeperNsName(), manifest.Manifest{})
+		obj := keeperInstance()
+		obj.Spec.Managed.Keeper = apiv2.ClickHouseKeeperSpec{}
+		_, err := ToKeeperVendorSpec(context.Background(), obj, keeperScheme(), keeperNsName())
 		Expect(err).To(HaveOccurred())
 	})
 
 	It("omits fixed IDs in OpenShift mode", func() {
 		utils.SetOpenShiftMode(true)
-		wandb := keeperWandb()
-		chk, err := ToKeeperVendorSpec(context.Background(), wandb, wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse, keeperScheme(), keeperNsName(), manifest.Manifest{})
+		obj := keeperInstance()
+		chk, err := ToKeeperVendorSpec(context.Background(), obj, keeperScheme(), keeperNsName())
 		Expect(err).NotTo(HaveOccurred())
 		sc := chk.Spec.Templates.PodTemplates[0].Spec.SecurityContext
 		Expect(sc.RunAsUser).To(BeNil())
@@ -120,7 +116,7 @@ var _ = Describe("Keeper vendor spec", func() {
 	})
 })
 
-// keeperNsName mirrors what altinity.KeeperNsName derives for keeperWandb().
+// keeperNsName mirrors what altinity.KeeperNsName derives for keeperInstance().
 func keeperNsName() types.NamespacedName {
 	return types.NamespacedName{Namespace: "wandb", Name: InstallationName("clickhouse")}
 }
@@ -133,26 +129,18 @@ func keeperScheme() *runtime.Scheme {
 	return scheme
 }
 
-func keeperWandb() *apiv2.WeightsAndBiases {
-	tolerations := []corev1.Toleration{}
-	return &apiv2.WeightsAndBiases{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: apiv2.GroupVersion.String(),
-			Kind:       "WeightsAndBiases",
-		},
-		ObjectMeta: metav1.ObjectMeta{Name: "wandb", Namespace: "wandb"},
-		Spec: apiv2.WeightsAndBiasesSpec{
-			Tolerations: &tolerations,
-			ClickHouse: map[string]apiv2.ClickHouseSpec{
-				apiv2.DefaultInstanceName: {
-					ManagedClickHouse: &apiv2.ManagedClickHouseSpec{
-						Name:      "clickhouse",
-						Namespace: "wandb",
-						Keeper: apiv2.ClickHouseKeeperSpec{
-							Replicas:    3,
-							StorageSize: "10Gi",
-						},
-					},
+func keeperInstance() *apiv2.ClickHouseInstance {
+	return &apiv2.ClickHouseInstance{
+		ObjectMeta: metav1.ObjectMeta{Name: "clickhouse", Namespace: "wandb", UID: "clickhouse-id"},
+		Spec: apiv2.ClickHouseInstanceSpec{
+			InstanceInputs: apiv2.InstanceInputs{
+				Installation: "wandb", InstallationNamespace: "wandb",
+				Images: map[string]string{"keeper": KeeperImage(manifest.ImageRef{}, "")},
+			},
+			Managed: &apiv2.ManagedClickHouseSpec{
+				Name: "clickhouse", Namespace: "wandb",
+				Keeper: apiv2.ClickHouseKeeperSpec{
+					Replicas: 3, StorageSize: "10Gi",
 				},
 			},
 		},

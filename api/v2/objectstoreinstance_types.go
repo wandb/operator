@@ -1,10 +1,15 @@
 package v2
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+import (
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 type ObjectStoreInstanceSpec struct {
-	InstanceInputs `json:",inline"`
-	Managed        *ManagedObjectStoreSpec `json:"managed,omitempty"`
+	InstanceInputs   `json:",inline"`
+	Managed          *ManagedObjectStoreSpec             `json:"managed,omitempty"`
+	External         map[string]corev1.SecretKeySelector `json:"external,omitempty"`
+	ImagePullSecrets []corev1.LocalObjectReference       `json:"imagePullSecrets,omitempty"`
 }
 
 // +kubebuilder:object:root=true

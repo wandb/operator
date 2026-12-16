@@ -28,16 +28,8 @@ func ConnectionSecretNameFor(key string) string {
 	return fmt.Sprintf("%s-%s", ConnectionSecretName, key)
 }
 
-func WriteState(
-	ctx context.Context,
-	c client.Client,
-	owner client.Object,
-	key string,
-	spec *apiv2.MysqlConnection,
-) []metav1.Condition {
-	logger := ctrl.LoggerFrom(ctx)
-
-	fields := map[string]apiv2.ValueOrSecret{
+func Fields(spec *apiv2.MysqlConnection) map[string]apiv2.ValueOrSecret {
+	return map[string]apiv2.ValueOrSecret{
 		"Host":     spec.Host,
 		"Port":     spec.Port,
 		"Database": spec.Database,
@@ -48,10 +40,12 @@ func WriteState(
 		"SslCert":  spec.SslCert,
 		"SslKey":   spec.SslKey,
 	}
+}
 
-	data, err := external.ResolveValueFields(ctx, c, owner.GetNamespace(), fields)
+func WriteState(ctx context.Context, c client.Client, db *apiv2.MySQLInstance) []metav1.Condition {
+	data, err := external.ResolveFields(ctx, c, db.Namespace, db.Spec.External)
 	if err != nil {
-		logger.Error(err, "failed to resolve external mysql fields")
+		ctrl.LoggerFrom(ctx).Error(err, "failed to resolve external mysql fields")
 		return []metav1.Condition{{
 			Type:   "Reconciled",
 			Status: metav1.ConditionFalse,
@@ -85,18 +79,18 @@ func WriteState(
 
 	data["url"] = dbUrl.String()
 
-	nsName := types.NamespacedName{Namespace: owner.GetNamespace(), Name: ConnectionSecretNameFor(key)}
-	return external.WriteConnectionSecret(ctx, c, owner, nsName, data)
+	nsName := types.NamespacedName{Namespace: db.Namespace, Name: ConnectionSecretNameFor(db.Spec.Key)}
+	return external.WriteConnectionSecret(ctx, c, db, nsName, data)
 }
 
 func ReadState(
 	ctx context.Context,
 	c client.Client,
-	wandb *apiv2.WeightsAndBiases,
+	namespace string,
 	key string,
 	newConditions []metav1.Condition,
 ) ([]metav1.Condition, *apiv2.MysqlConnection) {
-	nsName := types.NamespacedName{Namespace: wandb.Namespace, Name: ConnectionSecretNameFor(key)}
+	nsName := types.NamespacedName{Namespace: namespace, Name: ConnectionSecretNameFor(key)}
 	_, conditions, found := external.ReadConnectionSecret(ctx, c, nsName, newConditions)
 	if !found {
 		return conditions, nil

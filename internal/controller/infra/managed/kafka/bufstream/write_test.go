@@ -1,85 +1,79 @@
 package bufstream
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-
 	apiv2 "github.com/wandb/operator/api/v2"
+	"github.com/wandb/operator/internal/controller/common"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-// resolveStorageFixture seeds a connection secret with the given keys and a
-// wandb whose default object-store status selects every key from it.
-func resolveStorageFixture(t *testing.T, data map[string]string) (ctrlclient.Client, *apiv2.WeightsAndBiases, *apiv2.ManagedKafkaSpec) {
-	t.Helper()
-	scheme := runtime.NewScheme()
+func TestWriteInstance(t *testing.T) {
+	setOpenShiftMode(t, true)
+	ctx := t.Context()
+	instance := testInstance()
+	instance.Spec.InstallationNamespace = "another-namespace"
+	scheme := testScheme(t)
 	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, apiv2.AddToScheme(scheme))
-
-	secretData := map[string][]byte{}
-	for k, v := range data {
-		secretData[k] = []byte(v)
+	require.NoError(t, rbacv1.AddToScheme(scheme))
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	n := CreateNsNameBuilder(client.ObjectKeyFromObject(instance))
+	s := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "store-connection", Namespace: instance.Namespace, ResourceVersion: "123"},
+		Data:       map[string][]byte{"Bucket": []byte("files"), "Host": []byte("store.local"), "AccessKey": []byte("access"), "SecretKey": []byte("initial")},
 	}
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "wandb-objectstore-connection", Namespace: "wandb"},
-		Data:       secretData,
+	sync := func() {
+		t.Helper()
+		cond := WriteInstance(ctx, c, instance, s)
+		require.False(t, meta.IsStatusConditionFalse(cond, common.ReconciledType))
+		_, conn := ReadState(ctx, c, instance)
+		require.NotNil(t, conn)
+	}
+	sync()
+	for key, obj := range map[client.ObjectKey]client.Object{
+		n.CredentialsNsName():    &corev1.Secret{},
+		n.ConnectionNsName():     &corev1.Secret{},
+		n.ConfigMapNsName():      &corev1.ConfigMap{},
+		n.SccRoleBindingNsName(): &rbacv1.RoleBinding{},
+		n.ServiceAccountNsName(): &corev1.ServiceAccount{},
+		n.EtcdNsName():           &apiv2.Application{},
+	} {
+		require.NoError(t, c.Get(ctx, key, obj))
+		require.True(t, metav1.IsControlledBy(obj, instance), "%T %s", obj, key)
 	}
 
-	wandb := &apiv2.WeightsAndBiases{
-		ObjectMeta: metav1.ObjectMeta{Name: "wandb", Namespace: "wandb"},
-		Status: apiv2.WeightsAndBiasesStatus{
-			ObjectStoreStatus: map[string]apiv2.InstanceSummary{
-				apiv2.DefaultInstanceName: {
-					Ready: true, ConnectionSecretRef: &corev1.LocalObjectReference{Name: secret.Name},
-				},
-			},
-		},
-	}
+	app := &apiv2.Application{}
+	etcd := &apiv2.Application{}
+	require.NoError(t, c.Get(ctx, n.BufstreamNsName(), app))
+	require.True(t, metav1.IsControlledBy(app, instance))
+	require.Equal(t, instance.Spec.InstallationNamespace, app.Labels[common.WandbNamespaceLabel])
+	require.NoError(t, c.Get(ctx, n.EtcdNsName(), etcd))
+	etcdVersion := etcd.ResourceVersion
+	brokerVersion := app.ResourceVersion
 
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()
-	return cl, wandb, &apiv2.ManagedKafkaSpec{Namespace: "wandb"}
-}
+	sync()
+	require.NoError(t, c.Get(ctx, n.BufstreamNsName(), app))
+	require.Equal(t, brokerVersion, app.ResourceVersion)
+	s.ResourceVersion = "124"
+	s.Data["SecretKey"] = []byte("rotated")
+	sync()
+	creds := &corev1.Secret{}
+	require.NoError(t, c.Get(ctx, n.CredentialsNsName(), creds))
+	require.Equal(t, "rotated", creds.StringData[EnvStorageSecretAccessKey])
+	require.NoError(t, c.Get(ctx, n.BufstreamNsName(), app))
+	require.NotEqual(t, brokerVersion, app.ResourceVersion)
+	require.Equal(t, s.ResourceVersion, app.Spec.PodTemplate.Annotations["apps.wandb.com/object-store-version"])
+	require.NoError(t, c.Get(ctx, n.EtcdNsName(), etcd))
+	require.Equal(t, etcdVersion, etcd.ResourceVersion)
 
-func TestResolveStorage_ForcePathStyleFallbackOnMissingKey(t *testing.T) {
-	cl, wandb, spec := resolveStorageFixture(t, map[string]string{
-		"Provider": "s3",
-		"Bucket":   "wandb",
-		"Host":     "minio.wandb.localhost",
-		"Port":     "8080",
-	})
-
-	info, ready, err := resolveStorage(context.Background(), cl, wandb, spec)
-	require.NoError(t, err)
-	require.True(t, ready)
-	require.True(t, info.ForcePathStyle, "secrets predating the derived key must fall back to the endpoint rule")
-}
-
-func TestResolveStorage_ForcePathStyleExplicitRespected(t *testing.T) {
-	cl, wandb, spec := resolveStorageFixture(t, map[string]string{
-		"Provider":       "s3",
-		"Bucket":         "wandb",
-		"Host":           "minio.wandb.localhost",
-		"ForcePathStyle": "false",
-	})
-
-	info, _, err := resolveStorage(context.Background(), cl, wandb, spec)
-	require.NoError(t, err)
-	require.False(t, info.ForcePathStyle)
-}
-
-func TestResolveStorage_NoEndpointStaysVirtualHosted(t *testing.T) {
-	cl, wandb, spec := resolveStorageFixture(t, map[string]string{
-		"Provider": "s3",
-		"Bucket":   "wandb",
-	})
-
-	info, _, err := resolveStorage(context.Background(), cl, wandb, spec)
-	require.NoError(t, err)
-	require.False(t, info.ForcePathStyle, "native AWS S3 must not force path-style")
+	delete(s.Data, "SecretKey")
+	require.True(t, meta.IsStatusConditionFalse(WriteInstance(ctx, c, instance, s), common.ReconciledType))
+	require.NoError(t, c.Get(ctx, n.CredentialsNsName(), creds))
+	require.Equal(t, "rotated", creds.StringData[EnvStorageSecretAccessKey])
 }

@@ -31,7 +31,7 @@ func (g instanceDeleteGuard) Handle(ctx context.Context, req admission.Request) 
 		return admission.Denied("installation changed, retry deletion")
 	}
 	if err := reconciler.CheckInstanceDeletion(ctx, g.reader, w); err != nil {
-		return admission.Denied(err.Error())
+		return admission.Denied(reconciler.InstallationAdmissionDenied + ": " + err.Error())
 	}
-	return admission.Allowed("service instances are independent")
+	return admission.Allowed("service ownership verified")
 }

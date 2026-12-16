@@ -26,19 +26,14 @@ func ConnectionSecretNameFor(key string) string {
 	return fmt.Sprintf("%s-%s", ConnectionSecretName, key)
 }
 
-func WriteState(
-	ctx context.Context,
-	c client.Client,
-	wandb *apiv2.WeightsAndBiases,
-	key string,
-	spec *apiv2.RedisConnection,
-) []metav1.Condition {
-	data, conditions := ConnectionData(ctx, c, wandb.Namespace, spec)
-	if conditions != nil {
-		return conditions
+func Fields(spec *apiv2.RedisConnection) map[string]apiv2.ValueOrSecret {
+	return map[string]apiv2.ValueOrSecret{
+		"Host":     spec.Host,
+		"Port":     spec.Port,
+		"Password": spec.Password,
+		"Tls":      spec.Tls,
+		"SslCa":    spec.SslCa,
 	}
-	nsName := types.NamespacedName{Namespace: wandb.Namespace, Name: ConnectionSecretNameFor(key)}
-	return external.WriteConnectionSecret(ctx, c, wandb, nsName, data)
 }
 
 func validateConnectionData(data map[string]string) error {
@@ -58,44 +53,12 @@ func validateConnectionData(data map[string]string) error {
 	return nil
 }
 
-func ReadState(
-	ctx context.Context,
-	c client.Client,
-	wandb *apiv2.WeightsAndBiases,
-	key string,
-	newConditions []metav1.Condition,
-) ([]metav1.Condition, *apiv2.RedisConnection) {
-	nsName := types.NamespacedName{Namespace: wandb.Namespace, Name: ConnectionSecretNameFor(key)}
-	_, conditions, found := external.ReadConnectionSecret(ctx, c, nsName, newConditions)
-	if !found {
-		return conditions, nil
-	}
-
-	return conditions, &apiv2.RedisConnection{
-		URL:      apiv2.ValueFromSecret(nsName.Name, "url", false),
-		Host:     apiv2.ValueFromSecret(nsName.Name, "Host", false),
-		Port:     apiv2.ValueFromSecret(nsName.Name, "Port", false),
-		Password: apiv2.ValueFromSecret(nsName.Name, "Password", true),
-		Tls:      apiv2.ValueFromSecret(nsName.Name, "Tls", true),
-		SslCa:    apiv2.ValueFromSecret(nsName.Name, "SslCa", true),
-	}
-}
-
-func ConnectionData(ctx context.Context, c client.Client, namespace string, spec *apiv2.RedisConnection) (map[string]string, []metav1.Condition) {
+func WriteState(ctx context.Context, c client.Client, i *apiv2.RedisInstance) []metav1.Condition {
 	logger := ctrl.LoggerFrom(ctx)
-
-	fields := map[string]apiv2.ValueOrSecret{
-		"Host":     spec.Host,
-		"Port":     spec.Port,
-		"Password": spec.Password,
-		"Tls":      spec.Tls,
-		"SslCa":    spec.SslCa,
-	}
-
-	data, err := external.ResolveValueFields(ctx, c, namespace, fields)
+	data, err := external.ResolveFields(ctx, c, i.Namespace, i.Spec.External)
 	if err != nil {
 		logger.Error(err, "failed to resolve external redis fields")
-		return nil, []metav1.Condition{{
+		return []metav1.Condition{{
 			Type:    common.ReconciledType,
 			Status:  metav1.ConditionFalse,
 			Reason:  common.ApiErrorReason,
@@ -105,7 +68,7 @@ func ConnectionData(ctx context.Context, c client.Client, namespace string, spec
 
 	if err := validateConnectionData(data); err != nil {
 		logger.Error(err, "invalid external redis connection")
-		return nil, []metav1.Condition{{
+		return []metav1.Condition{{
 			Type:    common.ReconciledType,
 			Status:  metav1.ConditionFalse,
 			Reason:  common.ResourceErrorReason,
@@ -138,5 +101,5 @@ func ConnectionData(ctx context.Context, c client.Client, namespace string, spec
 
 	data["url"] = redisUrl.String()
 
-	return data, nil
+	return external.WriteConnectionSecret(ctx, c, i, types.NamespacedName{Namespace: i.Namespace, Name: ConnectionSecretNameFor(i.Spec.Key)}, data)
 }

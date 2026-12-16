@@ -59,13 +59,12 @@ func readClusterTopology(actual *chiv1.ClickHouseInstallation) (bool, string) {
 func ReadState(
 	ctx context.Context,
 	k8sClient client.Client,
-	specNamespacedName types.NamespacedName,
-	owner client.Object,
+	owner *apiv2.ClickHouseInstance,
 ) ([]metav1.Condition, *apiv2.ClickHouseConnection) {
 	ctx, _ = logx.WithSlog(ctx, logx.ClickHouse)
 	var actual = &chiv1.ClickHouseInstallation{}
 
-	nsnBuilder := createNsNameBuilder(specNamespacedName)
+	nsnBuilder := createNsNameBuilder(client.ObjectKeyFromObject(owner))
 
 	found, err := ctrlcommon.GetResource(
 		ctx, k8sClient, nsnBuilder.InstallationNsName(), ResourceTypeName, actual,

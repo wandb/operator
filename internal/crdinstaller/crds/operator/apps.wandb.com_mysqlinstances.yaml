@@ -33,11 +33,37 @@ spec:
             type: object
           spec:
             properties:
+              boundUID:
+                type: string
               configured:
                 type: boolean
+              external:
+                additionalProperties:
+                  properties:
+                    key:
+                      type: string
+                    name:
+                      default: ""
+                      type: string
+                    optional:
+                      type: boolean
+                  required:
+                  - key
+                  type: object
+                  x-kubernetes-map-type: atomic
+                type: object
               externalGeneration:
                 format: int64
                 type: integer
+              imagePullSecrets:
+                items:
+                  properties:
+                    name:
+                      default: ""
+                      type: string
+                  type: object
+                  x-kubernetes-map-type: atomic
+                type: array
               images:
                 additionalProperties:
                   type: string
@@ -573,7 +599,21 @@ spec:
                 type: object
               objectStoreKey:
                 type: string
+              objectStoreName:
+                type: string
+              objectStoreNamespace:
+                type: string
               objectStoreUID:
+                type: string
+              phase:
+                enum:
+                - AdoptBeta
+                - Active
+                - Retired
+                - Detach
+                - Purge
+                type: string
+              previousObjectStoreKey:
                 type: string
             required:
             - installation

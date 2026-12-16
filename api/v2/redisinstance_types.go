@@ -5,11 +5,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// RedisInstanceSpec contains resolved inputs. External credentials stay in the original installation.
+// RedisInstanceSpec contains resolved inputs. External credentials are referenced by Secret selectors.
 type RedisInstanceSpec struct {
 	InstanceInputs   `json:",inline"`
-	Managed          *ManagedRedisSpec             `json:"managed,omitempty"`
-	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
+	Managed          *ManagedRedisSpec                   `json:"managed,omitempty"`
+	ImagePullSecrets []corev1.LocalObjectReference       `json:"imagePullSecrets,omitempty"`
+	External         map[string]corev1.SecretKeySelector `json:"external,omitempty"`
 }
 
 type RedisInstanceStatus struct {

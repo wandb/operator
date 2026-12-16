@@ -104,13 +104,8 @@ func seaweedWritableVolumeMounts() []corev1.VolumeMount {
 	}
 }
 
-func ToObjectStoreVendorSpec(
-	ctx context.Context,
-	wandb *apiv2.WeightsAndBiases,
-	infraSpec *apiv2.ManagedObjectStoreSpec,
-	scheme *runtime.Scheme,
-	mfst manifest.Manifest,
-) (*seaweedv1.Seaweed, error) {
+func ToObjectStoreVendorSpec(ctx context.Context, store *apiv2.ObjectStoreInstance, scheme *runtime.Scheme) (*seaweedv1.Seaweed, error) {
+	infraSpec := store.Spec.Managed
 	_, log := logx.WithSlog(ctx, logx.ObjectStore)
 	if infraSpec == nil {
 		return nil, nil
@@ -142,7 +137,7 @@ func ToObjectStoreVendorSpec(
 		return nil, fmt.Errorf("invalid filer storage size %q: %w", filerStorageSize, err)
 	}
 
-	labels := BuildWandbObjectStoreLabels(wandb)
+	labels := common.InstanceLabels(store.Spec.InstanceInputs, ObjectStoreModuleName)
 	labels["app"] = SeaweedName(specName)
 
 	seaweedCR := &seaweedv1.Seaweed{
@@ -152,8 +147,8 @@ func ToObjectStoreVendorSpec(
 			Labels:    labels,
 		},
 		Spec: seaweedv1.SeaweedSpec{
-			Image:            SeaweedImage(mfst.Bucket["default"].Images["seaweedfs"], wandb.Spec.Global.ImageRegistry),
-			ImagePullSecrets: wandb.Spec.Global.ImagePullSecrets,
+			Image:            store.Spec.Images["seaweedfs"],
+			ImagePullSecrets: store.Spec.ImagePullSecrets,
 			TLS: &seaweedv1.TLSSpec{
 				Enabled: infraSpec.SeaweedObjectStoreSpec.TlsEnabled,
 			},
@@ -196,8 +191,8 @@ func ToObjectStoreVendorSpec(
 				ComponentSpec: seaweedv1.ComponentSpec{
 					PodSecurityContext:       seaweedPodSecurityContext(),
 					ContainerSecurityContext: seaweedContainerSecurityContext(),
-					Affinity:                 wandb.GetAffinity(infraSpec.ManagedInfraSpec),
-					Tolerations:              *wandb.GetTolerations(infraSpec.ManagedInfraSpec),
+					Affinity:                 infraSpec.Affinity,
+					Tolerations:              ptr.Deref(infraSpec.Tolerations, nil),
 					Volumes:                  seaweedWritableVolumes(),
 					VolumeMounts:             seaweedWritableVolumeMounts(),
 					Env: []corev1.EnvVar{{
@@ -241,12 +236,12 @@ func ToObjectStoreVendorSpec(
 					},
 				},
 			},
-			Affinity:    wandb.GetAffinity(infraSpec.ManagedInfraSpec),
-			Tolerations: *wandb.GetTolerations(infraSpec.ManagedInfraSpec),
+			Affinity:    infraSpec.Affinity,
+			Tolerations: ptr.Deref(infraSpec.Tolerations, nil),
 		},
 	}
 
-	if err := ctrl.SetControllerReference(wandb, seaweedCR, scheme); err != nil {
+	if err := ctrl.SetControllerReference(store, seaweedCR, scheme); err != nil {
 		log.Error("failed to set owner reference on Seaweed CR", logx.ErrAttr(err))
 		return nil, fmt.Errorf("failed to set owner reference: %w", err)
 	}
@@ -282,8 +277,4 @@ func ToObjectStoreEnvConfig(
 	return SeaweedS3Config{
 		AccessKey: spec.Config.AccessKey,
 	}, nil
-}
-
-func BuildWandbObjectStoreLabels(wandb *apiv2.WeightsAndBiases) map[string]string {
-	return common.BuildWandbLabels(wandb, ObjectStoreModuleName)
 }

@@ -2,6 +2,7 @@ package reconciler
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +34,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
+// Reconciler-only fixtures have no webhook server. Controller envtest covers the actual admission probe.
+type protectedInstanceClient struct{ client.Client }
+
+func (c protectedInstanceClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	options := (&client.DeleteOptions{}).ApplyOptions(opts)
+	if _, parent := obj.(*v2.WeightsAndBiases); !parent && len(options.DryRun) > 0 {
+		return apierrors.NewForbidden(v2.GroupVersion.WithResource("instances").GroupResource(), obj.GetName(), errors.New(InstanceAdmissionDenied))
+	}
+	if _, ok := obj.(*v2.WeightsAndBiases); ok && len(options.DryRun) > 0 {
+		return apierrors.NewForbidden(v2.GroupVersion.WithResource("weightsandbiases").GroupResource(), obj.GetName(), errors.New(InstallationAdmissionDenied))
+	}
+	return c.Client.Delete(ctx, obj, opts...)
+}
+
 func serviceFixture(t *testing.T) (client.Client, *v2.WeightsAndBiases) {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -52,7 +67,7 @@ func serviceFixture(t *testing.T) (client.Client, *v2.WeightsAndBiases) {
 		},
 	}).WithObjects(w).Build()
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(w), w))
-	return c, w
+	return protectedInstanceClient{c}, w
 }
 
 func runService(t *testing.T, c client.Client, w *v2.WeightsAndBiases, id string) (Instance, error) {
@@ -66,15 +81,15 @@ func runService(t *testing.T, c client.Client, w *v2.WeightsAndBiases, id string
 	}
 	switch i := obj.(type) {
 	case *v2.RedisInstance:
-		_, err = ReconcileRedis(t.Context(), c, i)
+		_, err = ReconcileRedis(t.Context(), c, i, nil)
 	case *v2.MySQLInstance:
-		_, err = ReconcileMySQL(t.Context(), c, i)
+		_, err = ReconcileMySQL(t.Context(), c, i, nil)
 	case *v2.ObjectStoreInstance:
-		_, err = ReconcileObjectStore(t.Context(), c, i)
+		_, err = ReconcileObjectStore(t.Context(), c, i, nil)
 	case *v2.ClickHouseInstance:
-		_, err = ReconcileClickHouse(t.Context(), c, i)
+		_, err = ReconcileClickHouse(t.Context(), c, i, nil)
 	case *v2.BufstreamInstance:
-		_, err = ReconcileBufstream(t.Context(), c, i)
+		_, err = ReconcileBufstream(t.Context(), c, i, nil)
 	default:
 		t.Fatalf("unhandled instance %T", obj)
 	}
@@ -106,11 +121,11 @@ func TestBetaInstanceTransfer(t *testing.T) {
 			sts.Spec.VolumeClaimTemplates = []corev1.PersistentVolumeClaim{{ObjectMeta: metav1.ObjectMeta{Name: "data"}}}
 			create(sts, "moco-db", mysql)
 			claim := &corev1.PersistentVolumeClaim{}
-			create(claim, "data-moco-db-0", nil)
+			create(claim, "data-moco-db-0", mysql)
 			other := &corev1.PersistentVolumeClaim{}
 			create(other, "data-moco-db-backup", nil)
 			pw := &corev1.Secret{Data: map[string][]byte{"password": []byte("unchanged"), "rootPassword": []byte("original")}}
-			pw.Labels = moco.BuildWandbMysqlLabels(w)
+			pw.Labels = common.BuildWandbLabels(w, moco.MysqlModuleName)
 			create(pw, "db-db-password", nil)
 			store := &seaweed.Seaweed{}
 			create(store, "store", w)
@@ -132,8 +147,8 @@ func TestBetaInstanceTransfer(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, i.State.Adopted)
 				require.Equal(t, summary.Ref.UID, i.GetUID())
-				require.Empty(t, i.GetOwnerReferences())
-				require.Equal(t, w.Annotations[trackingID], i.GetAnnotations()[trackingID])
+				require.True(t, metav1.IsControlledBy(i.Object, w))
+				require.Empty(t, i.GetAnnotations()[trackingID])
 			}
 			require.NoError(t, CheckInstanceDeletion(ctx, c, w))
 			ownerByResource := map[client.Object]string{redisConn: "RedisInstance", mysql: "MySQLInstance", pw: "MySQLInstance", store: "ObjectStoreInstance", ch: "ClickHouseInstance", keeper: "ClickHouseInstance", etcd: "BufstreamInstance", broker: "BufstreamInstance"}
@@ -151,7 +166,7 @@ func TestBetaInstanceTransfer(t *testing.T) {
 				unchanged(config)
 				require.True(t, soleOwner(config, store.UID))
 				unchanged(claim)
-				require.Equal(t, moco.BuildWandbMysqlLabels(w), claim.Labels)
+				require.Equal(t, common.BuildWandbLabels(w, moco.MysqlModuleName), claim.Labels)
 				require.Equal(t, []byte("unchanged"), pw.Data["password"])
 			}
 			check()
@@ -177,6 +192,7 @@ func TestBetaInstanceTransfer(t *testing.T) {
 					require.NoError(t, err)
 					if policy == v2.DetachOnDelete {
 						require.Empty(t, i.GetAnnotations()[trackingID])
+						require.Empty(t, i.GetOwnerReferences())
 						require.Equal(t, policy, i.State.Released)
 					}
 				}
@@ -220,8 +236,9 @@ func TestManagedProviderCreation(t *testing.T) {
 	cfg, err := env.Start()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, env.Stop()) })
-	c, err := client.New(cfg, client.Options{Scheme: f.Scheme()})
+	raw, err := client.New(cfg, client.Options{Scheme: f.Scheme()})
 	require.NoError(t, err)
+	c := protectedInstanceClient{raw}
 	ctx := t.Context()
 	w.ResourceVersion = ""
 	w.UID = ""
@@ -266,18 +283,12 @@ func TestManagedProviderCreation(t *testing.T) {
 		}
 		return i
 	}
-	for pass := range 2 {
+	for range 2 {
 		check("MySQLInstance", "MySQLCluster/db", "Secret/db-db-password", "ConfigMap/db-mycnf")
 		i := check("ObjectStoreInstance", "Seaweed/store", "Secret/store-s3-config", "Secret/store-objectstore-connection")
-		if pass == 0 {
-			// Beta adoption initially assigns a controller reference. The
-			// connection writer uses a plain reference to that same UID.
-			secret := &corev1.Secret{}
-			key := client.ObjectKey{Namespace: w.Namespace, Name: "store-objectstore-connection"}
-			require.NoError(t, c.Get(ctx, key, secret))
-			require.NoError(t, common.SetInstanceController(i.Object, c.Scheme(), secret))
-			require.NoError(t, c.Update(ctx, secret))
-		}
+		secret := &corev1.Secret{}
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: "store-objectstore-connection"}, secret))
+		require.True(t, metav1.IsControlledBy(secret, i.Object))
 		// There is no SeaweedFS operator in envtest to report readiness.
 		i.State.Ready = true
 		require.NoError(t, c.Status().Update(ctx, i.Object))
@@ -291,4 +302,23 @@ func TestManagedProviderCreation(t *testing.T) {
 	require.True(t, w.Status.ObjectStoreStatus["default"].Ready)
 	require.Equal(t, "store-objectstore-connection", w.Status.ObjectStoreStatus["default"].ConnectionSecretRef.Name)
 	require.NoError(t, CheckInstanceDeletion(ctx, c, w))
+}
+
+type instanceReadTrace struct {
+	client.Client
+	t         *testing.T
+	detaching bool
+}
+
+func (c instanceReadTrace) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	_, parent := obj.(*v2.WeightsAndBiases)
+	if c.detaching != parent {
+		c.t.Fatalf("unexpected read of %T %s during instance reconciliation (detaching=%v)", obj, key, c.detaching)
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func (c instanceReadTrace) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	c.t.Fatal("unexpected service inventory scan")
+	return nil
 }

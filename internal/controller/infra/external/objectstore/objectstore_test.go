@@ -21,14 +21,13 @@ func sel(key string) apiv2.ValueOrSecret {
 }
 
 // writeStateFixture builds a fake client seeded with a source Secret holding
-// the given keys, plus a wandb whose externalObjectStore selectors point at
-// the keys named in present.
-func writeStateFixture(t *testing.T, sourceData map[string]string, present map[string]bool) (*apiv2.WeightsAndBiases, *corev1.Secret, []metav1.Condition, *apiv2.ObjectStoreConnection) {
+// the given keys and an instance referencing only the selected fields.
+func writeStateFixture(t *testing.T, sourceData map[string]string, present map[string]bool) (*corev1.Secret, []metav1.Condition, *apiv2.ObjectStoreConnection) {
 	t.Helper()
 	return writeStateFixtureProvider(t, "", sourceData, present)
 }
 
-func writeStateFixtureProvider(t *testing.T, provider apiv2.ObjectStoreProvider, sourceData map[string]string, present map[string]bool) (*apiv2.WeightsAndBiases, *corev1.Secret, []metav1.Condition, *apiv2.ObjectStoreConnection) {
+func writeStateFixtureProvider(t *testing.T, provider apiv2.ObjectStoreProvider, sourceData map[string]string, present map[string]bool) (*corev1.Secret, []metav1.Condition, *apiv2.ObjectStoreConnection) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -76,22 +75,20 @@ func writeStateFixtureProvider(t *testing.T, provider apiv2.ObjectStoreProvider,
 		ext.ForcePathStyle = sel("ForcePathStyle")
 	}
 
-	wandb := &apiv2.WeightsAndBiases{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "apps.wandb.com/v2", Kind: "WeightsAndBiases"},
-		ObjectMeta: metav1.ObjectMeta{Name: "wandb", Namespace: "default"},
-		Spec: apiv2.WeightsAndBiasesSpec{
-			ObjectStore: map[string]apiv2.ObjectStoreSpec{
-				apiv2.DefaultInstanceName: {ExternalObjectStore: ext},
-			},
-		},
+	store := &apiv2.ObjectStoreInstance{ObjectMeta: metav1.ObjectMeta{Name: "store", Namespace: "default", UID: "test-owner"}}
+	store.Spec.Key = apiv2.DefaultInstanceName
+	store.Spec.External = map[string]corev1.SecretKeySelector{}
+	for k, v := range Fields(ext) {
+		if ref := v.SecretKeyRef(); ref != nil {
+			store.Spec.External[k] = *ref
+		}
 	}
-
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(wandb, source).Build()
-	conditions, conn := WriteState(context.Background(), c, wandb, apiv2.DefaultInstanceName, ext)
-
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(store, source).Build()
+	conditions, conn := WriteState(context.Background(), c, store)
 	written := &corev1.Secret{}
 	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: ConnectionSecretName, Namespace: "default"}, written))
-	return wandb, written, conditions, conn
+	require.True(t, metav1.IsControlledBy(written, store))
+	return written, conditions, conn
 }
 
 // connectionData merges Data and StringData since WriteConnectionSecret writes
@@ -109,7 +106,7 @@ func connectionData(s *corev1.Secret) map[string]string {
 }
 
 func TestWriteState_MinioNoRegion(t *testing.T) {
-	_, written, conditions, conn := writeStateFixture(t,
+	written, conditions, conn := writeStateFixture(t,
 		map[string]string{
 			"Host":      "minio.local",
 			"Port":      "9000",
@@ -128,7 +125,7 @@ func TestWriteState_MinioNoRegion(t *testing.T) {
 }
 
 func TestWriteState_AwsIamNoHostNoKeys(t *testing.T) {
-	_, written, conditions, conn := writeStateFixture(t,
+	written, conditions, conn := writeStateFixture(t,
 		map[string]string{
 			"Region": "us-east-1",
 			"Bucket": "my-bucket",
@@ -147,7 +144,7 @@ func TestWriteState_AwsIamNoHostNoKeys(t *testing.T) {
 }
 
 func TestWriteState_HostNoPortNoKeys(t *testing.T) {
-	_, written, conditions, _ := writeStateFixture(t,
+	written, conditions, _ := writeStateFixture(t,
 		map[string]string{
 			"Host":   "minio.local",
 			"Bucket": "my-bucket",
@@ -161,7 +158,7 @@ func TestWriteState_HostNoPortNoKeys(t *testing.T) {
 }
 
 func TestWriteState_FullConfig(t *testing.T) {
-	_, written, conditions, conn := writeStateFixture(t,
+	written, conditions, conn := writeStateFixture(t,
 		map[string]string{
 			"Host":      "s3.example.com",
 			"Port":      "443",
@@ -192,49 +189,9 @@ func TestWriteState_FullConfig(t *testing.T) {
 	}
 }
 
-// TestWriteState_LiteralValues proves the value-or-secret union: non-secret
-// fields are supplied as plain literals while credentials stay in a Secret, and
-// both resolve into the operator connection secret.
-func TestWriteState_LiteralValues(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, apiv2.AddToScheme(scheme))
-
-	source := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: sourceSecretName, Namespace: "default"},
-		Data:       map[string][]byte{"AccessKey": []byte("access"), "SecretKey": []byte("secret")},
-	}
-	ext := &apiv2.ObjectStoreConnection{
-		Endpoint:  apiv2.LiteralValue("s3.us-west-2.amazonaws.com"),
-		Port:      apiv2.LiteralValue("443"),
-		Bucket:    apiv2.LiteralValue("my-wandb-bucket"),
-		Region:    apiv2.LiteralValue("us-west-2"),
-		AccessKey: apiv2.ValueFromSecret(sourceSecretName, "AccessKey", false),
-		SecretKey: apiv2.ValueFromSecret(sourceSecretName, "SecretKey", false),
-	}
-	wandb := &apiv2.WeightsAndBiases{
-		ObjectMeta: metav1.ObjectMeta{Name: "wandb", Namespace: "default"},
-		Spec: apiv2.WeightsAndBiasesSpec{ObjectStore: map[string]apiv2.ObjectStoreSpec{
-			apiv2.DefaultInstanceName: {ExternalObjectStore: ext},
-		}},
-	}
-
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(wandb, source).Build()
-	conditions, conn := WriteState(context.Background(), c, wandb, apiv2.DefaultInstanceName, ext)
-	require.Nil(t, conditions)
-	require.NotNil(t, conn)
-
-	written := &corev1.Secret{}
-	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: ConnectionSecretName, Namespace: "default"}, written))
-	data := connectionData(written)
-	require.Equal(t, "us-west-2", data["Region"])
-	require.Equal(t, "my-wandb-bucket", data["Bucket"])
-	require.Equal(t, "s3://access:secret@s3.us-west-2.amazonaws.com:443/my-wandb-bucket", data["url"])
-}
-
 func TestWriteState_PathPrefix(t *testing.T) {
 	// S3-compatible endpoint with a key prefix.
-	_, written, conditions, conn := writeStateFixture(t,
+	written, conditions, conn := writeStateFixture(t,
 		map[string]string{
 			"Host":      "minio.local",
 			"Port":      "9000",
@@ -254,7 +211,7 @@ func TestWriteState_PathPrefix(t *testing.T) {
 	require.True(t, *conn.Path.SecretKeyRef().Optional)
 
 	// Native AWS with a prefix; slashes are normalized.
-	_, written, conditions, _ = writeStateFixture(t,
+	written, conditions, _ = writeStateFixture(t,
 		map[string]string{"Bucket": "my-bucket", "Path": "/prefix/"},
 		map[string]bool{"Bucket": true, "Path": true},
 	)
@@ -265,7 +222,7 @@ func TestWriteState_PathPrefix(t *testing.T) {
 }
 
 func TestWriteState_GCSPathPrefix(t *testing.T) {
-	_, written, conditions, _ := writeStateFixtureProvider(t, apiv2.ObjectStoreProviderGCS,
+	written, conditions, _ := writeStateFixtureProvider(t, apiv2.ObjectStoreProviderGCS,
 		map[string]string{"Bucket": "my-gcs-bucket", "Path": "team/prefix"},
 		map[string]bool{"Bucket": true, "Path": true},
 	)
@@ -275,7 +232,7 @@ func TestWriteState_GCSPathPrefix(t *testing.T) {
 
 func TestWriteState_ForcePathStyleDerived(t *testing.T) {
 	// Custom endpoint → path-style.
-	_, written, conditions, _ := writeStateFixture(t,
+	written, conditions, _ := writeStateFixture(t,
 		map[string]string{"Host": "minio.local", "Bucket": "b"},
 		map[string]bool{"Host": true, "Bucket": true},
 	)
@@ -283,7 +240,7 @@ func TestWriteState_ForcePathStyleDerived(t *testing.T) {
 	require.Equal(t, "true", connectionData(written)["ForcePathStyle"])
 
 	// No endpoint (native AWS) → virtual-hosted.
-	_, written, conditions, _ = writeStateFixture(t,
+	written, conditions, _ = writeStateFixture(t,
 		map[string]string{"Bucket": "b"},
 		map[string]bool{"Bucket": true},
 	)
@@ -291,7 +248,7 @@ func TestWriteState_ForcePathStyleDerived(t *testing.T) {
 	require.Equal(t, "false", connectionData(written)["ForcePathStyle"])
 
 	// An explicit AWS endpoint override is still a custom endpoint → path-style.
-	_, written, conditions, _ = writeStateFixture(t,
+	written, conditions, _ = writeStateFixture(t,
 		map[string]string{"Host": "s3.us-east-1.amazonaws.com", "Bucket": "b"},
 		map[string]bool{"Host": true, "Bucket": true},
 	)
@@ -299,7 +256,7 @@ func TestWriteState_ForcePathStyleDerived(t *testing.T) {
 	require.Equal(t, "true", connectionData(written)["ForcePathStyle"])
 
 	// CoreWeave object storage is virtual-hosted.
-	_, written, conditions, _ = writeStateFixture(t,
+	written, conditions, _ = writeStateFixture(t,
 		map[string]string{"Host": "cwobject.com", "Bucket": "b"},
 		map[string]bool{"Host": true, "Bucket": true},
 	)
@@ -308,7 +265,7 @@ func TestWriteState_ForcePathStyleDerived(t *testing.T) {
 }
 
 func TestWriteState_ForcePathStyleExplicitWins(t *testing.T) {
-	_, written, conditions, _ := writeStateFixture(t,
+	written, conditions, _ := writeStateFixture(t,
 		map[string]string{"Host": "minio.local", "Bucket": "b", "ForcePathStyle": "false"},
 		map[string]bool{"Host": true, "Bucket": true, "ForcePathStyle": true},
 	)
@@ -317,7 +274,7 @@ func TestWriteState_ForcePathStyleExplicitWins(t *testing.T) {
 }
 
 func TestWriteState_GCSWorkloadIdentity(t *testing.T) {
-	_, written, conditions, conn := writeStateFixtureProvider(t, apiv2.ObjectStoreProviderGCS,
+	written, conditions, conn := writeStateFixtureProvider(t, apiv2.ObjectStoreProviderGCS,
 		map[string]string{"Bucket": "my-gcs-bucket"},
 		map[string]bool{"Bucket": true},
 	)
@@ -333,7 +290,7 @@ func TestWriteState_GCSWorkloadIdentity(t *testing.T) {
 }
 
 func TestWriteState_GCSWithPrefixAndKey(t *testing.T) {
-	_, written, conditions, _ := writeStateFixtureProvider(t, apiv2.ObjectStoreProviderGCS,
+	written, conditions, _ := writeStateFixtureProvider(t, apiv2.ObjectStoreProviderGCS,
 		map[string]string{
 			"Bucket":    "my-gcs-bucket/sub/prefix",
 			"AccessKey": "sa@project.iam.gserviceaccount.com",
@@ -348,7 +305,7 @@ func TestWriteState_GCSWithPrefixAndKey(t *testing.T) {
 }
 
 func TestWriteState_AzureWithKey(t *testing.T) {
-	_, written, conditions, conn := writeStateFixtureProvider(t, apiv2.ObjectStoreProviderAzure,
+	written, conditions, conn := writeStateFixtureProvider(t, apiv2.ObjectStoreProviderAzure,
 		map[string]string{
 			"AccessKey": "mystorageaccount",
 			"SecretKey": "accountkey==",
@@ -367,7 +324,7 @@ func TestWriteState_AzureWithKey(t *testing.T) {
 }
 
 func TestWriteState_AzureAmbientIdentityWithPrefix(t *testing.T) {
-	_, written, conditions, _ := writeStateFixtureProvider(t, apiv2.ObjectStoreProviderAzure,
+	written, conditions, _ := writeStateFixtureProvider(t, apiv2.ObjectStoreProviderAzure,
 		map[string]string{
 			"AccessKey": "mystorageaccount",
 			"Bucket":    "mycontainer/team/prefix",

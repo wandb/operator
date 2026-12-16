@@ -19,11 +19,7 @@ import (
 
 const redisSourceSecretName = "external-redis"
 
-func redisSel(key string) apiv2.ValueOrSecret {
-	return apiv2.ValueFromSecret(redisSourceSecretName, key, false)
-}
-
-func redisWriteStateFixture(t *testing.T, sourceData map[string][]byte) (ctrlclient.Client, *apiv2.WeightsAndBiases) {
+func redisWriteStateFixture(t *testing.T, sourceData map[string][]byte) (ctrlclient.Client, *apiv2.RedisInstance) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -33,44 +29,29 @@ func redisWriteStateFixture(t *testing.T, sourceData map[string][]byte) (ctrlcli
 		ObjectMeta: metav1.ObjectMeta{Name: redisSourceSecretName, Namespace: "default"},
 		Data:       sourceData,
 	}
-	wandb := &apiv2.WeightsAndBiases{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "apps.wandb.com/v2", Kind: "WeightsAndBiases"},
-		ObjectMeta: metav1.ObjectMeta{Name: "wandb", Namespace: "default"},
-		Spec: apiv2.WeightsAndBiasesSpec{
-			Redis: map[string]apiv2.RedisSpec{apiv2.DefaultInstanceName: {
-				ExternalRedis: &apiv2.RedisConnection{
-					Host: redisSel("Host"),
-					Port: redisSel("Port"),
-				},
-			}},
-		},
+	i := &apiv2.RedisInstance{ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "default", UID: "cache-uid"}}
+	i.Spec.Key = apiv2.DefaultInstanceName
+	i.Spec.External = map[string]corev1.SecretKeySelector{}
+	for key := range sourceData {
+		i.Spec.External[key] = corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: redisSourceSecretName}, Key: key}
 	}
-	if _, ok := sourceData["Password"]; ok {
-		connection := wandb.Spec.Redis[apiv2.DefaultInstanceName]
-		connection.ExternalRedis.Password = redisSel("Password")
-		wandb.Spec.Redis[apiv2.DefaultInstanceName] = connection
-	}
-	if _, ok := sourceData["SslCa"]; ok {
-		connection := wandb.Spec.Redis[apiv2.DefaultInstanceName]
-		connection.ExternalRedis.SslCa = redisSel("SslCa")
-		wandb.Spec.Redis[apiv2.DefaultInstanceName] = connection
-	}
-	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(wandb, source).Build(), wandb
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(i, source).Build(), i
 }
 
 func TestWriteStateAddsCACertPathAndTLSWhenCACertPresent(t *testing.T) {
-	client, wandb := redisWriteStateFixture(t, map[string][]byte{
+	client, i := redisWriteStateFixture(t, map[string][]byte{
 		"Host":     []byte("redis.example.com"),
 		"Port":     []byte("6379"),
 		"Password": []byte("secret"),
 		"SslCa":    []byte("---ca---"),
 	})
 
-	conditions := WriteState(context.Background(), client, wandb, apiv2.DefaultInstanceName, wandb.Spec.Redis[apiv2.DefaultInstanceName].ExternalRedis)
+	conditions := WriteState(context.Background(), client, i)
 	require.Nil(t, conditions)
 
 	written := &corev1.Secret{}
 	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: ConnectionSecretName, Namespace: "default"}, written))
+	require.True(t, metav1.IsControlledBy(written, i))
 	data := redisConnectionData(written)
 	parsed, err := url.Parse(data["url"])
 	require.NoError(t, err)
@@ -94,9 +75,9 @@ func TestWriteStateRejectsInvalidRequiredFields(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			client, wandb := redisWriteStateFixture(t, test.data)
+			client, i := redisWriteStateFixture(t, test.data)
 
-			conditions := WriteState(context.Background(), client, wandb, apiv2.DefaultInstanceName, wandb.Spec.Redis[apiv2.DefaultInstanceName].ExternalRedis)
+			conditions := WriteState(context.Background(), client, i)
 
 			require.Len(t, conditions, 1)
 			require.Equal(t, common.ReconciledType, conditions[0].Type)

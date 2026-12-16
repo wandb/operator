@@ -3,6 +3,7 @@ package reconciler
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	v2 "github.com/wandb/operator/api/v2"
@@ -11,13 +12,41 @@ import (
 	seaweed "github.com/wandb/operator/pkg/vendored/seaweedfs-operator/seaweed.seaweedfs.com/v1"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-type objectStoreService struct{ *v2.ObjectStoreInstance }
-
-func ReconcileObjectStore(ctx context.Context, c client.Client, obj *v2.ObjectStoreInstance) (time.Duration, error) {
-	return reconcileService(ctx, c, objectStoreService{obj}, planObjectStore)
+func ReconcileObjectStore(ctx context.Context, c client.Client, store *v2.ObjectStoreInstance, storage client.Reader) (time.Duration, error) {
+	if !store.DeletionTimestamp.IsZero() || store.Status.Released != "" || store.Spec.Phase == "" || store.Spec.Phase == v2.InstanceRetired {
+		return 0, nil
+	}
+	if !validInstanceBinding(store) {
+		return 0, fmt.Errorf("invalid object store binding for %s", client.ObjectKeyFromObject(store))
+	}
+	before := store.Status.DeepCopy()
+	if store.Status.Resources == nil {
+		store.Status.Resources = map[string]types.UID{}
+	}
+	resources := &serviceClient{Client: c, owner: store, state: &store.Status}
+	var delay time.Duration
+	var err error
+	switch store.Spec.Phase {
+	case v2.InstanceAdoptBeta:
+		if !store.Status.Adopted {
+			err = adoptInstance(ctx, resources, store, objectStoreInventory(store))
+		}
+	case v2.InstanceDetach:
+		err = detachInstance(ctx, c, store, &store.Status)
+	case v2.InstancePurge:
+		delay, err = purgeInstance(ctx, resources, store, objectStoreInventory(store))
+	case v2.InstanceActive:
+		if store.Spec.Configured {
+			delay, err = syncObjectStore(ctx, resources, store, storage)
+		}
+	default:
+		return 0, fmt.Errorf("unknown object store phase %q", store.Spec.Phase)
+	}
+	return finishInstance(ctx, c, store, &store.Status, before, delay, err)
 }
 
 func planObjectStore(w *v2.WeightsAndBiases, key string, m *manifest.Manifest) (Instance, bool) {
@@ -33,32 +62,21 @@ func planObjectStore(w *v2.WeightsAndBiases, key string, m *manifest.Manifest) (
 	}
 	cfg, _ := infraSizingConfig(m.Bucket, key)
 	obj := &v2.ObjectStoreInstance{Spec: v2.ObjectStoreInstanceSpec{Managed: managed.DeepCopy()}}
-	return plannedInstance(w, objectStoreService{obj}.instance(), key, name, ns, infra, cfg.Images, ""), true
-}
-
-func (s objectStoreService) instance() Instance {
-	return Instance{
-		Object:  s.ObjectStoreInstance,
-		Kind:    "ObjectStoreInstance",
-		Inputs:  &s.Spec.InstanceInputs,
-		State:   &s.Status,
-		managed: s.Spec.Managed != nil,
+	plan := plannedInstance(w, InstanceFor(obj), key, name, ns, infra, "")
+	if managed != nil {
+		obj.Spec.Managed.Affinity = w.GetAffinity(infra)
+		obj.Spec.Managed.Tolerations = w.GetTolerations(infra)
+		obj.Spec.ImagePullSecrets = slices.Clone(w.Spec.Global.ImagePullSecrets)
+		obj.Spec.Images = map[string]string{"seaweedfs": seaweedfs.SeaweedImage(cfg.Images["seaweedfs"], w.Spec.Global.ImageRegistry)}
 	}
+	return plan, true
 }
 
-func (s objectStoreService) validAddress() bool {
-	spec := s.Spec.Managed
-	if spec == nil {
-		return s.Namespace == s.Spec.InstallationNamespace
-	}
-	return spec.Name == s.Name && spec.Namespace == s.Namespace
-}
-
-func (s objectStoreService) inventory(_ *v2.WeightsAndBiases) serviceInventory {
-	obj := s.ObjectStoreInstance
+func objectStoreInventory(obj *v2.ObjectStoreInstance) serviceInventory {
 	var inv serviceInventory
 	if obj.Spec.Managed == nil {
 		inv.add(&corev1.Secret{}, externalstore.ConnectionSecretNameFor(obj.Spec.Key))
+		inv.add(&corev1.Secret{}, inputSecretName(obj))
 		return inv
 	}
 	n := seaweedfs.CreateNsNameBuilder(client.ObjectKeyFromObject(obj))
@@ -68,33 +86,35 @@ func (s objectStoreService) inventory(_ *v2.WeightsAndBiases) serviceInventory {
 	return inv
 }
 
-func (s objectStoreService) provision(ctx context.Context, c client.Client, w *v2.WeightsAndBiases) error {
-	obj := s.ObjectStoreInstance
-	key := obj.Spec.Key
-	nn := client.ObjectKeyFromObject(obj)
-	old := obj.Status.Conditions
-	gen := obj.Generation
-
-	if obj.Spec.Managed == nil {
-		conn := w.Spec.ObjectStore[key].ExternalObjectStore
-		if conn == nil {
-			return fmt.Errorf("missing external object store configuration for %s", key)
+func syncObjectStore(ctx context.Context, c *serviceClient, store *v2.ObjectStoreInstance, storage client.Reader) (time.Duration, error) {
+	if err := c.allow(objectStoreInventory(store)); err != nil {
+		return 0, err
+	}
+	store.Status.ConnectionSecretRef = nil
+	if store.Spec.Managed == nil {
+		if len(store.Spec.External) == 0 {
+			return 0, fmt.Errorf("missing external object store configuration for %s", store.Spec.Key)
 		}
-		cond, output := externalstore.WriteState(ctx, c, obj, key, conn)
+		cond, output := externalstore.WriteState(ctx, c, store)
 		if output != nil {
-			obj.Status.ConnectionSecretRef = connectionSecretRef(output.URL)
+			store.Status.ConnectionSecretRef = connectionSecretRef(output.URL)
 		}
-		externalStatus(&obj.Status, obj.Generation, cond, output != nil && obj.Status.ConnectionSecretRef != nil)
-		return nil
+		externalStatus(&store.Status, store.Generation, cond, store.Status.ConnectionSecretRef != nil)
+	} else {
+		cond, conn := managedObjectStoreWriteState(ctx, c, store)
+		cond = append(cond, seaweedfs.ReadState(ctx, c, client.ObjectKeyFromObject(store))...)
+		status, _, _ := seaweedfs.ComputeStatus(ctx, true, store.Status.Conditions, cond, store.Generation)
+		store.Status.WBInfraStatus = status
+		if conn != nil {
+			store.Status.ConnectionSecretRef = connectionSecretRef(conn.URL)
+		}
+		store.Status.Ready = status.Ready && store.Status.ConnectionSecretRef != nil
+		if err := c.observeStorage(ctx, storage, store.Spec.InstanceInputs); err != nil {
+			return 0, err
+		}
 	}
-	m := manifest.Manifest{Bucket: instanceConfig(obj.Spec.Images)}
-	cond, conn := managedObjectStoreWriteState(ctx, c, obj, w, obj.Spec.Managed, m)
-	cond = append(cond, seaweedfs.ReadState(ctx, c, nn)...)
-	status, _, _ := seaweedfs.ComputeStatus(ctx, true, old, cond, gen)
-	obj.Status.WBInfraStatus = status
-	if conn != nil {
-		obj.Status.ConnectionSecretRef = connectionSecretRef(conn.URL)
+	if !store.Status.Ready {
+		return 5 * time.Second, nil
 	}
-	obj.Status.Ready = status.Ready && conn != nil && obj.Status.ConnectionSecretRef != nil
-	return nil
+	return time.Minute, nil
 }
