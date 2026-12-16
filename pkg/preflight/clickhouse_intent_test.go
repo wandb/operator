@@ -41,18 +41,12 @@ func TestRunClickHouseIntentCheckBackendSelection(t *testing.T) {
 		click    map[string]apiv2.ClickHouseSpec
 		contains string
 	}{
-		{name: "no instances", contains: "at least one instance"},
 		{
 			name: "both backends",
 			click: map[string]apiv2.ClickHouseSpec{"default": {
 				ManagedClickHouse: &apiv2.ManagedClickHouseSpec{}, ExternalClickHouse: &apiv2.ClickHouseConnection{},
 			}},
 			contains: "both managedClickhouse and externalClickhouse are set",
-		},
-		{
-			name:     "neither backend",
-			click:    map[string]apiv2.ClickHouseSpec{"default": {}},
-			contains: "neither managedClickhouse nor externalClickhouse is set",
 		},
 		{
 			name: "duplicate managed target",
@@ -68,6 +62,39 @@ func TestRunClickHouseIntentCheckBackendSelection(t *testing.T) {
 			result := RunClickHouseIntentCheck(context.Background(), &apiv2.WeightsAndBiasesSpec{ClickHouse: tt.click}, clickHouseIntentEnv(nil))
 			if result.Outcome != OutcomeFail || !strings.Contains(result.Message, tt.contains) {
 				t.Fatalf("result = %s %q, want failure containing %q", result.Outcome, result.Message, tt.contains)
+			}
+		})
+	}
+}
+
+func TestRunClickHouseIntentCheckUsesEffectiveManagedDefaults(t *testing.T) {
+	tests := []struct {
+		name  string
+		spec  *apiv2.WeightsAndBiasesSpec
+		items []client.Object
+		want  Outcome
+	}{
+		{name: "nil spec", want: OutcomePass},
+		{name: "missing map", spec: &apiv2.WeightsAndBiasesSpec{}, want: OutcomePass},
+		{name: "empty map", spec: &apiv2.WeightsAndBiasesSpec{ClickHouse: map[string]apiv2.ClickHouseSpec{}}, want: OutcomePass},
+		{name: "empty instance", spec: &apiv2.WeightsAndBiasesSpec{ClickHouse: map[string]apiv2.ClickHouseSpec{
+			apiv2.DefaultInstanceName: {},
+		}}, want: OutcomePass},
+		{
+			name: "default managed installation conflict",
+			spec: &apiv2.WeightsAndBiasesSpec{},
+			items: []client.Object{
+				clickHouseInstallation("wandb", "wandb-chi", false),
+			},
+			want: OutcomeFail,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := RunClickHouseIntentCheck(context.Background(), tt.spec,
+				clickHouseIntentEnv(clickHouseIntentReader(t, tt.items...)))
+			if result.Outcome != tt.want {
+				t.Fatalf("result = %s %q, want %s", result.Outcome, result.Message, tt.want)
 			}
 		})
 	}

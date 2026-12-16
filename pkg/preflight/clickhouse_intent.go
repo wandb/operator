@@ -10,6 +10,7 @@ import (
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity"
+	"github.com/wandb/operator/pkg/wandb/sizing"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -98,9 +99,12 @@ func selectedClickHouseIntents(
 	spec *apiv2.WeightsAndBiasesSpec,
 	env Env,
 ) ([]managedClickHouseIntent, []string) {
-	if spec == nil || len(spec.ClickHouse) == 0 {
-		return nil, []string{"spec.clickhouse must contain at least one instance"}
+	effective := &apiv2.WeightsAndBiases{}
+	if spec != nil {
+		effective.Spec = *spec.DeepCopy()
 	}
+	sizing.ApplyManagedBackendDefaults(effective)
+	spec = &effective.Spec
 	instances := make([]string, 0, len(spec.ClickHouse))
 	for instance := range spec.ClickHouse {
 		instances = append(instances, instance)
