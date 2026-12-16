@@ -136,6 +136,9 @@ type ImageRef struct {
 	Repository string `yaml:"repository"`
 	Tag        string `yaml:"tag,omitempty"`
 	Digest     string `yaml:"digest,omitempty"`
+	// UpstreamDigest pins direct pulls. Mirrors may store a single platform
+	// under the same tag. An explicit Digest always applies to both registries.
+	UpstreamDigest string `yaml:"upstreamDigest,omitempty"`
 }
 
 func (img ImageRef) GetImage(registry string) string {
@@ -159,6 +162,8 @@ func (img ImageRef) GetImage(registry string) string {
 	switch {
 	case img.Digest != "":
 		return image + "@" + img.Digest
+	case img.UpstreamDigest != "" && (registry == "" || img.Tag == ""):
+		return image + "@" + img.UpstreamDigest
 	case img.Tag != "":
 		return image + ":" + img.Tag
 	default:
