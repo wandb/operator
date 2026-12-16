@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	apiv1 "github.com/wandb/operator/api/v1"
 	apiv2 "github.com/wandb/operator/api/v2"
@@ -39,9 +40,10 @@ var Connections = []Connection{
 }
 
 // FillLiterals copies each pending annotation's values into obj as literal
-// {value: ...} fields, filling only fields that are unset, as the reconciler does.
-// Annotations are left in place. obj is a WeightsAndBiases v2 object in
-// unstructured form.
+// {value: ...} fields, then projects known legacy environment mappings using
+// reconcile-time precedence. Fields that are already authoritative are kept.
+// Annotations and legacyOverrides are left in place. obj is a WeightsAndBiases
+// v2 object in unstructured form.
 func FillLiterals(obj map[string]any) error {
 	annotations, _, err := unstructured.NestedStringMap(obj, "metadata", "annotations")
 	if err != nil {
@@ -74,6 +76,46 @@ func FillLiterals(obj map[string]any) error {
 		}
 		if err := unstructured.SetNestedMap(obj, conn, c.Path...); err != nil {
 			return fmt.Errorf("%s: %w", strings.Join(c.Path, "."), err)
+		}
+	}
+	return projectLegacyClickHouseOverrides(obj)
+}
+
+func projectLegacyClickHouseOverrides(obj map[string]any) error {
+	specMap, found, err := unstructured.NestedMap(obj, "spec")
+	if err != nil {
+		return fmt.Errorf("spec: %w", err)
+	}
+	if !found {
+		return nil
+	}
+	var spec apiv2.WeightsAndBiasesSpec
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(specMap, &spec); err != nil {
+		return fmt.Errorf("decode spec for legacy environment projection: %w", err)
+	}
+	crName, _, err := unstructured.NestedString(obj, "metadata", "name")
+	if err != nil {
+		return fmt.Errorf("metadata.name: %w", err)
+	}
+	changed, err := ProjectClickHouseLegacyOverrides(&spec, crName)
+	if err != nil || !changed {
+		return err
+	}
+	conn := spec.ClickHouse[apiv2.DefaultInstanceName].ExternalClickHouse
+	for field, value := range map[string]apiv2.ValueOrSecret{
+		"replicated":  conn.Replicated,
+		"clusterName": conn.ClusterName,
+	} {
+		if value.IsZero() {
+			continue
+		}
+		valueMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&value)
+		if err != nil {
+			return fmt.Errorf("encode projected ClickHouse %s: %w", field, err)
+		}
+		if err := unstructured.SetNestedMap(obj, valueMap,
+			"spec", "clickhouse", apiv2.DefaultInstanceName, "externalClickhouse", field); err != nil {
+			return fmt.Errorf("set projected ClickHouse %s: %w", field, err)
 		}
 	}
 	return nil

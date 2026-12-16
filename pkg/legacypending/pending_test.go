@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -28,6 +29,12 @@ func TestFillLiterals(t *testing.T) {
 		},
 		"spec": map[string]any{
 			"mysql": map[string]any{"default": map[string]any{"externalMysql": map[string]any{"password": selector}}},
+			"wandb": map[string]any{"legacyOverrides": map[string]any{
+				apiv2.LegacyOverridesGlobalKey: map[string]any{"env": []any{
+					map[string]any{"name": ClickHouseReplicatedEnv, "value": "true"},
+					map[string]any{"name": ClickHouseReplicatedClusterEnv, "value": "analytics"},
+				}},
+			}},
 		},
 	}
 
@@ -52,6 +59,8 @@ func TestFillLiterals(t *testing.T) {
 	}{
 		{[]string{"spec", "redis", "default", "externalRedis", "port", "value"}, "6379"},
 		{[]string{"spec", "clickhouse", "default", "externalClickhouse", "httpPort", "value"}, "8123"},
+		{[]string{"spec", "clickhouse", "default", "externalClickhouse", "replicated", "value"}, "true"},
+		{[]string{"spec", "clickhouse", "default", "externalClickhouse", "clusterName", "value"}, "analytics"},
 		{[]string{"spec", "objectStore", "default", "externalObjectStore", "endpoint", "value"}, "minio.example.com"},
 		{[]string{"spec", "objectStore", "default", "externalObjectStore", "provider", "value"}, "s3"},
 		{[]string{"spec", "objectStore", "default", "externalObjectStore", "port", "value"}, "9000"},
@@ -66,6 +75,51 @@ func TestFillLiterals(t *testing.T) {
 	}
 	if _, ok := obj["metadata"].(map[string]any)["annotations"].(map[string]any)[apiv1.BucketPendingAnnotation]; !ok {
 		t.Error("pending annotation was removed")
+	}
+	var wandb apiv2.WeightsAndBiases
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj, &wandb); err != nil {
+		t.Fatal(err)
+	}
+	conn := wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ExternalClickHouse
+	resolve := func(_ context.Context, value apiv2.ValueOrSecret) (string, error) { return value.Value, nil }
+	nonReplicated := preflight.RunExternalClickHouseNonReplicatedCheck(context.Background(), conn,
+		preflight.Env{Resolve: resolve})
+	if nonReplicated.Outcome != preflight.OutcomeSkipped {
+		t.Fatalf("non-replicated result = %#v, want skipped", nonReplicated)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	replicated := preflight.RunExternalClickHouseReplicatedCheck(ctx, conn, preflight.Env{Resolve: resolve})
+	if replicated.Outcome == preflight.OutcomeSkipped {
+		t.Fatalf("replicated result = %#v, want selected check to run", replicated)
+	}
+}
+
+func TestProjectClickHouseLegacyOverridesUsesApplicationPrecedence(t *testing.T) {
+	spec := &apiv2.WeightsAndBiasesSpec{
+		Wandb: apiv2.WandbAppSpec{LegacyOverrides: map[string]apiv2.LegacyOverrides{
+			apiv2.LegacyOverridesGlobalKey: {Env: []corev1.EnvVar{
+				{Name: ClickHouseReplicatedEnv, Value: "true"},
+			}},
+			"parquet": {Env: []corev1.EnvVar{
+				{Name: ClickHouseReplicatedEnv, Value: "false"},
+				{Name: ClickHouseReplicatedClusterEnv, Value: "analytics"},
+			}},
+		}},
+		ClickHouse: map[string]apiv2.ClickHouseSpec{
+			apiv2.DefaultInstanceName: {ExternalClickHouse: &apiv2.ClickHouseConnection{}},
+		},
+	}
+	changed, err := ProjectClickHouseLegacyOverrides(spec, "wandb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("projection did not change the external ClickHouse connection")
+	}
+	conn := spec.ClickHouse[apiv2.DefaultInstanceName].ExternalClickHouse
+	if conn.Replicated.Value != "false" || conn.ClusterName.Value != "analytics" {
+		t.Fatalf("projected connection = %#v, want app replication false and analytics cluster", conn)
 	}
 }
 

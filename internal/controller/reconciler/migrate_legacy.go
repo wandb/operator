@@ -338,7 +338,7 @@ func migrateLegacyOIDC(
 }
 
 func clickHouseConvertedSecretName(wandb *apiv2.WeightsAndBiases) string {
-	return fmt.Sprintf("%s-clickhouse-converted", wandb.Name)
+	return legacypending.ClickHouseConvertedSecretName(wandb.Name)
 }
 
 // upsertConvertedSecretKeys merges data into an existing (or new) opaque Secret
