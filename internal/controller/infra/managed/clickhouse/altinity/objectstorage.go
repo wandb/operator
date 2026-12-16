@@ -11,7 +11,6 @@ import (
 	"github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
 	chtypes "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/common/types"
 	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
@@ -33,18 +32,17 @@ const (
 	storageConfigKey = "storage_configuration"
 )
 
-// ResolveObjectStorage resolves the connection and builds the S3 endpoint.
+// Use the exact Secret version whose owner and UID were verified before rendering.
 func ResolveObjectStorage(
 	ctx context.Context,
-	cl client.Client,
 	spec *apiv2.ManagedClickHouseSpec,
-	conn *apiv2.ObjectStoreConnection,
+	secret *corev1.Secret,
 ) (*objectstore.ConnInfo, string, error) {
 	if spec == nil {
 		return nil, "", nil
 	}
 
-	ci, err := objectstore.Resolve(ctx, cl, spec.Namespace, conn)
+	ci, err := objectstore.ResolveSecret(ctx, secret)
 	if err != nil {
 		return nil, "", err
 	}

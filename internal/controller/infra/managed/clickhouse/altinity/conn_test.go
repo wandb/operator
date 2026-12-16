@@ -63,15 +63,15 @@ var _ = Describe("ClickHouse connection topology", func() {
 		var (
 			ctx        context.Context
 			nsnBuilder *NsNameBuilder
-			owner      *apiv2.WeightsAndBiases
+			owner      *apiv2.ClickHouseInstance
 		)
 
 		BeforeEach(func() {
 			ctx = context.Background()
 			nsnBuilder = createNsNameBuilder(types.NamespacedName{Name: "wandb-chi", Namespace: "wandb"})
-			owner = &apiv2.WeightsAndBiases{
-				TypeMeta:   metav1.TypeMeta{APIVersion: apiv2.GroupVersion.String(), Kind: "WeightsAndBiases"},
-				ObjectMeta: metav1.ObjectMeta{Name: "wandb", Namespace: "wandb", UID: "wandb-uid"},
+			owner = &apiv2.ClickHouseInstance{
+				TypeMeta:   metav1.TypeMeta{APIVersion: apiv2.GroupVersion.String(), Kind: "ClickHouseInstance"},
+				ObjectMeta: metav1.ObjectMeta{Name: "wandb-chi", Namespace: "wandb", UID: "clickhouse-id"},
 			}
 		})
 
@@ -92,6 +92,7 @@ var _ = Describe("ClickHouse connection topology", func() {
 
 			secret := &corev1.Secret{}
 			Expect(c.Get(ctx, nsnBuilder.ConnectionNsName(), secret)).To(Succeed())
+			Expect(metav1.IsControlledBy(secret, owner)).To(BeTrue())
 			Expect(secret.StringData).To(HaveKeyWithValue("Replicated", "true"))
 			Expect(secret.StringData).To(HaveKeyWithValue("ClusterName", chiClusterName))
 

@@ -18,28 +18,17 @@ import (
 
 const ConnectionSecretName = "wandb-objectstore-connection"
 
-// connectionSecretName builds the connection secret name for an object-store
+// ConnectionSecretNameFor builds the connection secret name for an object-store
 // instance key, using the shared default name for the primary instance.
-func connectionSecretName(key string) string {
+func ConnectionSecretNameFor(key string) string {
 	if key == "" || key == apiv2.DefaultInstanceName {
 		return ConnectionSecretName
 	}
 	return fmt.Sprintf("%s-%s", ConnectionSecretName, key)
 }
 
-// WriteState resolves the external object-store fields into a connection secret
-// and returns the reconcile conditions plus the resulting ObjectStoreConnection
-// selectors (nil on error).
-func WriteState(
-	ctx context.Context,
-	c client.Client,
-	wandb *apiv2.WeightsAndBiases,
-	key string,
-	spec *apiv2.ObjectStoreConnection,
-) ([]metav1.Condition, *apiv2.ObjectStoreConnection) {
-	logger := ctrl.LoggerFrom(ctx)
-
-	fields := map[string]apiv2.ValueOrSecret{
+func Fields(spec *apiv2.ObjectStoreConnection) map[string]apiv2.ValueOrSecret {
+	return map[string]apiv2.ValueOrSecret{
 		"Host":           spec.Endpoint,
 		"Port":           spec.Port,
 		"AccessKey":      spec.AccessKey,
@@ -51,10 +40,12 @@ func WriteState(
 		"TlsEnabled":     spec.TlsEnabled,
 		"ForcePathStyle": spec.ForcePathStyle,
 	}
+}
 
-	data, err := external.ResolveValueFields(ctx, c, wandb.Namespace, fields)
+func WriteState(ctx context.Context, c client.Client, store *apiv2.ObjectStoreInstance) ([]metav1.Condition, *apiv2.ObjectStoreConnection) {
+	data, err := external.ResolveFields(ctx, c, store.Namespace, store.Spec.External)
 	if err != nil {
-		logger.Error(err, "failed to resolve external object store fields")
+		ctrl.LoggerFrom(ctx).Error(err, "failed to resolve external object store fields")
 		return []metav1.Condition{{
 			Type:   "Reconciled",
 			Status: metav1.ConditionFalse,
@@ -109,8 +100,8 @@ func WriteState(
 		connInfo.URL = buildS3URL(data, query)
 	}
 
-	nsName := types.NamespacedName{Namespace: wandb.Namespace, Name: connectionSecretName(key)}
-	if conditions := external.WriteConnectionSecret(ctx, c, wandb, nsName, connInfo.ToSecretData()); conditions != nil {
+	nsName := types.NamespacedName{Namespace: store.Namespace, Name: ConnectionSecretNameFor(store.Spec.Key)}
+	if conditions := external.WriteConnectionSecret(ctx, c, store, nsName, connInfo.ToSecretData()); conditions != nil {
 		return conditions, nil
 	}
 
@@ -181,25 +172,4 @@ func joinBucketPrefix(base, prefix string) string {
 	default:
 		return base + "/" + prefix
 	}
-}
-
-// ReadState is a no-op for external object stores; it passes through the
-// conditions produced by WriteState since there is no additional state to read.
-func ReadState(
-	_ context.Context,
-	_ client.Client,
-	_ *apiv2.WeightsAndBiases,
-	_ string,
-	newConditions []metav1.Condition,
-) []metav1.Condition {
-	return newConditions
-}
-
-// DeleteConnectionSecret removes the connection secret written for the given
-// object-store instance key.
-func DeleteConnectionSecret(ctx context.Context, c client.Client, wandb *apiv2.WeightsAndBiases, key string) error {
-	return external.DeleteConnectionSecret(ctx, c, types.NamespacedName{
-		Namespace: wandb.Namespace,
-		Name:      connectionSecretName(key),
-	})
 }

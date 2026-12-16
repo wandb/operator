@@ -63,7 +63,7 @@ func infrastructureBlockers(wandb *apiv2.WeightsAndBiases) []string {
 			blockers = append(blockers, "mysql/"+key)
 		}
 	}
-	if wandb.Spec.Kafka.ManagedKafka != nil && !wandb.Status.KafkaStatus.Ready {
+	if wandb.Spec.Kafka.ManagedKafka != nil && (wandb.Status.KafkaStatus == nil || !wandb.Status.KafkaStatus.Ready) {
 		blockers = append(blockers, "kafka")
 	}
 	for key := range wandb.Spec.ObjectStore {

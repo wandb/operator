@@ -18,7 +18,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -61,7 +60,7 @@ func TestReconcilePersistsTelemetryStatus(t *testing.T) {
 					ServiceAccount:     apiv2.ServiceAccountSpec{ServiceAccountName: "wandb"},
 				}},
 			}
-			wandb.Status.KafkaStatus.Ready = tc.kafkaReady
+			wandb.Status.KafkaStatus = &apiv2.InstanceSummary{Ready: tc.kafkaReady}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(wandb).WithObjects(wandb).
 				WithInterceptorFuncs(interceptor.Funcs{
 					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -75,7 +74,7 @@ func TestReconcilePersistsTelemetryStatus(t *testing.T) {
 			cfg.Mode, cfg.Namespace, cfg.OTel.SecretName = tc.mode, wandb.Namespace, "wandb-otel-connection"
 			cfg.Normalize()
 
-			result, err := Reconcile(ctx, c, record.NewFakeRecorder(10), wandb, cfg)
+			result, err := Reconcile(ctx, c, wandb, cfg)
 			if tc.wantError == "" {
 				require.NoError(t, err)
 			} else {
@@ -106,7 +105,7 @@ func TestInferStateBlocksOnExternalInfrastructure(t *testing.T) {
 		Status: apiv2.WeightsAndBiasesStatus{
 			Ready:              true,
 			ObservedGeneration: 2,
-			RedisStatus: map[string]apiv2.RedisInfraStatus{
+			RedisStatus: map[string]apiv2.InstanceSummary{
 				apiv2.DefaultInstanceName: {},
 			},
 		},

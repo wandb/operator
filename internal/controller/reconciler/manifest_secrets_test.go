@@ -13,7 +13,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -407,7 +406,7 @@ func TestManifestSecretDetachFailureKeepsCleanupFinalizer(t *testing.T) {
 		}
 		return c.Update(ctx, obj, opts...)
 	}})
-	_, err = Reconcile(ctx, failing, record.NewFakeRecorder(10), wandb, telemetry.TelemetryRuntimeConfig{})
+	_, err = Reconcile(ctx, failing, wandb, telemetry.TelemetryRuntimeConfig{})
 	require.ErrorContains(t, err, "detach write failed", "detach must happen before looking up the unavailable manifest")
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(wandb), wandb))
 	require.Equal(t, []string{CleanupFinalizer}, wandb.Finalizers, "cleanup finalizer must remain until Secret detach succeeds")

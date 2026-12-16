@@ -58,19 +58,27 @@ func hasGlobalCustomCACertConfig(wandb *apiv2.WeightsAndBiases) bool {
 	return len(wandb.Spec.Global.CustomCACerts) > 0 || wandb.Spec.Global.CACertsConfigMap != ""
 }
 
+func optionalTLSKey(s apiv2.InstanceSummary, key string) apiv2.ValueOrSecret {
+	ref := s.ConnectionKey(key, true)
+	if ref == nil {
+		return apiv2.ValueOrSecret{}
+	}
+	return apiv2.ValueFromSecret(ref.Name, ref.Key, true)
+}
+
 // defaultMySQLConnection returns the default MySQL instance's connection. The
 // app's TLS env vars (MYSQL_CA_CERT_PATH etc.) are singular, so only the
 // default instance's certificate material is mounted.
 func defaultMySQLConnection(wandb *apiv2.WeightsAndBiases) apiv2.MysqlConnection {
-	status, _ := apiv2.ResolveInstance(wandb.Status.MySQLStatus, "")
-	return status.Connection
+	status, _ := apiv2.ResolveSummary(wandb.Status.MySQLStatus, "")
+	return apiv2.MysqlConnection{SslCa: optionalTLSKey(status, "SslCa"), SslCert: optionalTLSKey(status, "SslCert"), SslKey: optionalTLSKey(status, "SslKey")}
 }
 
 // defaultRedisConnection returns the default Redis instance's connection; see
 // defaultMySQLConnection.
 func defaultRedisConnection(wandb *apiv2.WeightsAndBiases) apiv2.RedisConnection {
-	status, _ := apiv2.ResolveInstance(wandb.Status.RedisStatus, "")
-	return status.Connection
+	status, _ := apiv2.ResolveSummary(wandb.Status.RedisStatus, "")
+	return apiv2.RedisConnection{SslCa: optionalTLSKey(status, "SslCa")}
 }
 
 func secretSelectorConfigured(sel corev1.SecretKeySelector) bool {

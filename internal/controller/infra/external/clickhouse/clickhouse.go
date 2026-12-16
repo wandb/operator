@@ -14,25 +14,18 @@ import (
 
 const ConnectionSecretName = "wandb-clickhouse-connection"
 
-func connectionSecretName(key string) string {
+func ConnectionSecretNameFor(key string) string {
 	if key == "" || key == apiv2.DefaultInstanceName {
 		return ConnectionSecretName
 	}
 	return fmt.Sprintf("%s-%s", ConnectionSecretName, key)
 }
 
-func WriteState(
-	ctx context.Context,
-	c client.Client,
-	wandb *apiv2.WeightsAndBiases,
-	key string,
-	spec *apiv2.ClickHouseConnection,
-) []metav1.Condition {
-	logger := ctrl.LoggerFrom(ctx)
-
-	// Unset values resolve to "" and are dropped, so an external ClickHouse that
-	// declares no topology simply has no such keys.
-	fields := map[string]apiv2.ValueOrSecret{
+func Fields(spec *apiv2.ClickHouseConnection) map[string]apiv2.ValueOrSecret {
+	if spec == nil {
+		return nil
+	}
+	return map[string]apiv2.ValueOrSecret{
 		"url":         spec.URL,
 		"Host":        spec.Host,
 		"HTTPPort":    spec.HTTPPort,
@@ -43,8 +36,15 @@ func WriteState(
 		"Replicated":  spec.Replicated,
 		"ClusterName": spec.ClusterName,
 	}
+}
 
-	data, err := external.ResolveValueFields(ctx, c, wandb.Namespace, fields)
+func WriteState(
+	ctx context.Context,
+	c client.Client,
+	obj *apiv2.ClickHouseInstance,
+) []metav1.Condition {
+	logger := ctrl.LoggerFrom(ctx)
+	data, err := external.ResolveFields(ctx, c, obj.Namespace, obj.Spec.External)
 	if err != nil {
 		logger.Error(err, "failed to resolve external clickhouse fields")
 		return []metav1.Condition{{
@@ -54,18 +54,17 @@ func WriteState(
 		}}
 	}
 
-	nsName := types.NamespacedName{Namespace: wandb.Namespace, Name: connectionSecretName(key)}
-	return external.WriteConnectionSecret(ctx, c, wandb, nsName, data)
+	nsName := types.NamespacedName{Namespace: obj.Namespace, Name: ConnectionSecretNameFor(obj.Spec.Key)}
+	return external.WriteConnectionSecret(ctx, c, obj, nsName, data)
 }
 
 func ReadState(
 	ctx context.Context,
 	c client.Client,
-	wandb *apiv2.WeightsAndBiases,
-	key string,
+	obj *apiv2.ClickHouseInstance,
 	newConditions []metav1.Condition,
 ) ([]metav1.Condition, *apiv2.ClickHouseConnection) {
-	nsName := types.NamespacedName{Namespace: wandb.Namespace, Name: connectionSecretName(key)}
+	nsName := types.NamespacedName{Namespace: obj.Namespace, Name: ConnectionSecretNameFor(obj.Spec.Key)}
 	secret, conditions, found := external.ReadConnectionSecret(ctx, c, nsName, newConditions)
 	if !found {
 		return conditions, nil
@@ -92,11 +91,4 @@ func ReadState(
 	}
 
 	return conditions, conn
-}
-
-func DeleteConnectionSecret(ctx context.Context, c client.Client, wandb *apiv2.WeightsAndBiases, key string) error {
-	return external.DeleteConnectionSecret(ctx, c, types.NamespacedName{
-		Namespace: wandb.Namespace,
-		Name:      connectionSecretName(key),
-	})
 }

@@ -18,6 +18,7 @@ package v2
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
@@ -42,6 +43,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -50,8 +52,10 @@ import (
 
 // SetupWeightsAndBiasesWebhookWithManager registers the webhook for WeightsAndBiases in the manager.
 func SetupWeightsAndBiasesWebhookWithManager(mgr ctrl.Manager) error {
+	reader := mgr.GetAPIReader()
+	mgr.GetWebhookServer().Register("/validate-instance-retention", &admission.Webhook{Handler: instanceDeleteGuard{reader: reader}})
 	return ctrl.NewWebhookManagedBy(mgr).For(&appsv2.WeightsAndBiases{}).
-		WithValidator(&WeightsAndBiasesCustomValidator{}).
+		WithValidator(&WeightsAndBiasesCustomValidator{reader: reader, scheme: mgr.GetScheme()}).
 		WithDefaulter(&WeightsAndBiasesCustomDefaulter{}).
 		Complete()
 }
@@ -140,7 +144,13 @@ func (d *WeightsAndBiasesCustomDefaulter) Default(ctx context.Context, obj runti
 	}
 
 	applyMySQLDefaults(wandb)
-	applyRedisDefaults(wandb)
+	var previous appsv2.WeightsAndBiases
+	if req, err := admission.RequestFromContext(ctx); err == nil && len(req.OldObject.Raw) > 0 {
+		if err := json.Unmarshal(req.OldObject.Raw, &previous); err != nil {
+			return fmt.Errorf("decode previous Redis settings: %w", err)
+		}
+	}
+	applyRedisDefaults(wandb, previous.Spec.Redis)
 	applyKafkaDefaults(wandb)
 	applyObjectStoreDefaults(wandb)
 	applyClickHouseDefaults(wandb)
@@ -165,7 +175,8 @@ func (d *WeightsAndBiasesCustomDefaulter) Default(ctx context.Context, obj runti
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type WeightsAndBiasesCustomValidator struct {
-	// TODO(user): Add more fields as needed for validation
+	reader client.Reader
+	scheme *runtime.Scheme
 }
 
 var _ webhook.CustomValidator = &WeightsAndBiasesCustomValidator{}
@@ -179,7 +190,7 @@ func (v *WeightsAndBiasesCustomValidator) ValidateCreate(ctx context.Context, ob
 	}
 	log.Info("Validation for WeightsAndBiases upon creation", "name", wandb.GetName())
 
-	return validateSpec(ctx, wandb, nil)
+	return v.validateSpec(ctx, wandb, nil)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type WeightsAndBiases.
@@ -200,7 +211,7 @@ func (v *WeightsAndBiasesCustomValidator) ValidateUpdate(ctx context.Context, ol
 
 	log.Info("validate V2 update", "name", newWandb.Name)
 
-	if specWarnings, err = validateSpec(ctx, newWandb, oldWandb); err != nil {
+	if specWarnings, err = v.validateSpec(ctx, newWandb, oldWandb); err != nil {
 		return specWarnings, err
 	}
 	changeWarnings, err = validateChanges(ctx, newWandb, oldWandb)
@@ -246,7 +257,7 @@ func applyMySQLDefaults(wandb *appsv2.WeightsAndBiases) {
 	}
 }
 
-func applyRedisDefaults(wandb *appsv2.WeightsAndBiases) {
+func applyRedisDefaults(wandb *appsv2.WeightsAndBiases, previous map[string]appsv2.RedisSpec) {
 	if wandb.Spec.Redis == nil {
 		wandb.Spec.Redis = map[string]appsv2.RedisSpec{}
 	}
@@ -267,7 +278,10 @@ func applyRedisDefaults(wandb *appsv2.WeightsAndBiases) {
 		if spec.ManagedRedis.Namespace == "" {
 			spec.ManagedRedis.Namespace = wandb.Namespace
 		}
-		if wandb.Spec.Size != appsv2.SizeDev {
+		// Size changes must never switch a running beta standalone onto empty storage.
+		if old := previous[key].ManagedRedis; old != nil {
+			spec.ManagedRedis.Sentinel.Enabled = old.Sentinel.Enabled
+		} else {
 			spec.ManagedRedis.Sentinel.Enabled = true
 		}
 		wandb.Spec.Redis[key] = spec
@@ -361,7 +375,7 @@ func applyManagedServiceAccountDefaults(serviceAccount *appsv2.ManagedServiceAcc
 
 // validateSpec validates the (already defaulted) spec. oldWandb is nil on
 // create; update rules use it to skip values unchanged from the stored object.
-func validateSpec(_ context.Context, newWandb, oldWandb *appsv2.WeightsAndBiases) (admission.Warnings, error) {
+func (v *WeightsAndBiasesCustomValidator) validateSpec(ctx context.Context, newWandb, oldWandb *appsv2.WeightsAndBiases) (admission.Warnings, error) {
 	var allErrors field.ErrorList
 	var warnings admission.Warnings
 
@@ -381,6 +395,9 @@ func validateSpec(_ context.Context, newWandb, oldWandb *appsv2.WeightsAndBiases
 	allErrors = append(allErrors, supportBundleErrors...)
 	warnings = append(warnings, supportBundleWarnings...)
 
+	if len(allErrors) == 0 {
+		allErrors = v.validateReattachment(ctx, newWandb, oldWandb)
+	}
 	if len(allErrors) == 0 {
 		return warnings, nil
 	}
@@ -479,10 +496,43 @@ func validateNotificationSpec(wandb *appsv2.WeightsAndBiases) field.ErrorList {
 	return errors
 }
 
+// Until the UID has been registered the spec is the only durable record of
+// the intended service mode. Keep it through recovery of an interrupted create.
+func validateReservations(next, old *appsv2.WeightsAndBiases) field.ErrorList {
+	var errs field.ErrorList
+	check := func(ref appsv2.InstanceReference, present bool, path *field.Path) {
+		if !present && ref.CreationID != "" && ref.UID == "" {
+			errs = append(errs, field.Forbidden(path, "wait for instance registration before removing this key"))
+		}
+	}
+	spec := field.NewPath("spec")
+	for key := range old.Spec.MySQL {
+		_, ok := next.Spec.MySQL[key]
+		check(old.Status.MySQLStatus[key].Ref, ok, spec.Child("mysql").Key(key))
+	}
+	for key := range old.Spec.Redis {
+		_, ok := next.Spec.Redis[key]
+		check(old.Status.RedisStatus[key].Ref, ok, spec.Child("redis").Key(key))
+	}
+	for key := range old.Spec.ObjectStore {
+		_, ok := next.Spec.ObjectStore[key]
+		check(old.Status.ObjectStoreStatus[key].Ref, ok, spec.Child("objectStore").Key(key))
+	}
+	for key := range old.Spec.ClickHouse {
+		_, ok := next.Spec.ClickHouse[key]
+		check(old.Status.ClickHouseStatus[key].Ref, ok, spec.Child("clickhouse").Key(key))
+	}
+	if old.Spec.Kafka.ManagedKafka != nil && old.Status.KafkaStatus != nil {
+		check(old.Status.KafkaStatus.Ref, next.Spec.Kafka.ManagedKafka != nil, spec.Child("kafka").Child("managedKafka"))
+	}
+	return errs
+}
+
 func validateChanges(_ context.Context, newWandb *appsv2.WeightsAndBiases, oldWandb *appsv2.WeightsAndBiases) (admission.Warnings, error) {
 	var allErrors field.ErrorList
 	var warnings admission.Warnings
 
+	allErrors = append(allErrors, validateReservations(newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateRedisChanges(newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateMySQLChanges(newWandb, oldWandb)...)
 

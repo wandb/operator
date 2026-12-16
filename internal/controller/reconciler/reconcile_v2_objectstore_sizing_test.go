@@ -69,7 +69,7 @@ var _ = Describe("ObjectStore sizing per tier", func() {
 			wandb := objectStoreWandb(size)
 			v2.ApplyInfraSizing(wandb, mfst)
 
-			seaweed, err := seaweedfs.ToObjectStoreVendorSpec(context.Background(), wandb, wandb.Spec.ObjectStore[apiv2.DefaultInstanceName].ManagedObjectStore, objectStoreScheme(), mfst)
+			seaweed, err := seaweedfs.ToObjectStoreVendorSpec(context.Background(), sizedStore(wandb, mfst), objectStoreScheme())
 			Expect(err).NotTo(HaveOccurred())
 			Expect(seaweed).NotTo(BeNil())
 
@@ -105,8 +105,16 @@ var _ = Describe("ObjectStore sizing per tier", func() {
 		wandb.Spec.ObjectStore[apiv2.DefaultInstanceName].ManagedObjectStore.SeaweedObjectStoreSpec.FilerStorageSize = "100Gi"
 		v2.ApplyInfraSizing(wandb, mfst)
 
-		seaweed, err := seaweedfs.ToObjectStoreVendorSpec(context.Background(), wandb, wandb.Spec.ObjectStore[apiv2.DefaultInstanceName].ManagedObjectStore, objectStoreScheme(), mfst)
+		seaweed, err := seaweedfs.ToObjectStoreVendorSpec(context.Background(), sizedStore(wandb, mfst), objectStoreScheme())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(seaweed.Spec.Filer.Persistence.Resources.Requests[corev1.ResourceStorage]).To(Equal(resource.MustParse("100Gi")))
 	})
 })
+
+func sizedStore(w *apiv2.WeightsAndBiases, m serverManifest.Manifest) *apiv2.ObjectStoreInstance {
+	managed := w.Spec.ObjectStore[apiv2.DefaultInstanceName].ManagedObjectStore
+	store := &apiv2.ObjectStoreInstance{ObjectMeta: metav1.ObjectMeta{Name: managed.Name, Namespace: managed.Namespace}}
+	store.Spec.Managed = managed
+	store.Spec.Images = map[string]string{"seaweedfs": seaweedfs.SeaweedImage(m.Bucket["default"].Images["seaweedfs"], w.Spec.Global.ImageRegistry)}
+	return store
+}

@@ -21,10 +21,9 @@ import (
 	"fmt"
 	"time"
 
-	mocov1beta2 "github.com/cybozu-go/moco/api/v1beta2"
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
-	v2 "github.com/wandb/operator/internal/controller/reconciler"
+	"github.com/wandb/operator/internal/controller/reconciler"
 	"github.com/wandb/operator/internal/observability/supportbundle"
 	"github.com/wandb/operator/internal/observability/telemetry"
 	"github.com/wandb/operator/pkg/utils"
@@ -39,7 +38,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
-	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -57,10 +55,10 @@ import (
 // WeightsAndBiasesReconciler reconciles a WeightsAndBiases object
 type WeightsAndBiasesReconciler struct {
 	client.Client
+	apiReader          client.Reader
 	IsAirgapped        bool
 	DeployerClient     deployer.DeployerInterface
 	Scheme             *runtime.Scheme
-	Recorder           record.EventRecorder
 	DryRun             bool
 	Debug              bool
 	EnableV2           bool
@@ -132,12 +130,16 @@ func (r *WeightsAndBiasesReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, err
 	}
 
+	if err := reconciler.HandoffV1(ctx, r.Client, r.apiReader, wandb); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	telemetryConfig, err := r.loadTelemetryConfig(ctx)
 	if err != nil {
 		log.Error(err, "failed to load telemetry configuration", "configMap", r.TelemetryConfigRef)
 		return ctrl.Result{}, err
 	}
-	return v2.Reconcile(ctx, r.Client, r.Recorder, wandb, telemetryConfig)
+	return reconciler.Reconcile(ctx, r.Client, wandb, telemetryConfig)
 }
 
 // Delete was taken from original v1 reconciler
@@ -147,6 +149,7 @@ func (r *WeightsAndBiasesReconciler) Delete(e event.DeleteEvent) bool {
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *WeightsAndBiasesReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.apiReader = mgr.GetAPIReader()
 	var b = ctrl.NewControllerManagedBy(mgr).
 		For(&apiv2.WeightsAndBiases{}).
 		// Applications carry plain (non-controller) owner refs; without
@@ -159,12 +162,13 @@ func (r *WeightsAndBiasesReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&networkingv1.Ingress{}).
 		// Support-bundle Jobs are owned by their CronJob, so map them back through their labels.
 		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(mapSupportBundleJobToWandb))
+	for _, instance := range []client.Object{&apiv2.RedisInstance{}, &apiv2.MySQLInstance{}, &apiv2.ObjectStoreInstance{}, &apiv2.ClickHouseInstance{}, &apiv2.BufstreamInstance{}} {
+		b = b.Watches(instance, handler.EnqueueRequestsFromMapFunc(instanceParent), builder.WithPredicates(predicate.Funcs{UpdateFunc: instanceSummaryChanged}))
+	}
 	if utils.IsRegistered(r.Scheme, &gatewayv1.Gateway{}) {
 		b = b.Watches(&gatewayv1.Gateway{}, handler.EnqueueRequestsFromMapFunc(r.mapGatewayToWandb))
 	}
-	if utils.IsRegistered(r.Scheme, &mocov1beta2.MySQLCluster{}) {
-		b = b.Owns(&mocov1beta2.MySQLCluster{})
-	}
+
 	if r.TelemetryConfigRef.Name != "" {
 		b = b.Watches(
 			&corev1.ConfigMap{},

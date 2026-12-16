@@ -115,6 +115,9 @@ var _ = BeforeSuite(func() {
 	err = SetupWeightsAndBiasesWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
+	err = SetupInstanceWebhookWithManager(mgr, "operators", "controller")
+	Expect(err).NotTo(HaveOccurred())
+
 	// +kubebuilder:scaffold:webhook
 
 	go func() {

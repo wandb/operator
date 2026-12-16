@@ -9,6 +9,7 @@ import (
 	chkv1 "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse-keeper.altinity.com/v1"
 	chiv1 "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -45,6 +46,9 @@ func WriteState(
 		types.NamespacedName{Namespace: desiredKeeper.Namespace, Name: desiredKeeper.Name},
 		desiredKeeper,
 	)...)
+	if meta.IsStatusConditionFalse(results, common.ReconciledType) {
+		return results
+	}
 	results = append(results, writeClickHouseInstallation(ctx, client, specNamespacedName, desired)...)
 
 	return results

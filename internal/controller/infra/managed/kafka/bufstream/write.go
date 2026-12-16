@@ -8,88 +8,70 @@ import (
 	"github.com/wandb/operator/internal/controller/infra/objectstore"
 	"github.com/wandb/operator/internal/logx"
 	"github.com/wandb/operator/pkg/utils"
-	"github.com/wandb/operator/pkg/wandb/manifest"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// WriteState reconciles the managed Bufstream resources: an etcd StatefulSet, a
-// credentials secret and config map, and the Bufstream broker Deployment. It
-// gates on object store readiness because Bufstream needs an S3 bucket.
-func WriteState(
-	ctx context.Context,
-	cl client.Client,
-	wandb *apiv2.WeightsAndBiases,
-	mfst manifest.Manifest,
-) []metav1.Condition {
-	ctx, log := logx.WithSlog(ctx, logx.Kafka)
-
-	spec := wandb.Spec.Kafka.ManagedKafka
-	nsnBuilder := CreateNsNameBuilder(types.NamespacedName{Namespace: spec.Namespace, Name: spec.Name})
-
-	storage, ready, err := resolveStorage(ctx, cl, wandb, spec)
-	if err != nil {
-		log.Error("failed to resolve object store connection for bufstream", logx.ErrAttr(err))
-		return []metav1.Condition{
-			{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.ApiErrorReason},
-			{Type: ObjectStoreReadyType, Status: metav1.ConditionUnknown, Reason: common.ApiErrorReason},
-		}
-	}
-	if !ready {
-		log.Info("object store not ready yet, deferring bufstream provisioning")
-		return []metav1.Condition{
-			{Type: ObjectStoreReadyType, Status: metav1.ConditionFalse, Reason: common.PendingCreateReason},
-		}
-	}
-	//objectStoreSpec, _ := apiv2.ResolveInstance(wandb.Spec.ObjectStore, bufstreamObjectStoreInstance)
-	ensureBucket := false
-
-	credsSecret, err := ToCredentialsSecret(wandb, nsnBuilder, storage, cl.Scheme())
+func WriteInstance(ctx context.Context, cl client.Client, instance *apiv2.BufstreamInstance, connection *corev1.Secret) []metav1.Condition {
+	ctx, _ = logx.WithSlog(ctx, logx.Kafka)
+	nsnBuilder := CreateNsNameBuilder(client.ObjectKeyFromObject(instance))
+	storage, err := objectstore.ResolveSecret(ctx, connection)
 	if err != nil {
 		return translateError(err)
 	}
-	configMap, err := ToConfigMap(wandb, nsnBuilder, storage, cl.Scheme())
+	credsSecret, err := ToCredentialsSecret(instance, nsnBuilder, storage, cl.Scheme())
 	if err != nil {
 		return translateError(err)
 	}
-	serviceAccount, err := ToServiceAccount(wandb, nsnBuilder, storage, cl.Scheme())
+	configMap, err := ToConfigMap(instance, nsnBuilder, storage, cl.Scheme())
+	if err != nil {
+		return translateError(err)
+	}
+	serviceAccount, err := ToServiceAccount(instance, nsnBuilder, storage, cl.Scheme())
 	if err != nil {
 		return translateError(err)
 	}
 	// On OpenShift, bind the SA to nonroot-v2 so broker runs as its fixed UID.
 	var sccRoleBinding *rbacv1.RoleBinding
 	if utils.IsOpenShift() {
-		sccRoleBinding, err = ToSccRoleBinding(wandb, nsnBuilder, cl.Scheme())
+		sccRoleBinding, err = ToSccRoleBinding(instance, nsnBuilder, cl.Scheme())
 		if err != nil {
 			return translateError(err)
 		}
 	}
-	etcdApp, err := ToEtcdApplication(wandb, nsnBuilder, cl.Scheme(), mfst)
+	etcdApp, err := ToEtcdApplication(instance, nsnBuilder, cl.Scheme())
 	if err != nil {
 		return translateError(err)
 	}
-	bufstreamApp, err := ToBufstreamApplication(wandb, nsnBuilder, storage, ensureBucket, cl.Scheme(), mfst)
+	bufstreamApp, err := ToBufstreamApplication(instance, nsnBuilder, storage, false, cl.Scheme())
 	if err != nil {
 		return translateError(err)
 	}
 
+	// Broker credentials are environment variables. Updating the Secret alone
+	// would leave running processes using the old keys. Keep etcd untouched.
+	bufstreamApp.Spec.PodTemplate.Annotations = map[string]string{"apps.wandb.com/object-store-version": connection.ResourceVersion}
+
 	results := []metav1.Condition{
 		{Type: ObjectStoreReadyType, Status: metav1.ConditionTrue, Reason: common.ResourceExistsReason},
 	}
-	results = append(results, writeResource(ctx, cl, common.ReconciledType, SecretResourceType, credsSecret, &corev1.Secret{})...)
-	results = append(results, writeResource(ctx, cl, common.ReconciledType, ConfigMapResourceType, configMap, &corev1.ConfigMap{})...)
+	if failed := writeResource(ctx, cl, common.ReconciledType, SecretResourceType, credsSecret, &corev1.Secret{}); len(failed) > 0 {
+		return append(results, failed...)
+	}
+	if failed := writeResource(ctx, cl, common.ReconciledType, ConfigMapResourceType, configMap, &corev1.ConfigMap{}); len(failed) > 0 {
+		return append(results, failed...)
+	}
 	if serviceAccount != nil {
-		serviceAccountConditions := writeResource(ctx, cl, common.ReconciledType, ServiceAccountResourceType, serviceAccount, &corev1.ServiceAccount{})
-		results = append(results, serviceAccountConditions...)
-		if len(serviceAccountConditions) > 0 {
-			return results
+		if failed := writeResource(ctx, cl, common.ReconciledType, ServiceAccountResourceType, serviceAccount, &corev1.ServiceAccount{}); len(failed) > 0 {
+			return append(results, failed...)
 		}
 	}
 	if sccRoleBinding != nil {
-		results = append(results, writeResource(ctx, cl, common.ReconciledType, RoleBindingResourceType, sccRoleBinding, &rbacv1.RoleBinding{})...)
+		if failed := writeResource(ctx, cl, common.ReconciledType, RoleBindingResourceType, sccRoleBinding, &rbacv1.RoleBinding{}); len(failed) > 0 {
+			return append(results, failed...)
+		}
 	}
 	results = append(results, writeResource(ctx, cl, EtcdApplicationType, ApplicationResourceType, etcdApp, &apiv2.Application{})...)
 	results = append(results, writeResource(ctx, cl, BufstreamApplicationType, ApplicationResourceType, bufstreamApp, &apiv2.Application{})...)
@@ -117,8 +99,7 @@ func writeResource[T client.Object](
 	found, err := common.GetResource(ctx, cl, client.ObjectKeyFromObject(desired), resourceType, actual)
 	if err != nil {
 		return []metav1.Condition{
-			{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.ApiErrorReason},
-			{Type: conditionType, Status: metav1.ConditionUnknown, Reason: common.ApiErrorReason},
+			{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.ApiErrorReason, Message: err.Error()},
 		}
 	}
 	if !found {
@@ -153,30 +134,4 @@ func actionToCondition(conditionType string, action common.CrudAction) metav1.Co
 	default:
 		return metav1.Condition{Type: conditionType, Status: metav1.ConditionFalse, Reason: common.NoResourceReason}
 	}
-}
-
-// bufstreamObjectStoreInstance is the object-store instance name Bufstream
-// prefers for message storage; ResolveInstance falls back to the default
-// instance when it is not provisioned.
-const bufstreamObjectStoreInstance = "bufstream"
-
-// resolveStorage reads the object store connection secret and parses its
-// connection string into the provider-specific values needed to configure
-// Bufstream. Returns ready=false when the object store is not yet available.
-func resolveStorage(
-	ctx context.Context,
-	cl client.Client,
-	wandb *apiv2.WeightsAndBiases,
-	spec *apiv2.ManagedKafkaSpec,
-) (objectstore.ConnInfo, bool, error) {
-	status, ok := apiv2.ResolveInstance(wandb.Status.ObjectStoreStatus, bufstreamObjectStoreInstance)
-	if !ok || !status.Ready {
-		return objectstore.ConnInfo{}, false, nil
-	}
-
-	connInfo, err := objectstore.Resolve(ctx, cl, spec.Namespace, &status.Connection)
-	if err != nil {
-		return objectstore.ConnInfo{}, true, err
-	}
-	return connInfo, true, nil
 }

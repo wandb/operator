@@ -24,7 +24,7 @@ func ReadState(
 	ctx context.Context,
 	k8sClient client.Client,
 	specNamespacedName types.NamespacedName,
-	onDeleteRule ctrlcommon.OnDeleteRule,
+
 ) []metav1.Condition {
 	ctx, _ = logx.WithSlog(ctx, logx.ObjectStore)
 	log := logx.GetSlog(ctx)
@@ -47,30 +47,6 @@ func ReadState(
 	}
 	if !found {
 		actualResource = nil
-		if onDeleteRule.Policy == ctrlcommon.Purge {
-			log.Debug(
-				"Attempting to purge associated seaweedfs resources after deletion",
-				"seaweedName", SeaweedName(specNamespacedName.Name),
-			)
-			err = purgeAssociatedResources(ctx, k8sClient, specNamespacedName.Namespace, onDeleteRule.Selector)
-			if err != nil {
-				conditions = append(
-					conditions,
-					metav1.Condition{
-						Type:   SeaweedCustomResourceType,
-						Status: metav1.ConditionUnknown,
-						Reason: ctrlcommon.ApiErrorReason,
-					},
-				)
-			} else {
-				conditions = append(conditions, metav1.Condition{
-					Type:   SeaweedReportedReadyType,
-					Status: metav1.ConditionFalse,
-					Reason: ctrlcommon.PendingDeleteReason,
-				},
-				)
-			}
-		}
 	}
 
 	if actualResource != nil {
@@ -81,7 +57,7 @@ func ReadState(
 			conditions = append(conditions, computeSeaweedS3ReachableCondition(ctx, actualResource))
 		}
 	}
-	log.Debug("read", "resourceExists", actualResource != nil, "rule", onDeleteRule.Policy)
+	log.Debug("read", "resourceExists", actualResource != nil)
 	return conditions
 }
 

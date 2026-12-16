@@ -9,21 +9,30 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func ResolveSecretKey(ctx context.Context, c client.Client, namespace string, sel corev1.SecretKeySelector) (string, error) {
+	return resolveSecretKey(ctx, c, namespace, sel, nil)
+}
+
+func resolveSecretKey(ctx context.Context, c client.Client, namespace string, sel corev1.SecretKeySelector, cache map[string]*corev1.Secret) (string, error) {
 	if sel.Name == "" {
 		return "", nil
 	}
-	secret := &corev1.Secret{}
-	found, err := common.GetResource(ctx, c, types.NamespacedName{Namespace: namespace, Name: sel.Name}, "Secret", secret)
-	if err != nil {
-		return "", err
-	}
-	if !found {
-		return "", fmt.Errorf("secret %s/%s not found", namespace, sel.Name)
+	secret := cache[sel.Name]
+	if secret == nil {
+		secret = &corev1.Secret{}
+		found, err := common.GetResource(ctx, c, types.NamespacedName{Namespace: namespace, Name: sel.Name}, "Secret", secret)
+		if err != nil {
+			return "", err
+		}
+		if !found {
+			return "", fmt.Errorf("secret %s/%s not found", namespace, sel.Name)
+		}
+		if cache != nil {
+			cache[sel.Name] = secret
+		}
 	}
 	val, ok := secret.Data[sel.Key]
 	if !ok {
@@ -35,37 +44,18 @@ func ResolveSecretKey(ctx context.Context, c client.Client, namespace string, se
 	return string(val), nil
 }
 
-func BuildWandbOwnerRef(c client.Client, wandb *apiv2.WeightsAndBiases) (metav1.OwnerReference, error) {
-	gvk, err := c.GroupVersionKindFor(wandb)
+func connectionOwnerRef(c client.Client, owner client.Object) (metav1.OwnerReference, error) {
+	gvk, err := c.GroupVersionKindFor(owner)
 	if err != nil {
-		return metav1.OwnerReference{}, fmt.Errorf("could not get GVK for wandb owner: %w", err)
+		return metav1.OwnerReference{}, fmt.Errorf("could not get GVK for connection owner: %w", err)
 	}
-	return metav1.OwnerReference{
-		APIVersion:         gvk.GroupVersion().String(),
-		Kind:               gvk.Kind,
-		Name:               wandb.GetName(),
-		UID:                wandb.GetUID(),
-		Controller:         ptr.To(false),
-		BlockOwnerDeletion: ptr.To(false),
-	}, nil
-}
-
-func DeleteConnectionSecret(ctx context.Context, c client.Client, nsName types.NamespacedName) error {
-	secret := &corev1.Secret{}
-	found, err := common.GetResource(ctx, c, nsName, "Secret", secret)
-	if err != nil {
-		return err
-	}
-	if found {
-		return c.Delete(ctx, secret)
-	}
-	return nil
+	return *metav1.NewControllerRef(owner, gvk), nil
 }
 
 func WriteConnectionSecret(
 	ctx context.Context,
 	c client.Client,
-	wandb *apiv2.WeightsAndBiases,
+	owner client.Object,
 	nsName types.NamespacedName,
 	data map[string]string,
 ) []metav1.Condition {
@@ -82,7 +72,7 @@ func WriteConnectionSecret(
 		actual = nil
 	}
 
-	ownerRef, err := BuildWandbOwnerRef(c, wandb)
+	ownerRef, err := connectionOwnerRef(c, owner)
 	if err != nil {
 		return []metav1.Condition{{
 			Type:   common.ReconciledType,
@@ -118,8 +108,10 @@ func ResolveFields(
 	fields map[string]corev1.SecretKeySelector,
 ) (map[string]string, error) {
 	data := map[string]string{}
+	// A rotation during reconciliation must not mix keys from different versions of a Secret.
+	cache := map[string]*corev1.Secret{}
 	for key, sel := range fields {
-		val, err := ResolveSecretKey(ctx, c, namespace, sel)
+		val, err := resolveSecretKey(ctx, c, namespace, sel, cache)
 		if err != nil {
 			return nil, fmt.Errorf("field %q: %w", key, err)
 		}
@@ -140,28 +132,6 @@ func ResolveValue(ctx context.Context, c client.Client, namespace string, v apiv
 		return ResolveSecretKey(ctx, c, namespace, *ref)
 	}
 	return "", nil
-}
-
-// ResolveValueFields resolves a map of ValueOrSecret into a flat string map,
-// dropping fields that resolve to "". It is the ValueOrSecret counterpart of
-// ResolveFields.
-func ResolveValueFields(
-	ctx context.Context,
-	c client.Client,
-	namespace string,
-	fields map[string]apiv2.ValueOrSecret,
-) (map[string]string, error) {
-	data := map[string]string{}
-	for key, v := range fields {
-		val, err := ResolveValue(ctx, c, namespace, v)
-		if err != nil {
-			return nil, fmt.Errorf("field %q: %w", key, err)
-		}
-		if val != "" {
-			data[key] = val
-		}
-	}
-	return data, nil
 }
 
 func InferExternalStatus(

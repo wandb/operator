@@ -70,6 +70,14 @@ spec:
           name: metrics
           protocol: TCP
         env:
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: POD_SERVICE_ACCOUNT
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.serviceAccountName
         - name: METRICS_BIND_ADDRESS
           value: ":8443"
         - name: METRICS_SECURE

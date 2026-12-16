@@ -121,3 +121,20 @@ func newUpdateCountingClient(t *testing.T, objects ...client.Object) *updateCoun
 	}
 	return &updateCountingClient{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()}
 }
+
+func TestCrudResourceUpdatesOwnerFlagsByUID(t *testing.T) {
+	t.Parallel()
+	actual := testConfigMap("same")
+	old, desiredController := true, false
+	actual.OwnerReferences = []metav1.OwnerReference{{UID: "instance", Controller: &old}, {UID: "other"}}
+	desired := testConfigMap("same")
+	desired.OwnerReferences = []metav1.OwnerReference{{UID: "instance", Controller: &desiredController}}
+	c := newUpdateCountingClient(t, actual)
+	action, err := CrudResource(t.Context(), c, desired, actual.DeepCopy())
+	if err != nil || action != UpdateAction {
+		t.Fatalf("change controller flag: %v, %v", action, err)
+	}
+	if len(desired.OwnerReferences) != 2 || desired.OwnerReferences[1].UID != "other" || *desired.OwnerReferences[0].Controller {
+		t.Fatalf("expected one entry per owner with updated flags, got %v", desired.OwnerReferences)
+	}
+}

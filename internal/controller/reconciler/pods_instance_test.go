@@ -12,17 +12,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-func mysqlURLSelector(secretName string) apiv2.ValueOrSecret {
-	return apiv2.ValueFromSecret(secretName, "url", false)
-}
-
 func wandbWithTwoMysqlInstances() *apiv2.WeightsAndBiases {
 	return &apiv2.WeightsAndBiases{
 		ObjectMeta: metav1.ObjectMeta{Name: "wb", Namespace: "default"},
 		Status: apiv2.WeightsAndBiasesStatus{
-			MySQLStatus: map[string]apiv2.MysqlInfraStatus{
-				apiv2.DefaultInstanceName: {Connection: apiv2.MysqlConnection{URL: mysqlURLSelector("default-conn")}},
-				"analytics":               {Connection: apiv2.MysqlConnection{URL: mysqlURLSelector("analytics-conn")}},
+			MySQLStatus: map[string]apiv2.InstanceSummary{
+				apiv2.DefaultInstanceName: {ConnectionSecretRef: &corev1.LocalObjectReference{Name: "default-conn"}},
+				"analytics":               {ConnectionSecretRef: &corev1.LocalObjectReference{Name: "analytics-conn"}},
 			},
 		},
 	}
