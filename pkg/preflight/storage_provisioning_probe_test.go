@@ -39,15 +39,15 @@ func TestRunStorageProvisioningProbeCheckSkipsWithoutWriteClient(t *testing.T) {
 	}
 }
 
-func TestRunStorageProvisioningProbeCheckSkipsExternalOnlyConfiguration(t *testing.T) {
+func TestRunStorageProvisioningProbeCheckIncludesDefaultManagedKafka(t *testing.T) {
 	spec := externalOnlyStorageSpec()
 	probeClient := newStorageProvisioningTestClient(t)
 	result := RunStorageProvisioningProbeCheck(context.Background(), spec, Env{
 		Client:    probeClient,
 		Namespace: "wandb",
 	})
-	if result.Outcome != OutcomeSkipped || !strings.Contains(result.Message, "no managed storage") {
-		t.Fatalf("result = %#v, want external-only skip", result)
+	if result.Outcome != OutcomeFail || !strings.Contains(result.Message, "no default StorageClass") {
+		t.Fatalf("result = %#v, want omitted Kafka to require storage provisioning", result)
 	}
 }
 
@@ -204,8 +204,8 @@ func TestStorageProvisioningProbeUsesManagedStorageDefaultsAndExplicitBackends(t
 	if !usesManagedStorage(&apiv2.WeightsAndBiasesSpec{}) {
 		t.Fatal("omitted backend configuration should select managed defaults")
 	}
-	if usesManagedStorage(externalOnlyStorageSpec()) {
-		t.Fatal("fully external backend configuration should not require storage provisioning")
+	if !usesManagedStorage(externalOnlyStorageSpec()) {
+		t.Fatal("omitted Kafka should select the managed default even when the other backends are external")
 	}
 	spec := externalOnlyStorageSpec()
 	spec.Kafka.ManagedKafka = &apiv2.ManagedKafkaSpec{}

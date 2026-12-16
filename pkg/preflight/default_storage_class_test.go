@@ -31,11 +31,11 @@ func TestDefaultStorageClassCheckTags(t *testing.T) {
 	}
 }
 
-func TestRunDefaultStorageClassCheckSkipsExternalInfrastructure(t *testing.T) {
+func TestRunDefaultStorageClassCheckIncludesDefaultManagedKafka(t *testing.T) {
 	spec := externalOnlyStorageSpec()
-	result := RunDefaultStorageClassCheck(context.Background(), spec, Env{})
-	if result.Outcome != OutcomeSkipped || !strings.Contains(result.Message, "no managed infrastructure") {
-		t.Fatalf("result = %+v, want skipped external-only configuration", result)
+	result := RunDefaultStorageClassCheck(context.Background(), spec, Env{Reader: storageClassReader(t)})
+	if result.Outcome != OutcomeFail || !strings.Contains(result.Message, "requires a default StorageClass") {
+		t.Fatalf("result = %+v, want omitted Kafka to select the managed default", result)
 	}
 }
 
@@ -46,6 +46,7 @@ func TestRunDefaultStorageClassCheckUsesEffectiveManagedDefaults(t *testing.T) {
 		spec *apiv2.WeightsAndBiasesSpec
 	}{
 		{name: "omitted backend maps", spec: &apiv2.WeightsAndBiasesSpec{}},
+		{name: "external backends with omitted Kafka", spec: externalOnlyStorageSpec()},
 		{name: "empty MySQL instance", spec: func() *apiv2.WeightsAndBiasesSpec {
 			spec := externalOnlyStorageSpec()
 			spec.MySQL[apiv2.DefaultInstanceName] = apiv2.MySQLSpec{}

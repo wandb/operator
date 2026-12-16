@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	apiv2 "github.com/wandb/operator/api/v2"
+	"github.com/wandb/operator/pkg/wandb/sizing"
 	storagev1 "k8s.io/api/storage/v1"
 )
 
@@ -65,6 +66,9 @@ func usesManagedStorage(spec *apiv2.WeightsAndBiasesSpec) bool {
 	if spec == nil {
 		return false
 	}
+	effective := &apiv2.WeightsAndBiases{Spec: *spec.DeepCopy()}
+	sizing.ApplyManagedBackendDefaults(effective)
+	spec = &effective.Spec
 	if len(spec.MySQL) == 0 || len(spec.Redis) == 0 || len(spec.ObjectStore) == 0 || len(spec.ClickHouse) == 0 {
 		return true
 	}
