@@ -38,6 +38,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -62,8 +63,6 @@ func Reconcile(
 	ctx, log := logx.WithSlog(ctx, logx.ReconcileInfraV2)
 
 	var err error
-
-	wandb.Status.TelemetryStatus = telemetry.SummarizeTelemetryInfraStatus(ctx, client, telemetryConfig)
 
 	/////////////////////////
 	// Retention Finalizer
@@ -125,6 +124,13 @@ func Reconcile(
 		}
 		// continue post-finalizer logic in a future pass of the reconciliation loop
 		return ctrl.Result{}, nil
+	}
+
+	statusBefore := wandb.DeepCopy().Status
+	telemetryStatus, telemetryErr := telemetry.SummarizeTelemetryInfraStatus(ctx, client, telemetryConfig)
+	wandb.Status.TelemetryStatus = telemetryStatus
+	if err := updateWandbStatusIfChanged(ctx, client, wandb, statusBefore); err != nil {
+		return ctrl.Result{}, fmt.Errorf("update telemetry status: %w", err)
 	}
 
 	if err := reconcileInstances(ctx, client, wandb, nil); err != nil {
@@ -219,7 +225,12 @@ func Reconcile(
 	}
 	ctrlResults = append(ctrlResults, res)
 
-	return consolidateResults(ctrlResults), nil
+	result := consolidateResults(ctrlResults)
+	// Watch startup already retries missing optional APIs and permissions.
+	if result.RequeueAfter == 0 && telemetryErr != nil && !apimeta.IsNoMatchError(telemetryErr) && !apiErrors.IsForbidden(telemetryErr) {
+		return result, telemetryErr
+	}
+	return result, nil
 }
 
 func consolidateResults(results []ctrl.Result) ctrl.Result {

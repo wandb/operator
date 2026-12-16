@@ -32,14 +32,23 @@ func TestObjectStoreInstanceRejectsForeignS3Config(t *testing.T) {
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cfg), cfg))
 	require.True(t, soleOwner(cfg, w.UID))
 }
+
 func TestExternalStoreActiveAndDetach(t *testing.T) {
 	ctx := t.Context()
 	c, w := serviceFixture(t)
 	w.Spec.MySQL, w.Spec.ClickHouse, w.Spec.Kafka.ManagedKafka = nil, nil, nil
-	input := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "user-credentials", Namespace: w.Namespace}, Data: map[string][]byte{"key": []byte("one")}}
+	input := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "user-credentials", Namespace: w.Namespace},
+		Data:       map[string][]byte{"id": []byte("access"), "key": []byte("secret")},
+	}
 	require.NoError(t, c.Create(ctx, input))
 	w.Spec.ObjectStore["default"] = v2.ObjectStoreSpec{ExternalObjectStore: &v2.ObjectStoreConnection{
-		Bucket: v2.LiteralValue("logs"), AccessKey: v2.LiteralValue("id"), SecretKey: v2.ValueFromSecret(input.Name, "key", false),
+		Endpoint:  v2.LiteralValue("s3.us-west-2.amazonaws.com"),
+		Port:      v2.LiteralValue("443"),
+		Bucket:    v2.LiteralValue("my-wandb-bucket"),
+		Region:    v2.LiteralValue("us-west-2"),
+		AccessKey: v2.ValueFromSecret(input.Name, "id", false),
+		SecretKey: v2.ValueFromSecret(input.Name, "key", false),
 	}}
 	require.NoError(t, c.Update(ctx, w))
 	require.NoError(t, reconcileInstances(ctx, c, w, &manifest.Manifest{}))
@@ -52,7 +61,7 @@ func TestExternalStoreActiveAndDetach(t *testing.T) {
 	require.Equal(t, inputSecretName(store), store.Spec.External["Bucket"].Name)
 	trace := instanceReadTrace{Client: c, t: t}
 	var outputUID types.UID
-	for _, value := range []string{"one", "two"} {
+	for _, value := range []string{"secret", "rotated"} {
 		input.Data["key"] = []byte(value)
 		require.NoError(t, c.Update(ctx, input))
 		_, err := ReconcileObjectStore(ctx, trace, store, nil, nil)
@@ -62,6 +71,9 @@ func TestExternalStoreActiveAndDetach(t *testing.T) {
 		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: store.Status.ConnectionSecretRef.Name}, output))
 		require.True(t, metav1.IsControlledBy(output, store))
 		require.Equal(t, value, output.StringData["SecretKey"])
+		require.Equal(t, "us-west-2", output.StringData["Region"])
+		require.Equal(t, "my-wandb-bucket", output.StringData["Bucket"])
+		require.Equal(t, "s3://access:"+value+"@s3.us-west-2.amazonaws.com:443/my-wandb-bucket?forcePathStyle=true", output.StringData["url"])
 		if outputUID != "" {
 			require.Equal(t, outputUID, output.UID)
 		}

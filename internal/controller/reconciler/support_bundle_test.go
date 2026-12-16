@@ -91,7 +91,9 @@ func createSupportBundleWandb(t *testing.T, c ctrlClient.Client, name string) *a
 	require.NoError(t, c.Create(ctx, wandb))
 
 	wandb.Status.TelemetryStatus.Ready = true
-	wandb.Status.TelemetryStatus.Connection = telemetry.SummarizeTelemetryInfraStatus(ctx, c, supportBundleTelemetry).Connection
+	// This fixture only needs the connection details and does not install the telemetry stack.
+	telemetryStatus, _ := telemetry.SummarizeTelemetryInfraStatus(ctx, c, supportBundleTelemetry)
+	wandb.Status.TelemetryStatus.Connection = telemetryStatus.Connection
 	wandb.Status.ObjectStoreStatus = map[string]apiv2.InstanceSummary{
 		apiv2.DefaultInstanceName: {ConnectionSecretRef: &corev1.LocalObjectReference{Name: name + "-objectstore-connection"}},
 	}
