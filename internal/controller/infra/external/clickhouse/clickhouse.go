@@ -36,6 +36,7 @@ func WriteState(
 		"url":         spec.URL,
 		"Host":        spec.Host,
 		"HTTPPort":    spec.HTTPPort,
+		"HTTPScheme":  spec.HTTPScheme,
 		"TCPPort":     spec.TCPPort,
 		"User":        spec.Username,
 		"Password":    spec.Password,
@@ -79,6 +80,9 @@ func ReadState(
 		Username: apiv2.ValueFromSecret(nsName.Name, "User", false),
 		Password: apiv2.ValueFromSecret(nsName.Name, "Password", false),
 		Database: apiv2.ValueFromSecret(nsName.Name, "Database", false),
+	}
+	if _, ok := secret.Data["HTTPScheme"]; ok {
+		conn.HTTPScheme = apiv2.ValueFromSecret(nsName.Name, "HTTPScheme", false)
 	}
 
 	// Topology is optional for an external ClickHouse: the field is left unset
