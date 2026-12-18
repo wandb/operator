@@ -454,18 +454,6 @@ func resolveEnvvars(ctx context.Context, client ctrlClient.Client, wandb *v2.Wei
 						),
 					)
 				}
-			case "jwt-allowed-subjects":
-				if wandb.Spec.Wandb.InternalServiceAuth.Enabled != nil &&
-					*wandb.Spec.Wandb.InternalServiceAuth.Enabled {
-					components = append(
-						components,
-						fmt.Sprintf(
-							"system:serviceaccount:%s:%s",
-							wandb.Namespace,
-							wandb.Spec.Wandb.ServiceAccount.ServiceAccountName,
-						),
-					)
-				}
 			case "custom-resource":
 				// Read a value from the current WandB custom resource via dotted field path
 				if src.Field == "" {

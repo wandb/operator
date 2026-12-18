@@ -1,14 +1,11 @@
 package reconciler
 
 import (
-	"context"
 	"testing"
 
 	apiv2 "github.com/wandb/operator/api/v2"
 	serverManifest "github.com/wandb/operator/pkg/wandb/manifest"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func assertPodSecurityBaseline(t *testing.T, securityContext *corev1.PodSecurityContext) {
@@ -225,68 +222,5 @@ func assertOptionalBool(t *testing.T, name string, got, want *bool) {
 	}
 	if got == nil || *got != *want {
 		t.Fatalf("%s = %#v, want %v", name, got, *want)
-	}
-}
-
-func TestResolveEnvvarsJWTAllowedSubjects(t *testing.T) {
-	t.Parallel()
-
-	envs := []serverManifest.EnvVar{
-		{
-			Name: "GORILLA_DANGERZONE_ALLOWED_SUBJECTS",
-			Sources: []serverManifest.EnvSource{
-				{Type: "jwt-allowed-subjects", Name: "internal"},
-			},
-		},
-	}
-
-	t.Run("enabled emits service account subject", func(t *testing.T) {
-		t.Parallel()
-
-		client := fake.NewClientBuilder().Build()
-		wandb := &apiv2.WeightsAndBiases{
-			ObjectMeta: metav1.ObjectMeta{Name: "wandb", Namespace: "custom-ns"},
-		}
-		wandb.Spec.Wandb.ServiceAccount.ServiceAccountName = "custom-sa"
-		wandb.Spec.Wandb.InternalServiceAuth.Enabled = new(true)
-
-		resolved, err := resolveEnvvars(context.Background(), client, wandb, serverManifest.Manifest{}, nil, envs)
-		if err != nil {
-			t.Fatalf("resolveEnvvars returned error: %v", err)
-		}
-
-		got := mustFindEnvVar(t, resolved, "GORILLA_DANGERZONE_ALLOWED_SUBJECTS")
-		want := "system:serviceaccount:custom-ns:custom-sa"
-		if got.Value != want {
-			t.Fatalf("GORILLA_DANGERZONE_ALLOWED_SUBJECTS = %q, want %q", got.Value, want)
-		}
-	})
-
-	for _, tc := range []struct {
-		name    string
-		enabled *bool
-	}{
-		{name: "disabled omits env var", enabled: new(false)},
-		{name: "unset omits env var", enabled: nil},
-	} {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			client := fake.NewClientBuilder().Build()
-			wandb := &apiv2.WeightsAndBiases{
-				ObjectMeta: metav1.ObjectMeta{Name: "wandb", Namespace: "custom-ns"},
-			}
-			wandb.Spec.Wandb.ServiceAccount.ServiceAccountName = "custom-sa"
-			wandb.Spec.Wandb.InternalServiceAuth.Enabled = tc.enabled
-
-			resolved, err := resolveEnvvars(context.Background(), client, wandb, serverManifest.Manifest{}, nil, envs)
-			if err != nil {
-				t.Fatalf("resolveEnvvars returned error: %v", err)
-			}
-			if len(resolved) != 0 {
-				t.Fatalf("expected no env vars, got %+v", resolved)
-			}
-		})
 	}
 }
