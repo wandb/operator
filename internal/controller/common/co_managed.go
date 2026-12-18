@@ -54,8 +54,16 @@ func WriteOwnedFields[T client.Object](
 	if ownedEqual(before, obj) {
 		return controllerutil.OperationResultNone, nil
 	}
+	previousGeneration := before.GetGeneration()
 	if err := cl.Update(ctx, obj); err != nil {
 		return controllerutil.OperationResultNone, err
+	}
+	// Replacing the spec wholesale drops server-side defaults, so ownedEqual can
+	// differ while the stored spec does not. No generation bump means the apiserver
+	// normalized the write back to what it already had; report it as a no-op so
+	// callers do not hold the store at pending every reconcile.
+	if previousGeneration != 0 && obj.GetGeneration() == previousGeneration {
+		return controllerutil.OperationResultNone, nil
 	}
 	return controllerutil.OperationResultUpdated, nil
 }

@@ -31,8 +31,19 @@ func WriteState(
 		ObjectMeta: metav1.ObjectMeta{Name: keeperNsName.Name, Namespace: keeperNsName.Namespace},
 	}
 
+	spec := desired.Spec
+	spec.TaskID = nil
+	taskID, err := SpecTaskID(spec)
+	if err != nil {
+		logx.GetSlog(ctx).Error("failed to derive the keeper task id", logx.ErrAttr(err))
+		return []metav1.Condition{
+			{Type: KeeperCustomResourceType, Status: metav1.ConditionUnknown, Reason: common.ControllerErrorReason},
+		}
+	}
+	spec.TaskID = taskID
+
 	op, err := common.WriteOwnedFields(ctx, cl, obj,
-		func(o *chkv1.ClickHouseKeeperInstallation) { applyOwnedKeeper(o, desired) },
+		func(o *chkv1.ClickHouseKeeperInstallation) { applyOwnedKeeper(o, desired, spec) },
 		keeperOwnedEqual,
 	)
 	if err != nil {
@@ -41,9 +52,14 @@ func WriteState(
 		}
 	}
 
-	if op == controllerutil.OperationResultCreated {
+	switch op {
+	case controllerutil.OperationResultCreated:
 		return []metav1.Condition{
 			{Type: KeeperCustomResourceType, Status: metav1.ConditionFalse, Reason: common.PendingCreateReason},
+		}
+	case controllerutil.OperationResultUpdated:
+		return []metav1.Condition{
+			{Type: KeeperCustomResourceType, Status: metav1.ConditionFalse, Reason: common.PendingUpdateReason},
 		}
 	}
 	return []metav1.Condition{
@@ -51,7 +67,7 @@ func WriteState(
 	}
 }
 
-func applyOwnedKeeper(obj, desired *chkv1.ClickHouseKeeperInstallation) {
+func applyOwnedKeeper(obj, desired *chkv1.ClickHouseKeeperInstallation, spec chkv1.ChkSpec) {
 	labels := obj.GetLabels()
 	if labels == nil {
 		labels = map[string]string{}
@@ -61,7 +77,7 @@ func applyOwnedKeeper(obj, desired *chkv1.ClickHouseKeeperInstallation) {
 	}
 	obj.SetLabels(labels)
 	obj.SetOwnerReferences(desired.GetOwnerReferences())
-	obj.Spec = desired.Spec
+	obj.Spec = spec
 }
 
 func keeperOwnedEqual(a, b *chkv1.ClickHouseKeeperInstallation) bool {

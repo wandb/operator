@@ -104,6 +104,16 @@ func KeeperNsName(spec *apiv2.ManagedClickHouseSpec) types.NamespacedName {
 	}
 }
 
+// StatefulSetNamePrefixes are the prefixes of the per-host StatefulSets the
+// Altinity operator creates for a managed CH spec and its Keeper
+// ("chi-<chi>-<cluster>-<shard>-<replica>", "chk-<chk>-...").
+func StatefulSetNamePrefixes(spec *apiv2.ManagedClickHouseSpec) []string {
+	return []string{
+		fmt.Sprintf("chi-%s-", spec.Name),
+		fmt.Sprintf("chk-%s-", KeeperNsName(spec).Name),
+	}
+}
+
 // perHostConfigVolumeName mirrors the Altinity operator's per-host
 // ConfigMap/StatefulSet-volume name for a CHI (pkg/model/chi/namer/patterns.go);
 // the longest CHI-derived name and a DNS-1123 label.

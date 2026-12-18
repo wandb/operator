@@ -138,21 +138,7 @@ func writeResource[T client.Object](
 		return nil
 	}
 
-	return []metav1.Condition{actionToCondition(conditionType, action)}
-}
-
-// actionToCondition maps a CRUD action onto the status condition it implies.
-func actionToCondition(conditionType string, action common.CrudAction) metav1.Condition {
-	switch action {
-	case common.CreateAction:
-		return metav1.Condition{Type: conditionType, Status: metav1.ConditionFalse, Reason: common.PendingCreateReason}
-	case common.DeleteAction:
-		return metav1.Condition{Type: conditionType, Status: metav1.ConditionFalse, Reason: common.PendingDeleteReason}
-	case common.UpdateAction, common.UnchangedAction:
-		return metav1.Condition{Type: conditionType, Status: metav1.ConditionTrue, Reason: common.ResourceExistsReason}
-	default:
-		return metav1.Condition{Type: conditionType, Status: metav1.ConditionFalse, Reason: common.NoResourceReason}
-	}
+	return []metav1.Condition{common.CrudActionCondition(conditionType, action)}
 }
 
 // bufstreamObjectStoreInstance is the object-store instance name Bufstream
