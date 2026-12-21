@@ -16,10 +16,9 @@ The standalone internal image and chart workflows have no publishing grant.
 
 Authenticated builds pull Docker Hub images through
 `us-central1-docker.pkg.dev/wandb-production/hub`. Local builds and scans of
-fork and Dependabot PRs use Docker Hub directly. Scans and local WESTest jobs
-also use Docker Hub when the provider variable is unset. Once configured, a
-failed mirror login or pull fails the job. The Red Hat base image, Watchtower
-downloads and public WESTest image keep their original sources.
+fork and Dependabot PRs use Docker Hub directly. Trusted jobs require the
+provider variable and fail if mirror authentication fails. The Red Hat base
+image, Watchtower downloads and public WESTest image keep their original sources.
 
 ## Tagged release
 

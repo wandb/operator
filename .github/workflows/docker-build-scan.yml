@@ -22,7 +22,6 @@ jobs:
         id: gar
         if: >-
           ${{ github.repository == 'wandb/operator' &&
-              vars.CI_WORKLOAD_IDENTITY_PROVIDER != '' &&
               github.actor != 'dependabot[bot]' &&
               (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: ./.github/actions/setup-gar

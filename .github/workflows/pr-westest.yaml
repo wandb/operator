@@ -67,7 +67,7 @@ jobs:
 
       - name: Set up Artifact Registry
         id: gar
-        if: github.repository == 'wandb/operator' && vars.CI_WORKLOAD_IDENTITY_PROVIDER != ''
+        if: github.repository == 'wandb/operator'
         uses: ./.github/actions/setup-gar
         with:
           provider: ${{ vars.CI_WORKLOAD_IDENTITY_PROVIDER }}
