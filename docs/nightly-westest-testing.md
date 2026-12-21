@@ -1,8 +1,9 @@
 # Nightly WESTest testing
 
 [The nightly workflow](../.github/workflows/nightly.yaml) builds an operator image
-and chart, then tests that chart with the published WESTest container. Manual runs
-can instead select an existing chart version and skip the build. The daily 07:00
+and chart on `main`, then tests that chart with the published WESTest container.
+Manual runs can select an existing chart with `operator_version` to skip the build.
+This input is required on other branches. The daily 07:00
 UTC schedule remains commented out until the first cloud runs and cleanup have
 been validated.
 
@@ -32,11 +33,10 @@ cloud scenarios. A named scenario selects only that scenario. Unsupported names
 and attempts to select a cloud scenario on another ref fail during setup. There
 is no pull-request trigger for these provisioning tests.
 
-The separate [PR WESTest workflow](pr-westest-testing.md) runs seven local
+The separate [PR WESTest workflow](pr-westest-testing.md) runs eight local
 Kind scenarios against the PR's operator checkout. Its airgap scenarios are
 temporarily excluded because dependency mirroring hits Docker Hub's anonymous
-pull limits. The external datastore scenario is also excluded from PR runs
-pending a separate investigation into its provisioning failure.
+pull limits.
 
 The nightly local matrix covers external datastores, authenticated proxy egress, and
 TLS-intercepting proxy CA trust alongside the baseline routing and OIDC checks.
@@ -54,11 +54,12 @@ same ref are serialized, and a new dispatch does not cancel an active run.
 
 ## Container and chart versions
 
-The action hardcodes the public WESTest image repository. The workflow selects
-only the tag through `WESTEST_IMAGE_TAG`, currently `0.5.1`:
+The action uses a fixed public image repository. The
+[nightly workflow](../.github/workflows/nightly.yaml) pins the WESTest release
+with `WESTEST_IMAGE_TAG`.
 
 ```text
-us-docker.pkg.dev/wandb-production/public/westest/westest:0.5.1
+us-docker.pkg.dev/wandb-production/public/westest/westest:${WESTEST_IMAGE_TAG}
 ```
 
 To test a different WESTest release, change `WESTEST_IMAGE_TAG` in the workflow.
@@ -70,6 +71,14 @@ Helm, kubectl, Kind, Docker CLI, the AWS and Google Cloud CLIs, the GKE auth plu
 and the W&B Python CLI. Tests no longer download a release binary or install
 these tools on the host. The image is publicly pullable without a GitHub App
 installation token.
+
+Local jobs use [direct federation](releasing.md#registry-access) to pull the
+Kind node image through the Docker Hub mirror. The runner reads the tag and
+digest from `westest config`, pulls that reference from the mirror and passes
+it to WESTest as `WESTEST_LOCAL_NODE_IMAGE`. The TLS proxy scenario also uses
+a cached copy of its Ubuntu build base. The runner keeps the registry login
+outside the container. Images pulled by pods inside Kind or GKE still use
+their configured registries.
 
 The host still needs Docker CLI and GNU coreutils `timeout`. The wrapper checks
 both before preparing credentials or starting containers and reports a clear
@@ -106,7 +115,8 @@ gh workflow run nightly.yaml --repo wandb/operator --ref main \
   -f upgrade_from_version=2.0.0-beta.8 -f operator_version=2.0.0-beta.9
 ```
 
-The reusable [nightly build](../.github/workflows/nightly-build.yaml) is unchanged:
+The reusable [nightly build](../.github/workflows/nightly-build.yaml) publishes
+only when the nightly workflow calls it on `main`.
 
 - Scheduled runs use `<base>-nightly-<UTC timestamp>`.
 - Manual builds default to `<base>-dev-[<dev_tag>-]<UTC timestamp>`. The optional
@@ -224,8 +234,8 @@ adds no required repository secret for cleanup recovery.
 2. Have an operator repository administrator configure `westest-aws` and
    `westest-gcp`, restrict deployments to main, and add any desired reviewers.
    Merely naming an environment in YAML does not configure these protections.
-3. Confirm `ubuntu-latest-8-cores` is available. For build mode, retain
-   `CI_WORKLOAD_IDENTITY_PROVIDER` and `CI_WORKLOAD_IDENTITY_SERVICE_ACCOUNT`.
+3. Confirm `ubuntu-latest-8-cores` is available and the repository variable
+   `CI_WORKLOAD_IDENTITY_PROVIDER` identifies the operator's Google provider.
 4. Merge the workflow, then dispatch the GCP scenarios on main against a known
    published chart. Confirm OIDC login, provisioning, validators and teardown,
    including Cloud SQL/Memorystore and all three managed-certificate paths.
@@ -243,12 +253,12 @@ gh workflow run nightly.yaml --repo wandb/operator --ref main \
   -f scenario=gcp-gke-gateway-managed-cert-global -f operator_version="$CHART_VERSION"
 ```
 
-To test a branch locally in Kind through Actions, dispatch that branch with a
-local scenario. Omit `operator_version` to build the selected branch:
+To test a published chart with a branch's local scenario, supply the chart
+version when dispatching that branch.
 
 ```bash
 gh workflow run nightly.yaml --repo wandb/operator --ref my-branch \
-  -f scenario=local-kind-ingress -f dev_tag=my-change
+  -f scenario=local-kind-ingress -f operator_version="$CHART_VERSION"
 ```
 
 ## Timeouts, results and cleanup follow-ups

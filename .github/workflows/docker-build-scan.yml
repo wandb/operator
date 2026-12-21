@@ -9,12 +9,30 @@ on:
 jobs:
   build-and-scan:
     runs-on: ${{ vars.RUNNER_LIGHT || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Checkout code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Artifact Registry
+        id: gar
+        if: >-
+          ${{ github.repository == 'wandb/operator' &&
+              vars.CI_WORKLOAD_IDENTITY_PROVIDER != '' &&
+              github.actor != 'dependabot[bot]' &&
+              (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: ./.github/actions/setup-gar
+        with:
+          provider: ${{ vars.CI_WORKLOAD_IDENTITY_PROVIDER }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:
+          driver-opts: image=${{ steps.gar.outputs.hub || 'docker.io' }}/moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - name: Download Grafana plugins
         run: make download-grafana-plugins
@@ -23,6 +41,7 @@ jobs:
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
+          build-args: DOCKER_HUB=${{ steps.gar.outputs.hub || 'docker.io' }}
           push: false
           load: true
           tags: wandb/operator:${{ github.sha }}

@@ -4,7 +4,7 @@ name: Nightly WESTest
 # image+chart and runs local Kind scenarios, plus all seven GCP end-to-end scenarios on main.
 #   - schedule                    -> nightly build (2.0.0-nightly-<timestamp>)
 #   - manual (workflow_dispatch)  -> dev build (2.0.0-dev-[<tag>-]<timestamp>),
-#                                    builds the dispatched branch; set `dev_tag`
+#                                    builds main; set `dev_tag`
 #                                    to label it.
 #   - manual + `operator_version` -> skip the build and test that already-published
 #                                    chart version.
@@ -35,7 +35,7 @@ on:
         required: false
         default: ""
       operator_version:
-        description: "Test against this already-published operator chart version (e.g. 2.0.0-beta.3) instead of building. When set, the build is skipped."
+        description: "Skip the build and test this published operator chart version (e.g. 2.0.0-beta.3). Required outside main."
         type: string
         required: false
         default: ""
@@ -60,7 +60,7 @@ concurrency:
 
 env:
   # The action fixes the public WESTest repository; jobs can select only its tag.
-  WESTEST_IMAGE_TAG: "0.8.0"
+  WESTEST_IMAGE_TAG: "0.10.1"
   # Advance this reviewed baseline to a supported stable v2 release after GA.
   OPERATOR_UPGRADE_FROM_VERSION: "2.0.0-beta.8"
 
@@ -72,7 +72,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    secrets: inherit
     with:
       # schedule -> nightly; manual -> the selected channel (default dev).
       channel: ${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}
@@ -135,6 +134,7 @@ jobs:
     runs-on: ${{ vars.RUNNER_HEAVY || 'ubuntu-latest-8-cores' }}
     permissions:
       contents: read
+      id-token: write
     # Upgrade runs deploy and verify both the baseline and the chart under test.
     timeout-minutes: ${{ matrix.scenario == 'local-kind-operator-upgrade' && 120 || 90 }}
     strategy:
@@ -144,11 +144,20 @@ jobs:
     steps:
       - name: Checkout (for the local westest-run action)
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Set up Artifact Registry
+        id: gar
+        if: github.repository == 'wandb/operator' && vars.CI_WORKLOAD_IDENTITY_PROVIDER != ''
+        uses: ./.github/actions/setup-gar
+        with:
+          provider: ${{ vars.CI_WORKLOAD_IDENTITY_PROVIDER }}
       - name: Run scenario
         uses: ./.github/actions/westest-run
         with:
           scenario: ${{ matrix.scenario }}
           image-tag: ${{ env.WESTEST_IMAGE_TAG }}
+          docker-hub: ${{ steps.gar.outputs.hub }}
           operator-version: ${{ needs.setup.outputs.chart_version }}
           upgrade-from-version: ${{ inputs.upgrade_from_version || env.OPERATOR_UPGRADE_FROM_VERSION }}
           app-version: ${{ needs.setup.outputs.app_version }}

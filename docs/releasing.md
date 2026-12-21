@@ -5,6 +5,22 @@ published from an annotated `v2.x.y` or `v2.x.y-<prerelease>` tag. A single
 workflow publishes the operator image and Helm chart from the same commit, then
 creates the matching GitHub Release.
 
+## Registry access
+
+The [GAR action](../.github/actions/setup-gar/action.yml) uses GitHub OIDC
+and the repository variable `CI_WORKLOAD_IDENTITY_PROVIDER`. Core manages
+[direct grants](https://github.com/wandb/core/tree/main/terraform/ci/global)
+for the operator. Only v2 tag releases and the [nightly build](nightly-westest-testing.md)
+called by the nightly workflow on `main` can write to `wandb-production/public`.
+The standalone internal image and chart workflows have no publishing grant.
+
+Authenticated builds pull Docker Hub images through
+`us-central1-docker.pkg.dev/wandb-production/hub`. Local builds and scans of
+fork and Dependabot PRs use Docker Hub directly. Scans and local WESTest jobs
+also use Docker Hub when the provider variable is unset. Once configured, a
+failed mirror login or pull fails the job. The Red Hat base image, Watchtower
+downloads and public WESTest image keep their original sources.
+
 ## Tagged release
 
 1. Open a release pull request against `main`.

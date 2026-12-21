@@ -3,7 +3,8 @@
 # finds this image by name through OPERATOR_IMAGE. Its binary embeds a Next.js
 # static export, so it cannot be rebuilt from Go source here.
 
-FROM --platform=$BUILDPLATFORM golang:1.27.5 AS build-base
+ARG DOCKER_HUB=docker.io
+FROM --platform=$BUILDPLATFORM ${DOCKER_HUB}/golang:1.27.5 AS build-base
 
 FROM build-base AS watchtower
 ARG TARGETARCH

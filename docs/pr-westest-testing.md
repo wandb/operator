@@ -26,7 +26,12 @@ application consistent across the matrix while testing the local operator.
 Each scenario gets an `ubuntu-latest-8-cores` runner, with up to five scenarios
 in parallel. The workflow prepares the Grafana plugins required by the
 operator Dockerfile, then mounts the checkout read-only
-into the public WESTest `0.8.0` container.
+into the public WESTest container pinned by the workflow's `image-tag` input.
+
+The runner [pulls the Kind node through GAR](nightly-westest-testing.md#container-and-chart-versions)
+and caches the operator's Go base image from the same mirror. WESTest invokes
+`docker build` without build arguments, so the runner tags that local copy
+with the name the Dockerfile uses by default.
 
 The shared [runner action](../.github/actions/westest-run/action.yml) passes
 `--operator-repo /src/operator` to both `westest config` and `westest run` and
