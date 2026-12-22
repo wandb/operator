@@ -4,7 +4,7 @@ name: Nightly WESTest
 # image+chart and runs local Kind scenarios, plus all seven GCP end-to-end scenarios on main.
 #   - schedule                    -> nightly build (2.0.0-nightly-<timestamp>)
 #   - manual (workflow_dispatch)  -> dev build (2.0.0-dev-[<tag>-]<timestamp>),
-#                                    builds the dispatched branch; set `dev_tag`
+#                                    builds main; set `dev_tag`
 #                                    to label it.
 #   - manual + `operator_version` -> skip the build and test that already-published
 #                                    chart version.
@@ -35,7 +35,7 @@ on:
         required: false
         default: ""
       operator_version:
-        description: "Test against this already-published operator chart version (e.g. 2.0.0-beta.3) instead of building. When set, the build is skipped."
+        description: "Skip the build and test this published operator chart version (e.g. 2.0.0-beta.3). Required outside main."
         type: string
         required: false
         default: ""
@@ -60,7 +60,7 @@ concurrency:
 
 env:
   # The action fixes the public WESTest repository; jobs can select only its tag.
-  WESTEST_IMAGE_TAG: "0.8.0"
+  WESTEST_IMAGE_TAG: "0.10.1"
   # Advance this reviewed baseline to a supported stable v2 release after GA.
   OPERATOR_UPGRADE_FROM_VERSION: "2.0.0-beta.8"
 
@@ -72,7 +72,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    secrets: inherit
     with:
       # schedule -> nightly; manual -> the selected channel (default dev).
       channel: ${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}
