@@ -180,10 +180,12 @@ WESTEST_AWS_IAM_PATH=/westest/
 WESTEST_AWS_ROLE_PERMISSIONS_BOUNDARY_ARN=arn:aws:iam::770934259321:policy/WestestWorkloadBoundary
 ```
 
-The remaining AWS scenarios use static S3 credentials. Sandbox policy denies
-access key creation, so these scenarios and the benchmarks stay out of the
-matrix. They also require a bounded test user with a name ending in `-s3`.
-The Let's Encrypt scenario additionally needs public HTTP-01 access.
+The remaining AWS scenarios use static S3 credentials. The Sandbox exception
+for tagged test users still applies, but the CI role requires user names ending
+in `-s3`. WESTest 0.10.1 generates names ending in a hash. Before enabling these
+scenarios, use a compatible WESTest release and pass the test user boundary
+through `WESTEST_AWS_USER_PERMISSIONS_BOUNDARY_ARN`. The Let's Encrypt scenario
+also needs public HTTP-01 access.
 
 ### GCP (paused)
 

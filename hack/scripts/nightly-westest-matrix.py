@@ -16,7 +16,7 @@ LOCAL_SCENARIOS = [
     "local-kind-operator-upgrade",
 ]
 CLOUD_SCENARIOS = [
-    # GCP awaits perimeter access. The AWS sandbox blocks IAM access key creation.
+    # GCP awaits perimeter access. WESTest 0.10.1's IAM user names don't match the CI role policy.
     {"scenario": "aws-eks-s3-irsa", "provider": "aws", "environment": "westest-aws"},
     {"scenario": "aws-eks-s3-pod-identity", "provider": "aws", "environment": "westest-aws"},
 ]
