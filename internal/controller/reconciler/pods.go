@@ -9,7 +9,7 @@ import (
 	"github.com/wandb/operator/internal/logx"
 	"github.com/wandb/operator/internal/observability/telemetry"
 	serverManifest "github.com/wandb/operator/pkg/wandb/manifest"
-	"k8s.io/api/core/v1"
+	v1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 	ctrlClient "sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -219,6 +219,17 @@ func resolveEnvvars(ctx context.Context, client ctrlClient.Client, wandb *v2.Wei
 		secretOnlyCount := 0
 
 		for idx, src := range env.Sources {
+			// Published server manifests used dotted ClickHouse paths before the
+			// dedicated topology sources were introduced.
+			if src.Type == "custom-resource" && strings.HasPrefix(src.Field, "status.clickhouseStatus.") {
+				name, field, ok := strings.Cut(strings.TrimPrefix(src.Field, "status.clickhouseStatus."), ".")
+				if ok && (field == "replicated" || field == "clusterName") {
+					src.Type, src.Name, src.Field = "clickhouse", name, "replicated"
+					if field == "clusterName" {
+						src.Field = "replicated-cluster"
+					}
+				}
+			}
 			switch src.Type {
 			case "generatedSecret":
 				if sel, ok := wandb.Status.GeneratedSecrets[src.Name]; ok {
@@ -226,42 +237,25 @@ func resolveEnvvars(ctx context.Context, client ctrlClient.Client, wandb *v2.Wei
 					secretOnlyCount++
 					addSecretComponent(sel, idx)
 				}
-			case "mysql":
-				// MySQL connection URL as a secret ref. src.Name selects the
-				// instance, falling back to the default instance when empty or
-				// when the named instance has no status yet.
-				status, ok := v2.ResolveInstance(wandb.Status.MySQLStatus, src.Name)
-				if !ok {
+			case "mysql", "redis":
+				group := wandb.Status.MySQLStatus
+				if src.Type == "redis" {
+					group = wandb.Status.RedisStatus
+				}
+				status, ok := v2.ResolveSummary(group, src.Name)
+				ref := status.ConnectionKey("url", false)
+				if !ok || ref == nil {
 					continue
 				}
-				ref := status.Connection.URL.SecretKeyRef()
-				if ref == nil {
-					continue
-				}
-				selector := *ref
-				// Record for potential direct assignment case
-				singleSecretSelector = selector
+				singleSecretSelector = *ref
 				secretOnlyCount++
-				addSecretComponent(selector, idx)
-			case "redis":
-				status, ok := v2.ResolveInstance(wandb.Status.RedisStatus, src.Name)
-				if !ok {
-					continue
-				}
-				ref := status.Connection.URL.SecretKeyRef()
-				if ref == nil {
-					continue
-				}
-				selector := *ref
-				singleSecretSelector = selector
-				secretOnlyCount++
-				addSecretComponent(selector, idx)
+				addSecretComponent(*ref, idx)
 			case "bucket":
-				status, ok := v2.ResolveInstance(wandb.Status.ObjectStoreStatus, src.Name)
+				status, ok := v2.ResolveSummary(wandb.Status.ObjectStoreStatus, src.Name)
 				if !ok {
 					continue
 				}
-				urlRef := status.Connection.URL.SecretKeyRef()
+				urlRef := status.ConnectionKey("url", false)
 				if urlRef == nil {
 					continue
 				}
@@ -289,11 +283,11 @@ func resolveEnvvars(ctx context.Context, client ctrlClient.Client, wandb *v2.Wei
 				addSecretComponent(selector, idx)
 			case "clickhouse":
 				// clickhouse fields are provided as separate keys in the same secret
-				status, ok := v2.ResolveInstance(wandb.Status.ClickHouseStatus, src.Name)
+				status, ok := v2.ResolveSummary(wandb.Status.ClickHouseStatus, src.Name)
 				if !ok {
 					continue
 				}
-				urlRef := status.Connection.URL.SecretKeyRef()
+				urlRef := status.ConnectionKey("url", false)
 				if urlRef == nil {
 					continue
 				}
@@ -319,15 +313,17 @@ func resolveEnvvars(ctx context.Context, client ctrlClient.Client, wandb *v2.Wei
 					// Topology is published for managed ClickHouse, and for an
 					// external one only when its connection declares it. Skip the
 					// env var rather than mount a key that may not be there.
-					topology := status.Connection.Replicated
+					selector.Key = "Replicated"
 					if src.Field == "replicated-cluster" {
-						topology = status.Connection.ClusterName
+						selector.Key = "ClusterName"
 					}
-					ref := topology.SecretKeyRef()
-					if ref == nil || ref.Key == "" {
+					exists, err := secretSelectorHasValue(ctx, client, wandb.Namespace, v2.ValueFromSecret(selector.Name, selector.Key, true))
+					if err != nil {
+						return nil, err
+					}
+					if !exists {
 						continue
 					}
-					selector.Key = ref.Key
 				default:
 					// Unrecognized field; skip
 					continue
@@ -337,7 +333,7 @@ func resolveEnvvars(ctx context.Context, client ctrlClient.Client, wandb *v2.Wei
 				addSecretComponent(selector, idx)
 			case "kafka":
 				// kafka can be referenced as a full URL (no field) or by specific fields (host/port)
-				urlRef := wandb.Status.KafkaStatus.Connection.URL.SecretKeyRef()
+				urlRef := wandb.Status.KafkaStatus.ConnectionKey("url", false)
 				if urlRef == nil {
 					continue
 				}

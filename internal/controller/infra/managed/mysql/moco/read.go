@@ -14,12 +14,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func readConnectionDetails(ctx context.Context, c client.Client, actual *mocov1beta2.MySQLCluster, nn types.NamespacedName) *mysqlConnInfo {
+func readConnectionDetails(ctx context.Context, c client.Client, actual *mocov1beta2.MySQLCluster) *mysqlConnInfo {
 	log := logx.GetSlog(ctx)
 
 	cred := &corev1.Secret{}
-	secretName := "moco-" + nn.Name
-	if err := c.Get(ctx, types.NamespacedName{Name: secretName, Namespace: nn.Namespace}, cred); err != nil {
+	secretName := actual.UserSecretName()
+	if err := c.Get(ctx, types.NamespacedName{Name: secretName, Namespace: actual.Namespace}, cred); err != nil {
 		log.Error("Failed to get Moco credentials", logx.ErrAttr(err), "Secret", secretName)
 		return nil
 	}
@@ -28,7 +28,7 @@ func readConnectionDetails(ctx context.Context, c client.Client, actual *mocov1b
 		return nil
 	}
 	return &mysqlConnInfo{
-		Host:     fmt.Sprintf("moco-%s-primary.%s.svc.cluster.local", actual.Name, actual.Namespace),
+		Host:     fmt.Sprintf("%s.%s.svc.cluster.local", actual.PrimaryServiceName(), actual.Namespace),
 		Port:     "3306",
 		User:     "moco-writable",
 		Database: "wandb_local",
@@ -39,16 +39,13 @@ func readConnectionDetails(ctx context.Context, c client.Client, actual *mocov1b
 func ReadState(
 	ctx context.Context,
 	k8sClient client.Client,
-	specNamespacedName types.NamespacedName,
-	wandbOwner client.Object,
-	onDeleteRule ctrlcommon.OnDeleteRule,
-) ([]metav1.Condition, *apiv2.MysqlConnection) {
+	db *apiv2.MySQLInstance,
+) ([]metav1.Condition, *corev1.LocalObjectReference) {
 	ctx, _ = logx.WithSlog(ctx, logx.Mysql)
-	log := logx.GetSlog(ctx)
 
 	var actual = &mocov1beta2.MySQLCluster{}
 	conditions := make([]metav1.Condition, 0)
-	nsnBuilder := createNsNameBuilder(specNamespacedName)
+	nsnBuilder := createNsNameBuilder(client.ObjectKeyFromObject(db))
 
 	found, err := ctrlcommon.GetResource(
 		ctx, k8sClient, nsnBuilder.ClusterNsName(), ResourceTypeName, actual,
@@ -63,76 +60,32 @@ func ReadState(
 		}, nil
 	}
 	if !found {
-		actual = nil
-		if onDeleteRule.Policy == ctrlcommon.Purge {
-			log.Debug(
-				"Attempting to purge associated moco resources after deletion",
-				"tenantName", nsnBuilder.ClusterName(),
-			)
-			err = purgeAssociatedResources(ctx, k8sClient, specNamespacedName.Namespace, onDeleteRule.Selector)
-			if err != nil {
-				conditions = append(
-					conditions,
-					metav1.Condition{
-						Type:   MySQLCustomResourceType,
-						Status: metav1.ConditionUnknown,
-						Reason: ctrlcommon.ApiErrorReason,
-					},
-				)
-			} else {
-				conditions = append(conditions, metav1.Condition{
-					Type:   MySQLCustomResourceType,
-					Status: metav1.ConditionFalse,
-					Reason: ctrlcommon.PendingDeleteReason,
-				},
-				)
-			}
-		}
+		return conditions, nil
 	}
 
-	var connection *apiv2.MysqlConnection
-
-	if actual != nil {
-		connInfo := readConnectionDetails(ctx, k8sClient, actual, specNamespacedName)
-
-		connection, err = writeMySQLConnInfo(
-			ctx, k8sClient, wandbOwner, nsnBuilder, connInfo,
-		)
-		if err != nil {
-			if err.Error() == "missing connection info" {
-				return []metav1.Condition{
-					{
-						Type:   MySQLConnectionInfoType,
-						Status: metav1.ConditionFalse,
-						Reason: ctrlcommon.NoResourceReason,
-					},
-				}, nil
-			}
-			return []metav1.Condition{
-				{
-					Type:   MySQLConnectionInfoType,
-					Status: metav1.ConditionUnknown,
-					Reason: ctrlcommon.ApiErrorReason,
-				},
-			}, nil
-		}
-		if connection == nil {
-			conditions = append(conditions, metav1.Condition{
-				Type:   MySQLConnectionInfoType,
-				Status: metav1.ConditionFalse,
-				Reason: ctrlcommon.NoResourceReason,
-			})
-		} else {
-			conditions = append(conditions, metav1.Condition{
-				Type:   MySQLConnectionInfoType,
-				Status: metav1.ConditionTrue,
-				Reason: ctrlcommon.ResourceExistsReason,
-			})
-		}
-
-		conditions = append(conditions, computeMySQLReportedReadyCondition(ctx, actual)...)
+	connInfo := readConnectionDetails(ctx, k8sClient, actual)
+	if connInfo == nil {
+		return []metav1.Condition{{
+			Type:   MySQLConnectionInfoType,
+			Status: metav1.ConditionFalse,
+			Reason: ctrlcommon.NoResourceReason,
+		}}, nil
+	}
+	connection, err := writeMySQLConnInfo(ctx, k8sClient, db, nsnBuilder, connInfo)
+	if err != nil {
+		return []metav1.Condition{{
+			Type:   MySQLConnectionInfoType,
+			Status: metav1.ConditionUnknown,
+			Reason: ctrlcommon.ApiErrorReason,
+		}}, nil
 	}
 
+	conditions = append(conditions, metav1.Condition{
+		Type:   MySQLConnectionInfoType,
+		Status: metav1.ConditionTrue,
+		Reason: ctrlcommon.ResourceExistsReason,
+	})
+	conditions = append(conditions, computeMySQLReportedReadyCondition(ctx, actual)...)
 	return conditions, connection
 }
 
@@ -146,5 +99,4 @@ func computeMySQLReportedReadyCondition(_ context.Context, clusterCR *mocov1beta
 		}
 	}
 	return []metav1.Condition{{Type: MySQLReportedReadyType, Status: metav1.ConditionFalse, Reason: "NotReady"}}
-
 }

@@ -1,0 +1,142 @@
+package reconciler
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	v2 "github.com/wandb/operator/api/v2"
+	"github.com/wandb/operator/internal/controller/common"
+	"github.com/wandb/operator/pkg/wandb/manifest"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+func TestBufstreamInstanceRejectsForeignAndReplacedObjects(t *testing.T) {
+	ctx := t.Context()
+	c, w := serviceFixture(t)
+	w.Spec.RetentionPolicy.OnDelete = v2.PurgeOnDelete
+	require.NoError(t, c.Update(ctx, w))
+	broker := &v2.Application{ObjectMeta: metav1.ObjectMeta{Name: "broker", Namespace: w.Namespace}}
+	require.NoError(t, ctrl.SetControllerReference(w, broker, c.Scheme()))
+	require.NoError(t, c.Create(ctx, broker))
+	foreign := &v2.Application{ObjectMeta: metav1.ObjectMeta{Name: "broker-etcd", Namespace: w.Namespace}}
+	require.NoError(t, c.Create(ctx, foreign))
+	require.NoError(t, reconcileInstances(ctx, c, w, nil))
+	_, err := runService(t, c, w, "BufstreamInstance/default")
+	require.ErrorContains(t, err, "refusing to adopt foreign")
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(broker), broker))
+	require.True(t, soleOwner(broker, w.UID))
+	require.NoError(t, ctrl.SetControllerReference(w, foreign, c.Scheme()))
+	require.NoError(t, c.Update(ctx, foreign))
+	i, err := runService(t, c, w, "BufstreamInstance/default")
+	require.NoError(t, err)
+	require.True(t, i.State.Adopted)
+	require.NoError(t, c.Delete(ctx, w))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(w), w))
+	_, err = releaseInstances(ctx, c, w)
+	require.NoError(t, err)
+	workload := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: broker.Name, Namespace: w.Namespace}}
+	require.NoError(t, c.Create(ctx, workload))
+	_, err = runService(t, c, w, "BufstreamInstance/default")
+	require.ErrorContains(t, err, "Deployment/broker")
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(broker), broker))
+	require.True(t, soleOwner(broker, i.GetUID()))
+	require.NoError(t, c.Delete(ctx, workload))
+	require.NoError(t, c.Delete(ctx, broker))
+	replacement := &v2.Application{ObjectMeta: metav1.ObjectMeta{Name: broker.Name, Namespace: broker.Namespace}}
+	require.NoError(t, c.Create(ctx, replacement))
+	_, err = runService(t, c, w, "BufstreamInstance/default")
+	require.ErrorContains(t, err, "was replaced")
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(replacement), replacement))
+	require.Empty(t, replacement.OwnerReferences)
+}
+
+func TestBufstreamActiveAndDetach(t *testing.T) {
+	ctx := t.Context()
+	c, w := serviceFixture(t)
+	w.Spec.ObjectStore["default"].ManagedObjectStore.Namespace = "data"
+	w.Spec.Global.ImageRegistry = "registry.local"
+	w.Spec.Global.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "pull-secret"}}
+	w.Spec.Tolerations = &[]corev1.Toleration{{Key: "broker", Operator: corev1.TolerationOpExists}}
+	w.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{}}
+	require.NoError(t, c.Update(ctx, w))
+	m := &manifest.Manifest{Kafka: manifest.KafkaConfig{Images: map[string]manifest.ImageRef{
+		"etcd":      {Repository: "etcd", Tag: "3.5"},
+		"bufstream": {Repository: "bufstream", Tag: "1.0"},
+	}}}
+	require.NoError(t, reconcileInstances(ctx, c, w, m))
+	obj := &v2.BufstreamInstance{}
+	key := client.ObjectKey{Name: "broker", Namespace: w.Namespace}
+	require.NoError(t, c.Get(ctx, key, obj))
+	require.True(t, metav1.IsControlledBy(obj, w))
+	require.Equal(t, v2.InstanceActive, obj.Spec.Phase)
+	require.False(t, obj.Status.Adopted)
+	trace := instanceReadTrace{Client: c, t: t}
+	_, err := ReconcileBufstream(ctx, trace, obj, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, common.PendingState, obj.Status.State)
+	require.True(t, apierrors.IsNotFound(c.Get(ctx, key, &v2.Application{})))
+
+	store := &v2.ObjectStoreInstance{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Name: "store", Namespace: "data"}, store))
+	source := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: store.Namespace, Name: connectionName(store)}, Data: map[string][]byte{
+		"Bucket": []byte("files"), "AccessKey": []byte("access"), "SecretKey": []byte("secret"),
+	}}
+	require.NoError(t, ctrl.SetControllerReference(store, source, c.Scheme()))
+	require.NoError(t, c.Create(ctx, source))
+	store.Status.Ready = true
+	store.Status.ObservedGeneration = store.Generation
+	store.Status.Resources = map[string]types.UID{"Secret/" + source.Name: source.UID}
+	store.Status.ConnectionSecretRef = &corev1.LocalObjectReference{Name: source.Name}
+	require.NoError(t, c.Status().Update(ctx, store))
+
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: w.Namespace, Name: "data-broker-etcd-1"}}
+	require.NoError(t, c.Create(ctx, claim))
+	_, err = ReconcileBufstream(ctx, trace, obj, nil, nil)
+	require.ErrorContains(t, err, "data-broker-etcd-1")
+	require.True(t, apierrors.IsNotFound(c.Get(ctx, key, &v2.Application{})))
+	require.NoError(t, c.Delete(ctx, claim))
+	_, err = ReconcileBufstream(ctx, trace, obj, nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, obj.Status.ConnectionSecretRef)
+	local := &corev1.Secret{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: storeInputName(obj)}, local))
+	require.True(t, metav1.IsControlledBy(local, obj))
+	require.Equal(t, source.Data, local.Data)
+	for name, image := range map[string]string{"broker": "registry.local/bufstream:1.0", "broker-etcd": "registry.local/etcd:3.5"} {
+		app := &v2.Application{}
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: name}, app))
+		require.True(t, metav1.IsControlledBy(app, obj))
+		pod := app.Spec.PodTemplate.Spec
+		require.Equal(t, image, pod.Containers[0].Image)
+		require.Equal(t, w.Spec.Global.ImagePullSecrets, pod.ImagePullSecrets)
+		require.Equal(t, w.Spec.Affinity, pod.Affinity)
+		require.Equal(t, *w.Spec.Tolerations, pod.Tolerations)
+		app.Status.Ready = true
+		require.NoError(t, c.Update(ctx, app))
+	}
+	_, err = ReconcileBufstream(ctx, trace, obj, nil, nil)
+	require.NoError(t, err)
+	require.True(t, obj.Status.Ready)
+
+	require.NoError(t, c.Delete(ctx, w))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(w), w))
+	_, err = releaseInstances(ctx, c, w)
+	require.NoError(t, err)
+	require.NoError(t, c.Get(ctx, key, obj))
+	trace.detaching = true
+	_, err = ReconcileBufstream(ctx, trace, obj, nil, nil)
+	require.NoError(t, err)
+	require.Empty(t, obj.OwnerReferences)
+	require.Equal(t, v2.DetachOnDelete, obj.Status.Released)
+	require.False(t, obj.Status.Ready)
+	version := obj.ResourceVersion
+	_, err = ReconcileBufstream(ctx, trace, obj, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, version, obj.ResourceVersion)
+}

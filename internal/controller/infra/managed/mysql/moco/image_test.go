@@ -15,6 +15,7 @@ var _ = Describe("MocoMySQLImage", func() {
 
 		// 1) No image from the manifest: fall back to the hardcoded default.
 		Entry("no manifest image", manifest.ImageRef{}, "", defaultMocoMySQLImage),
+		Entry("fallback with registry override", manifest.ImageRef{}, "mirror.test", "mirror.test/"+defaultMocoMySQLImage),
 
 		// 2) Manifest supplies the image, no global registry: use it verbatim.
 		Entry("manifest image",

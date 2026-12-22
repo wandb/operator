@@ -79,8 +79,8 @@ func TestComposeOperatorOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compose failed: %v", err)
 	}
-	if len(crds) != 3 {
-		t.Fatalf("expected 3 operator CRDs, got %d", len(crds))
+	if len(crds) != 8 {
+		t.Fatalf("expected 8 operator CRDs, got %d", len(crds))
 	}
 	names := make(map[string]bool, len(crds))
 	for _, crd := range crds {
@@ -99,6 +99,12 @@ func TestComposeOperatorOnly(t *testing.T) {
 	for _, name := range []string{
 		"applications.apps.wandb.com",
 		"actionruns.apps.wandb.com",
+		"redisinstances.apps.wandb.com",
+		"mysqlinstances.apps.wandb.com",
+		"clickhouseinstances.apps.wandb.com",
+		"objectstoreinstances.apps.wandb.com",
+		"bufstreaminstances.apps.wandb.com",
+
 		"weightsandbiases.apps.wandb.com",
 	} {
 		if !names[name] {
@@ -114,8 +120,8 @@ func TestComposeIncludesOptionalGroup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compose failed: %v", err)
 	}
-	if len(crds) <= 3 {
-		t.Fatalf("expected >3 CRDs when redis group included, got %d", len(crds))
+	if len(crds) <= 8 {
+		t.Fatalf("expected >8 CRDs when redis group included, got %d", len(crds))
 	}
 	// Redis CRDs must NOT have the cert-manager annotation we inject for operator CRDs.
 	for _, crd := range crds {

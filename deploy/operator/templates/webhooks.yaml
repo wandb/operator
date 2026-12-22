@@ -95,4 +95,43 @@ webhooks:
         resources:
           - weightsandbiases
     sideEffects: None
+  - admissionReviewVersions: ["v1"]
+    name: instance-retention.apps.wandb.com
+    failurePolicy: Fail
+    matchPolicy: Exact
+    sideEffects: None
+    clientConfig:
+      service:
+        name: {{ include "wandb-operator.serviceName" . }}
+        namespace: {{ .Release.Namespace }}
+        path: /validate-instance-retention
+    rules:
+      - apiGroups: ["apps.wandb.com"]
+        apiVersions: ["v2"]
+        operations: ["DELETE"]
+        resources: ["weightsandbiases"]
+  - admissionReviewVersions: ["v1"]
+    name: instance.apps.wandb.com
+    failurePolicy: Fail
+    sideEffects: None
+    clientConfig:
+      service:
+        name: {{ include "wandb-operator.serviceName" . }}
+        namespace: {{ .Release.Namespace }}
+        path: /validate-instance
+    rules:
+      - apiGroups: ["apps.wandb.com"]
+        apiVersions: ["v2"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources:
+          - mysqlinstances
+          - mysqlinstances/status
+          - redisinstances
+          - redisinstances/status
+          - objectstoreinstances
+          - objectstoreinstances/status
+          - clickhouseinstances
+          - clickhouseinstances/status
+          - bufstreaminstances
+          - bufstreaminstances/status
 {{- end }}

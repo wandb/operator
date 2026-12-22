@@ -181,7 +181,7 @@ applications:
 		},
 	}
 	require.NoError(t, c.Create(ctx, wandb))
-	wandb.Status.KafkaStatus.Ready = true
+	wandb.Status.KafkaStatus = &apiv2.InstanceSummary{Ready: true}
 	require.NoError(t, c.Status().Update(ctx, wandb))
 
 	api := createTelemetryTestDeployment(t, c, namespace, "gorilla")
@@ -335,7 +335,6 @@ func startTelemetryWatchTestManager(t *testing.T, ctx context.Context, operatorC
 	reconciler := &WeightsAndBiasesReconciler{
 		Client:             mgr.GetClient(),
 		Scheme:             scheme,
-		Recorder:           mgr.GetEventRecorderFor("weightsandbiases"),
 		TelemetryConfigRef: configRef,
 	}
 	require.NoError(t, reconciler.SetupWithManager(mgr))

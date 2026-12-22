@@ -59,14 +59,12 @@ func readClusterTopology(actual *chiv1.ClickHouseInstallation) (bool, string) {
 func ReadState(
 	ctx context.Context,
 	k8sClient client.Client,
-	specNamespacedName types.NamespacedName,
-	wandbOwner client.Object,
-	onDeleteRule ctrlcommon.OnDeleteRule,
+	owner *apiv2.ClickHouseInstance,
 ) ([]metav1.Condition, *apiv2.ClickHouseConnection) {
-	ctx, log := logx.WithSlog(ctx, logx.ClickHouse)
+	ctx, _ = logx.WithSlog(ctx, logx.ClickHouse)
 	var actual = &chiv1.ClickHouseInstallation{}
 
-	nsnBuilder := createNsNameBuilder(specNamespacedName)
+	nsnBuilder := createNsNameBuilder(client.ObjectKeyFromObject(owner))
 
 	found, err := ctrlcommon.GetResource(
 		ctx, k8sClient, nsnBuilder.InstallationNsName(), ResourceTypeName, actual,
@@ -85,25 +83,6 @@ func ReadState(
 
 	if !found {
 		actual = nil
-		if onDeleteRule.Policy == ctrlcommon.Purge {
-			log.Debug(
-				"Attempting to purge associated clickhouse resources after deletion",
-				"installationName", nsnBuilder.InstallationName(),
-			)
-			if err := purgeAssociatedResources(ctx, k8sClient, specNamespacedName.Namespace, onDeleteRule.Selector); err != nil {
-				conditions = append(conditions, metav1.Condition{
-					Type:   ClickHouseCustomResourceType,
-					Status: metav1.ConditionUnknown,
-					Reason: ctrlcommon.ApiErrorReason,
-				})
-			} else {
-				conditions = append(conditions, metav1.Condition{
-					Type:   ClickHouseCustomResourceType,
-					Status: metav1.ConditionFalse,
-					Reason: ctrlcommon.PendingDeleteReason,
-				})
-			}
-		}
 	}
 
 	var connection *apiv2.ClickHouseConnection
@@ -123,7 +102,7 @@ func ReadState(
 		connInfo := readConnectionDetails(actual)
 
 		connection, err = writeClickHouseConnInfo(
-			ctx, k8sClient, wandbOwner, nsnBuilder, connInfo,
+			ctx, k8sClient, owner, nsnBuilder, connInfo,
 		)
 		if err != nil {
 			if err.Error() == "missing connection info" {

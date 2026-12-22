@@ -36,12 +36,17 @@ inside operator-crds/crds.yaml: honor an explicit override on
 {{ include "wandb-operator.serviceName" . }}
 {{- end -}}
 
+{{- /* All operator RBAC subjects must match the pod used by admission. */ -}}
 {{- define "wandb-operator.fullname" -}}
-{{ include "wandb-base.fullname" (dict "Release" (dict "Name" .Release.Name) "Chart" (dict "Name" "wandb-operator") "Values" (dict "nameOverride" (dig "wandb-operator" "nameOverride" "" .Values.AsMap))) }}
+{{- $operator := index .Subcharts "wandb-operator" -}}
+{{- if and (not $operator.Values.serviceAccount.create) (empty $operator.Values.serviceAccount.name) -}}
+{{- fail "Set wandb-operator.serviceAccount.name when using an existing service account to avoid granting operator privileges to the namespace default" -}}
+{{- end -}}
+{{- include "wandb-base.serviceAccountName" $operator -}}
 {{- end }}
 
 {{- define "wandb-operator.serviceName" -}}
-{{ include "wandb-base.serviceName" (dict "Release" (dict "Name" .Release.Name) "Chart" (dict "Name" "wandb-operator") "Values" (dict "nameOverride" (dig "wandb-operator" "nameOverride" "" .Values.AsMap) "service" (dict "name" (dig "wandb-operator" "service" "name" "" .Values.AsMap)))) }}
+{{- include "wandb-base.serviceName" (index .Subcharts "wandb-operator") -}}
 {{- end }}
 
 {{/*

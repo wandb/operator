@@ -538,7 +538,7 @@ var _ = Describe("WeightsAndBiases Webhook", func() {
 
 		It("normalizes a legacy {name,key} proxy so validation accepts it", func() {
 			obj.Spec.Global.Proxy = &appsv2.ProxySpec{
-				HTTPSProxy: &appsv2.ValueOrSecret{Name: "egress-proxy", Key: "httpsProxy"},
+				HTTPSProxy: &appsv2.ValueOrSecret{Name: "egress-proxy", Key: "httpsProxy"}, //nolint:staticcheck // SA1019 is intentional to test legacy proxy normalization.
 			}
 
 			Expect(defaulter.Default(ctx, obj)).To(Succeed())

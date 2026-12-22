@@ -2,6 +2,7 @@ package reconciler
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	apiv2 "github.com/wandb/operator/api/v2"
@@ -14,50 +15,34 @@ import (
 
 const clickHouseConnSecret = "wandb-clickhouse-connection"
 
-func clickHouseSel(key string) apiv2.ValueOrSecret {
-	return apiv2.ValueFromSecret(clickHouseConnSecret, key, false)
-}
-
-// wandbWithClickHouseConnection publishes a connection whose topology selectors
-// are whatever the infra layer resolved
-func wandbWithClickHouseConnection(conn apiv2.ClickHouseConnection) *apiv2.WeightsAndBiases {
+func wandbWithClickHouseConnection() *apiv2.WeightsAndBiases {
 	return &apiv2.WeightsAndBiases{
 		ObjectMeta: metav1.ObjectMeta{Name: "wandb", Namespace: "default"},
-		Status: apiv2.WeightsAndBiasesStatus{
-			ClickHouseStatus: map[string]apiv2.ClickHouseInfraStatus{
-				apiv2.DefaultInstanceName: {Connection: conn},
-			},
-		},
+		Status: apiv2.WeightsAndBiasesStatus{ClickHouseStatus: map[string]apiv2.InstanceSummary{
+			apiv2.DefaultInstanceName: {ConnectionSecretRef: &corev1.LocalObjectReference{Name: clickHouseConnSecret}},
+		}},
 	}
 }
 
-func fullClickHouseConnection() apiv2.ClickHouseConnection {
-	return apiv2.ClickHouseConnection{
-		URL:         clickHouseSel("url"),
-		Host:        clickHouseSel("Host"),
-		HTTPPort:    clickHouseSel("HTTPPort"),
-		TCPPort:     clickHouseSel("TCPPort"),
-		Username:    clickHouseSel("User"),
-		Password:    clickHouseSel("Password"),
-		Database:    clickHouseSel("Database"),
-		Replicated:  clickHouseSel("Replicated"),
-		ClusterName: clickHouseSel("ClusterName"),
-	}
-}
-
-// resolveClickHouseEnv resolves a single manifest env var backed by a clickhouse
-// source field.
-func resolveClickHouseEnv(t *testing.T, wandb *apiv2.WeightsAndBiases, name, field string) (corev1.EnvVar, bool) {
+func resolveClickHouseEnv(t *testing.T, wandb *apiv2.WeightsAndBiases, name, field string, published bool) (corev1.EnvVar, bool) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatalf("failed adding corev1 to scheme: %v", err)
 	}
-	client := fake.NewClientBuilder().WithScheme(scheme).Build()
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: clickHouseConnSecret, Namespace: wandb.Namespace}}
+	if published {
+		secret.Data = map[string][]byte{"Replicated": []byte("true"), "ClusterName": []byte("test")}
+	}
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()
+	srcType := "clickhouse"
+	if strings.HasPrefix(field, "status.") {
+		srcType = "custom-resource"
+	}
 
 	envs := []serverManifest.EnvVar{
 		{Name: name, Sources: []serverManifest.EnvSource{{
-			Type:  "clickhouse",
+			Type:  srcType,
 			Name:  apiv2.DefaultInstanceName,
 			Field: field,
 		}}},
@@ -77,7 +62,7 @@ func resolveClickHouseEnv(t *testing.T, wandb *apiv2.WeightsAndBiases, name, fie
 // Weave reads replication out of the connection Secret, the same way it reads
 // host and database.
 func TestResolveEnvvarsClickHouseReplicationFromConnectionSecret(t *testing.T) {
-	wandb := wandbWithClickHouseConnection(fullClickHouseConnection())
+	wandb := wandbWithClickHouseConnection()
 
 	for _, tc := range []struct {
 		field string
@@ -85,9 +70,11 @@ func TestResolveEnvvarsClickHouseReplicationFromConnectionSecret(t *testing.T) {
 	}{
 		{"replicated", "Replicated"},
 		{"replicated-cluster", "ClusterName"},
+		{"status.clickhouseStatus.default.replicated", "Replicated"},
+		{"status.clickhouseStatus.default.clusterName", "ClusterName"},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
-			env, found := resolveClickHouseEnv(t, wandb, "WF_CLICKHOUSE_TEST", tc.field)
+			env, found := resolveClickHouseEnv(t, wandb, "WF_CLICKHOUSE_TEST", tc.field, true)
 			if !found {
 				t.Fatalf("expected an env var for field %q", tc.field)
 			}
@@ -108,14 +95,11 @@ func TestResolveEnvvarsClickHouseReplicationFromConnectionSecret(t *testing.T) {
 // Mounting a key that isn't in the Secret keeps the container from starting, so
 // the env var has to be dropped and the application left on its own default.
 func TestResolveEnvvarsClickHouseReplicationSkippedWhenUnpublished(t *testing.T) {
-	conn := fullClickHouseConnection()
-	conn.Replicated = apiv2.ValueOrSecret{}
-	conn.ClusterName = apiv2.ValueOrSecret{}
-	wandb := wandbWithClickHouseConnection(conn)
+	wandb := wandbWithClickHouseConnection()
 
 	for _, field := range []string{"replicated", "replicated-cluster"} {
 		t.Run(field, func(t *testing.T) {
-			if _, found := resolveClickHouseEnv(t, wandb, "WF_CLICKHOUSE_TEST", field); found {
+			if _, found := resolveClickHouseEnv(t, wandb, "WF_CLICKHOUSE_TEST", field, false); found {
 				t.Error("expected no env var when the connection publishes no topology")
 			}
 		})
@@ -125,11 +109,8 @@ func TestResolveEnvvarsClickHouseReplicationSkippedWhenUnpublished(t *testing.T)
 // The rest of the connection must keep resolving whether or not topology is
 // published.
 func TestResolveEnvvarsClickHouseHostUnaffectedByTopology(t *testing.T) {
-	conn := fullClickHouseConnection()
-	conn.Replicated = apiv2.ValueOrSecret{}
-	conn.ClusterName = apiv2.ValueOrSecret{}
 
-	env, found := resolveClickHouseEnv(t, wandbWithClickHouseConnection(conn), "WF_CLICKHOUSE_HOST", "host")
+	env, found := resolveClickHouseEnv(t, wandbWithClickHouseConnection(), "WF_CLICKHOUSE_HOST", "host", false)
 	if !found {
 		t.Fatal("expected WF_CLICKHOUSE_HOST to resolve")
 	}

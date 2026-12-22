@@ -1,14 +1,15 @@
 # Migrating from Operator v1 to v2
 
-Install Operator v2 onto the existing v1 deployment. A conversion webhook
-converts the live `WeightsAndBiases` resource to `apps.wandb.com/v2`, and the
-v2 reconciler starts immediately. The operator reconnects to the same backing
+Operator v2 serves only `apps.wandb.com/v2`. The CRD upgrade disables the
+`apps.wandb.com/v1` endpoint **in every namespace**. A conversion webhook
+reads existing v1 `WeightsAndBiases` resources in place, preserving their
+names and UIDs. The operator reconnects to the same backing
 services without migrating data. MySQL, Redis, and object storage convert to
 their external connection specs automatically.
 
-Leave the v1 operator and W&B application Helm releases in place during this
-install. Set `wandb.install=false` on the v2 chart so it does not create a
-second sample CR.
+Stop the old controller before installing v2. Leave both the v1 operator
+and W&B application Helm releases installed. Set `wandb.install=false` on
+the v2 chart to avoid creating a second sample CR.
 
 Operator v2 does not uninstall the v1 Helm releases or modify migration
 metadata inside MySQL or ClickHouse. Those actions can destroy data or make
@@ -64,7 +65,8 @@ values it will read:
    `spec.wandb.version` from `app.image.tag`, falling back to `api.image.tag`.
    The v2 validating webhook rejects an empty version or `latest`. Confirm
    `global.host` is set; conversion maps it to `spec.wandb.hostname`, which is
-   required.
+   required. For an ingress installation, verify that `ingress.class` is
+   set to the installed class. A missing class prevents the first v2 write.
 5. Determine whether the v1 W&B Helm release owns Redis or another dependency
    that v2 will continue using:
 
@@ -123,6 +125,34 @@ the v2 manager is up.
    Watchtower). If v2 pods stay Pending after node groups reach maximum size,
    add capacity for that overlap.
 
+### Stop v1 writers before changing the CRD
+
+1. Record each CR's namespace, name and UID. Finish any pending deletion
+   under v1 before upgrading. Check every namespace, even if the new
+   controller watches only a subset.
+
+   ```bash
+   kubectl get weightsandbiases.v1.apps.wandb.com -A \
+     -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,UID:.metadata.uid,DELETING:.metadata.deletionTimestamp'
+   ```
+
+2. Pause GitOps sync and any automation that could restore the old controller
+   or reapply v1 manifests. Complete any WSM v1 conversion preview now.
+   Prepare typed v2 manifests for the same object names and namespaces.
+   Preserve the `<cr-name>-spec-active` Secrets and any credentials needed
+   for conversion.
+3. Scale each v1 operator Deployment to zero and wait until its pods are gone.
+   Keep application and infrastructure workloads running.
+
+   ```bash
+   kubectl -n <v1-operator-namespace> scale deployment/<v1-controller> --replicas=0
+   kubectl -n <v1-operator-namespace> get pods
+   ```
+
+Once the CRD changes, v1 requests return 404. Reads of old objects through
+v2 can fail until the new conversion webhook is ready. Helm rollback leaves
+the CRD at its upgraded version. Keep the v1 controller stopped.
+
 ## Install Operator v2
 
 Pin a reviewed version from the Operator v2 OCI repository. Always pass
@@ -151,14 +181,27 @@ quickly, so migration Jobs and v2 Applications may appear immediately.
 
 ### Inspect and patch the converted resource
 
-After install, inspect the converted resource:
+After install, verify the served and storage flags and inspect each converted
+resource. A v2 read triggers conversion. The first successful write persists
+the object as v2. Leave the v1 schema, conversion webhook and CRD
+`status.storedVersions` intact while v1 objects may remain in storage.
 
 ```bash
+kubectl get crd weightsandbiases.apps.wandb.com \
+  -o jsonpath='{range .spec.versions[*]}{.name}{" served="}{.served}{" storage="}{.storage}{"\n"}{end}'
 kubectl -n <wandb-namespace> get wandb.v2.apps.wandb.com <wandb-name> -o yaml
 ```
 
 Confirm:
 
+- Only v2 is served and used for storage. The UID matches the one recorded
+  before the upgrade. Do not reapply the v1 manifest.
+- The [ownership handoff](../internal/controller/reconciler/handoff_v1.go)
+  has replaced `finalizer.app.wandb.com` with `wandb.apps.wandb.com/cleanup`.
+  The controller releases v1 references on legacy Helm resources and updates
+  its private state Secrets to reference v2. DELETE stays blocked during this
+  transition. If it stalls, check the controller logs and permissions before
+  retrying. Manually removing a finalizer bypasses the handoff.
 - `spec.wandb.hostname` matches the public hostname (`global.host`).
 - `spec.wandb.version` is a published pin, not empty or `latest`. Patch it if
   conversion inherited nothing (v1 often left the version to the deployer
@@ -218,6 +261,19 @@ requires a migration-specific recovery decision and a verified backup.
 
 ## Known migration caveats
 
+- **Foreground deletion of a converted CR can stall.** The upgrade leaves
+  the original W&B CR running. If you later delete it with foreground
+  propagation, Kubernetes may leave it in `Terminating` with only the
+  `foregroundDeletion` finalizer. On Kubernetes 1.35.1 the
+  [garbage collector](https://github.com/kubernetes/kubernetes/blob/v1.35.1/pkg/controller/garbagecollector/graph_builder.go#L680-L742)
+  can remember the original UID as v1 even after a successful v2 write.
+  Waiting a fixed time after the upgrade does not guarantee a refresh.
+  Check the controller-manager logs for
+  `unable to get REST mapping for apps.wandb.com/v1/WeightsAndBiases`
+  and the affected UID. In Kind, deletion finished after the controller-manager
+  restarted and rebuilt its graph with v1 still disabled. If affected, ask
+  your cluster administrator or provider to investigate. Leave Kubernetes'
+  finalizer in place. No control-plane restart is required for conversion.
 - **v1 and v2 workloads overlap.** v2 Applications use manifest names (`api`,
   `frontend`, …). v1 Helm left Deployments named `<cr>-*-bc`. Both run until
   every desired v2 Deployment is rolled out; then only the five `*-bc`
@@ -243,6 +299,10 @@ requires a migration-specific recovery decision and a verified backup.
   and restart the weave-trace deployments.
 
 ## Smoke test before cleanup
+
+Compare the converted resource to your typed v2 manifest. Reconcile any
+differences before resuming v2 clients and GitOps sync. Keep the original UID
+and avoid any GitOps action that would prune and recreate the CR.
 
 Run the tests through the customer-facing hostname:
 

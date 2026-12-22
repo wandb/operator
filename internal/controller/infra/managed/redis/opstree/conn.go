@@ -1,17 +1,11 @@
 package opstree
 
 import (
-	"context"
 	"fmt"
+	"net/url"
 
-	apiv2 "github.com/wandb/operator/api/v2"
-	"github.com/wandb/operator/internal/controller/common"
 	redisv1beta2 "github.com/wandb/operator/pkg/vendored/redis-operator/redis/v1beta2"
 	redissentinelv1beta2 "github.com/wandb/operator/pkg/vendored/redis-operator/redissentinel/v1beta2"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -28,7 +22,10 @@ func readStandaloneConnectionDetails(standaloneActual *redisv1beta2.Redis) *redi
 func readSentinelConnectionDetails(sentinelActual *redissentinelv1beta2.RedisSentinel) *redisConnInfo {
 	sentinelHost := fmt.Sprintf("%s-sentinel.%s.svc.cluster.local", sentinelActual.Name, sentinelActual.GetNamespace())
 	sentinelPort := "26379"
-	masterName := "gorilla"
+	masterName := DefaultSentinelGroup
+	if cfg := sentinelActual.Spec.RedisSentinelConfig; cfg != nil && cfg.MasterGroupName != "" {
+		masterName = cfg.MasterGroupName
+	}
 
 	return &redisConnInfo{
 		SentinelHost:   sentinelHost,
@@ -37,65 +34,31 @@ func readSentinelConnectionDetails(sentinelActual *redissentinelv1beta2.RedisSen
 	}
 }
 
-func writeRedisConnInfo(
-	ctx context.Context,
-	client client.Client,
-	owner client.Object,
-	nsnBuilder *NsNameBuilder,
-	connInfo *redisConnInfo,
-) (
-	*apiv2.RedisConnection, error,
-) {
-	var err error
-	var found bool
-	var gvk schema.GroupVersionKind
-	var actual = &corev1.Secret{}
-
-	nsName := nsnBuilder.ConnectionNsName()
-	urlKey := "url"
-
-	if found, err = common.GetResource(
-		ctx, client, nsName, AppConnTypeName, actual,
-	); err != nil {
-		return nil, err
+// ConnectionData is published only after the provider identity is verified.
+func ConnectionData(obj client.Object) map[string]string {
+	var info *redisConnInfo
+	switch root := obj.(type) {
+	case *redisv1beta2.Redis:
+		info = readStandaloneConnectionDetails(root)
+	case *redissentinelv1beta2.RedisSentinel:
+		info = readSentinelConnectionDetails(root)
+	default:
+		return nil
 	}
-	if !found {
-		actual = nil
-	}
+	return map[string]string{"url": info.toURL(), "Host": info.Host, "Port": info.Port}
+}
 
-	if gvk, err = client.GroupVersionKindFor(owner); err != nil {
-		return nil, fmt.Errorf("could not get GVK for owner: %w", err)
-	}
-	ref := metav1.OwnerReference{
-		APIVersion:         gvk.GroupVersion().String(),
-		Kind:               gvk.Kind,
-		Name:               owner.GetName(),
-		UID:                owner.GetUID(),
-		Controller:         ptr.To(false),
-		BlockOwnerDeletion: ptr.To(false),
-	}
+type redisConnInfo struct {
+	Host           string
+	Port           string
+	SentinelHost   string
+	SentinelPort   string
+	SentinelMaster string
+}
 
-	desired := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            nsName.Name,
-			Namespace:       nsName.Namespace,
-			OwnerReferences: []metav1.OwnerReference{ref},
-		},
-		Type: corev1.SecretTypeOpaque,
-		StringData: map[string]string{
-			urlKey: connInfo.toURL(),
-			"Host": connInfo.Host,
-			"Port": connInfo.Port,
-		},
+func (c *redisConnInfo) toURL() string {
+	if c.SentinelHost != "" {
+		return fmt.Sprintf("redis://%s:%s?master=%s", c.SentinelHost, c.SentinelPort, url.QueryEscape(c.SentinelMaster))
 	}
-
-	if _, err = common.CrudResource(ctx, client, desired, actual); err != nil {
-		return nil, err
-	}
-
-	return &apiv2.RedisConnection{
-		URL:  apiv2.ValueFromSecret(nsName.Name, urlKey, false),
-		Host: apiv2.ValueFromSecret(nsName.Name, "Host", false),
-		Port: apiv2.ValueFromSecret(nsName.Name, "Port", false),
-	}, nil
+	return fmt.Sprintf("redis://%s:%s", c.Host, c.Port)
 }

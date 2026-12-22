@@ -24,8 +24,8 @@ Helm/Kustomize; developed locally with Kind + Tilt.
   `v2.x.y` tags on `main` ([docs/releasing.md](docs/releasing.md)).
   - Fixes for v1 installs go to the `v1` branch, not `main`.
 - **CRD API version.** The `apps.wandb.com/v1` `WeightsAndBiases` type in
-  `api/v1/` is still served by Operator v2, but only as a conversion spoke.
-  `api/v2/` is the hub/storage version and the only one the reconcilers read.
+  `api/v1/` is an unserved conversion spoke for objects stored by Operator v1.
+  `api/v2/` is the only served version and the hub/storage version.
   - The conversion webhook adopts an existing v1 CR in place.
   - v1 Helm values with no typed v2 field are carried through
     `spec.wandb.legacyOverrides`

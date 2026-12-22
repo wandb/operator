@@ -29,7 +29,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	ctrlClient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -95,13 +94,8 @@ func createSupportBundleWandb(t *testing.T, c ctrlClient.Client, name string) *a
 	// This fixture only needs the connection details and does not install the telemetry stack.
 	telemetryStatus, _ := telemetry.SummarizeTelemetryInfraStatus(ctx, c, supportBundleTelemetry)
 	wandb.Status.TelemetryStatus.Connection = telemetryStatus.Connection
-	wandb.Status.ObjectStoreStatus = map[string]apiv2.ObjectStoreInfraStatus{
-		apiv2.DefaultInstanceName: {Connection: apiv2.ObjectStoreConnection{
-			URL: apiv2.ValueOrSecret{ValueFrom: &apiv2.SecretValueSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: name + "-objectstore-connection"},
-				Key:                  "url",
-			}}},
-		}},
+	wandb.Status.ObjectStoreStatus = map[string]apiv2.InstanceSummary{
+		apiv2.DefaultInstanceName: {ConnectionSecretRef: &corev1.LocalObjectReference{Name: name + "-objectstore-connection"}},
 	}
 	require.NoError(t, c.Status().Update(ctx, wandb))
 	return wandb
@@ -762,7 +756,7 @@ func TestSupportBundleCleanupRunsWhenReconcileFailsEarly(t *testing.T) {
 	leftover := supportbundle.ClusterRole(wandb)
 	require.NoError(t, c.Create(ctx, leftover))
 
-	_, err := Reconcile(ctx, c, record.NewFakeRecorder(10), wandb, telemetry.DefaultTelemetryRuntimeConfig())
+	_, err := Reconcile(ctx, c, wandb, telemetry.DefaultTelemetryRuntimeConfig())
 	require.Error(t, err, "the manifest cannot be loaded")
 	err = c.Get(ctx, ctrlClient.ObjectKeyFromObject(leftover), &rbacv1.ClusterRole{})
 	require.True(t, apierrors.IsNotFound(err), "disabled cleanup must not wait for the manifest")

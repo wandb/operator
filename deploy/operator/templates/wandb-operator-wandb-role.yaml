@@ -4,6 +4,12 @@ kind: ClusterRole
 metadata:
   name: {{ .Release.Name }}-wandb
 rules:
+  - apiGroups: ["apps.wandb.com"]
+    resources: [mysqlinstances, objectstoreinstances, clickhouseinstances, bufstreaminstances]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["apps.wandb.com"]
+    resources: [mysqlinstances/status, mysqlinstances/finalizers, objectstoreinstances/status, objectstoreinstances/finalizers, clickhouseinstances/status, clickhouseinstances/finalizers, bufstreaminstances/status, bufstreaminstances/finalizers]
+    verbs: ["get", "update", "patch"]
   # Pod CPU/memory usage from metrics-server, surfaced by Watchtower's Metrics tab.
   # The operator must hold this to delegate it to the Watchtower ClusterRole.
   - apiGroups:

@@ -2,7 +2,6 @@ package moco
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 
@@ -10,8 +9,6 @@ import (
 	"github.com/wandb/operator/internal/controller/common"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -30,51 +27,27 @@ func (c *mysqlConnInfo) toURL() string {
 
 func writeMySQLConnInfo(
 	ctx context.Context,
-	client client.Client,
-	owner client.Object,
+	c client.Client,
+	db *apiv2.MySQLInstance,
 	nsnBuilder *NsNameBuilder,
 	connInfo *mysqlConnInfo,
-) (
-	*apiv2.MysqlConnection, error,
-) {
-	var err error
-	var found bool
-	var gvk schema.GroupVersionKind
-	var actual = &corev1.Secret{}
-
-	if connInfo == nil {
-		return nil, errors.New("missing connection info")
-	}
-
+) (*corev1.LocalObjectReference, error) {
+	actual := &corev1.Secret{}
 	nsName := nsnBuilder.ConnectionNsName()
 	urlKey := "url"
 
-	if found, err = common.GetResource(
-		ctx, client, nsName, AppConnTypeName, actual,
-	); err != nil {
+	found, err := common.GetResource(ctx, c, nsName, AppConnTypeName, actual)
+	if err != nil {
 		return nil, err
 	}
 	if !found {
 		actual = nil
 	}
 
-	if gvk, err = client.GroupVersionKindFor(owner); err != nil {
-		return nil, fmt.Errorf("could not get GVK for owner: %w", err)
-	}
-	ref := metav1.OwnerReference{
-		APIVersion:         gvk.GroupVersion().String(),
-		Kind:               gvk.Kind,
-		Name:               owner.GetName(),
-		UID:                owner.GetUID(),
-		Controller:         ptr.To(false),
-		BlockOwnerDeletion: ptr.To(false),
-	}
-
 	desired := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            nsName.Name,
-			Namespace:       nsName.Namespace,
-			OwnerReferences: []metav1.OwnerReference{ref},
+			Name:      nsName.Name,
+			Namespace: nsName.Namespace,
 		},
 		Type: corev1.SecretTypeOpaque,
 		StringData: map[string]string{
@@ -87,16 +60,12 @@ func writeMySQLConnInfo(
 		},
 	}
 
-	if _, err = common.CrudResource(ctx, client, desired, actual); err != nil {
+	if err := common.SetInstanceController(db, c.Scheme(), desired); err != nil {
+		return nil, err
+	}
+	if _, err := common.CrudResource(ctx, c, desired, actual); err != nil {
 		return nil, err
 	}
 
-	return &apiv2.MysqlConnection{
-		URL:      apiv2.ValueFromSecret(nsName.Name, urlKey, false),
-		Host:     apiv2.ValueFromSecret(nsName.Name, "Host", false),
-		Port:     apiv2.ValueFromSecret(nsName.Name, "Port", false),
-		Database: apiv2.ValueFromSecret(nsName.Name, "Database", false),
-		Username: apiv2.ValueFromSecret(nsName.Name, "Username", false),
-		Password: apiv2.ValueFromSecret(nsName.Name, "Password", false),
-	}, nil
+	return &corev1.LocalObjectReference{Name: nsName.Name}, nil
 }

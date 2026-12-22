@@ -521,13 +521,9 @@ OPERATOR_VALUES = build_operator_values(WANDB_NAMESPACE)
 CREATE_WANDB_NAMESPACE = as_bool(settings.get("includeCR")) or settings.get("observabilityMode") != "off"
 
 if WANDB_CR_CONTENT.get("apiVersion") == "apps.wandb.com/v1":
-  WANDB_HOSTNAME = WANDB_CR_CONTENT.get("spec", {}).get("values", {}).get("global", {}).get("host", settings.get("wandbHostname"))
-  ingress_create = WANDB_CR_CONTENT.get("spec", {}).get("values", {}).get("ingress", {}).get("create", True)
-  ingress_install = WANDB_CR_CONTENT.get("spec", {}).get("values", {}).get("ingress", {}).get("install", True)
-  LOCAL_NETWORKING_MODE = "ingress" if ingress_install and ingress_create else settings.get("networkMode")
-else:
-  WANDB_HOSTNAME = WANDB_CR_CONTENT.get("spec", {}).get("wandb", {}).get("hostname", settings.get("wandbHostname"))
-  LOCAL_NETWORKING_MODE = WANDB_CR_CONTENT.get("spec", {}).get("networking", {}).get("mode", settings.get("networkMode"))
+  fail("Operator v2 serves only apps.wandb.com/v2. Use a v2 fixture or follow docs/migrating-v1-to-v2.md.")
+WANDB_HOSTNAME = WANDB_CR_CONTENT.get("spec", {}).get("wandb", {}).get("hostname", settings.get("wandbHostname"))
+LOCAL_NETWORKING_MODE = WANDB_CR_CONTENT.get("spec", {}).get("networking", {}).get("mode", settings.get("networkMode"))
 
 WANDB_ENDPOINT_PORT = url_port(WANDB_HOSTNAME)
 WANDB_ENDPOINT_HOST = url_host(WANDB_HOSTNAME)

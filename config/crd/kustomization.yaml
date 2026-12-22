@@ -4,18 +4,15 @@
 resources:
 - bases/apps.wandb.com_weightsandbiases.yaml
 - bases/apps.wandb.com_applications.yaml
+- bases/apps.wandb.com_mysqlinstances.yaml
+- bases/apps.wandb.com_clickhouseinstances.yaml
+- bases/apps.wandb.com_objectstoreinstances.yaml
+- bases/apps.wandb.com_bufstreaminstances.yaml
+- bases/apps.wandb.com_redisinstances.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
-# By default, both v1 and v2 are served. Uncomment one of the patches below to serve only one version:
+# Keep conversion available for objects still stored as v1 after an upgrade.
 patches:
-#- path: patches/use_v1_only.yaml
-#  target:
-#    kind: CustomResourceDefinition
-#    name: weightsandbiases.apps.wandb.com
-#- path: patches/use_v2_only.yaml
-#  target:
-#    kind: CustomResourceDefinition
-#    name: weightsandbiases.apps.wandb.com
 
 # [WEBHOOK] To enable webhook, uncomment all the sections with [WEBHOOK] prefix.
 # patches here are for enabling the conversion webhook for each CRD

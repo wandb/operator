@@ -724,7 +724,7 @@ func TestReconcileWatchtowerIgnoresInfraReadiness(t *testing.T) {
 	// below would pass for the wrong reason.
 	wandb.Spec.ObjectStore = map[string]apiv2.ObjectStoreSpec{"default": {}}
 
-	require.False(t, wandb.Status.KafkaStatus.Ready, "precondition: kafka unready")
+	require.False(t, wandb.Status.KafkaStatus != nil && wandb.Status.KafkaStatus.Ready, "precondition: kafka unready")
 	require.False(t, objectStoreAllReady(wandb), "precondition: object store unready")
 
 	c := watchtowerTestClient(t, wandb)
