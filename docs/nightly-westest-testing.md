@@ -22,8 +22,12 @@ been validated.
 | `local-kind-operator-upgrade` | Any dispatched branch | None |
 | `aws-eks-s3-irsa` | `refs/heads/main` only | `westest-aws` |
 | `aws-eks-s3-pod-identity` | `refs/heads/main` only | `westest-aws` |
+| `aws-eks-s3-byob` | `refs/heads/main` only | `westest-aws` |
+| `aws-eks-provider-services` | `refs/heads/main` only | `westest-aws` |
+| `aws-eks-s3-ingress-nginx` | `refs/heads/main` only | `westest-aws` |
+| `aws-eks-alb-acm` | `refs/heads/main` only | `westest-aws` |
 
-An empty `scenario` input selects all nine local scenarios and, on main, both AWS
+An empty `scenario` input selects all nine local scenarios and, on main, all six AWS
 scenarios. A named scenario selects only that scenario. Unsupported names
 and attempts to select a cloud scenario on another ref fail during setup. There
 is no pull-request trigger for these provisioning tests.
@@ -155,11 +159,16 @@ before requesting credentials. The local test job has no cloud credentials.
 
 ### AWS
 
-Both EKS scenarios validate S3 access with workload roles. One uses IAM Roles
-for Service Accounts (IRSA) and the other uses EKS Pod Identity. Neither creates
-an IAM user. WESTest keeps the control plane and application IP allowlists enabled.
-Each scenario uses its own `WESTEST_CLUSTER_NAME` prefix so simultaneous runs
-create distinct EKS clusters and related resources.
+The IRSA and EKS Pod Identity scenarios use workload roles for S3 access.
+The BYOB, provider services, ingress-nginx and ALB/ACM scenarios each create a
+dedicated IAM user and access key for their S3 bucket. WESTest removes the key,
+inline policy and user during teardown.
+
+All six scenarios keep the control plane and application IP allowlists enabled.
+`aws-eks-s3-letsencrypt` stays disabled because its HTTP-01 challenge requires
+public access on port 80. The benchmark scenarios are outside the nightly suite.
+Each scenario uses its own `WESTEST_CLUSTER_NAME` prefix to avoid collisions
+between concurrent runs.
 
 `aws-actions/configure-aws-credentials` assumes
 `arn:aws:iam::770934259321:role/WestestGitHubActions` through GitHub OIDC, requesting
@@ -178,14 +187,16 @@ WESTEST_AWS_PROFILE=Sandbox
 WESTEST_AWS_REGION=us-west-2
 WESTEST_AWS_IAM_PATH=/westest/
 WESTEST_AWS_ROLE_PERMISSIONS_BOUNDARY_ARN=arn:aws:iam::770934259321:policy/WestestWorkloadBoundary
+WESTEST_AWS_USER_PERMISSIONS_BOUNDARY_ARN=arn:aws:iam::770934259321:policy/WestestTestUserBoundary
 ```
 
-The remaining AWS scenarios use static S3 credentials. The Sandbox exception
-allows access keys for tagged test users. [WESTest 0.10.2](https://github.com/wandb/westest/releases/tag/v0.10.2)
-adds the `-s3` suffix that the CI role requires for users under `/westest/`.
-Before enabling these scenarios, pass the test user permissions boundary through
-`WESTEST_AWS_USER_PERMISSIONS_BOUNDARY_ARN` in the Docker action. The Let's Encrypt
-scenario also needs public HTTP-01 access.
+The Sandbox exception allows access keys for tagged test users. [WESTest
+0.10.2](https://github.com/wandb/westest/releases/tag/v0.10.2) adds the `-s3`
+suffix that the CI role requires for users under `/westest/`.
+
+Only `aws-eks-alb-acm` receives `WESTEST_AWS_ROUTE53_ZONE_ID` and
+`WESTEST_AWS_ROUTE53_ZONE_NAME`. They select the existing delegated
+`westest-aws.wandb.ml` zone for ACM validation and the ALB hostname.
 
 ### GCP (paused)
 
@@ -220,14 +231,15 @@ adds no required repository secret for cleanup recovery.
 
 ## First-run prerequisites and validation
 
-1. Check that the [WESTest CI role and workload boundary](https://github.com/wandb/core/tree/main/terraform/terraform-workspaces/modules/westest-ci)
+1. Check that the [WESTest CI role and permissions boundaries](https://github.com/wandb/core/tree/main/terraform/terraform-workspaces/modules/westest-ci)
    are applied in AWS Sandbox and that the `westest-aws` GitHub environment
    restricts deployments to main.
 2. Confirm the configured runners are available and the repository variable
    `CI_WORKLOAD_IDENTITY_PROVIDER` identifies the operator's Google provider.
 3. After merging, dispatch each AWS scenario on main against a published chart.
-   Confirm GitHub OIDC login, EKS provisioning, S3 access and teardown for both
-   identity mechanisms. Local tests cannot mint the same GitHub identity.
+   Confirm GitHub OIDC login, EKS provisioning, S3 access and teardown for each
+   scenario. For static S3 credentials, verify the IAM user and access key are
+   removed. Local tests cannot mint the same GitHub identity.
 4. Check Sandbox for leftover resources, including the known etcd PVC cleanup
    issue, before enabling the cron.
 
@@ -237,7 +249,7 @@ For example, substitute a published chart for `$CHART_VERSION`:
 gh workflow run nightly.yaml --repo wandb/operator --ref main \
   -f scenario=aws-eks-s3-irsa -f operator_version="$CHART_VERSION"
 gh workflow run nightly.yaml --repo wandb/operator --ref main \
-  -f scenario=aws-eks-s3-pod-identity -f operator_version="$CHART_VERSION"
+  -f scenario=aws-eks-s3-byob -f operator_version="$CHART_VERSION"
 ```
 
 To test a published chart with a branch's local scenario, supply the chart

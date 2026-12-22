@@ -122,6 +122,10 @@ class MatrixTests(unittest.TestCase):
     aws_scenarios = [
         "aws-eks-s3-irsa",
         "aws-eks-s3-pod-identity",
+        "aws-eks-s3-byob",
+        "aws-eks-provider-services",
+        "aws-eks-s3-ingress-nginx",
+        "aws-eks-alb-acm",
     ]
     disabled_gcp_scenarios = [
         "gcp-gke-gcs-hmac",
@@ -133,7 +137,7 @@ class MatrixTests(unittest.TestCase):
         "gcp-gke-gateway-managed-cert-global",
     ]
 
-    def test_main_runs_local_and_role_based_aws_scenarios(self):
+    def test_main_runs_local_and_aws_scenarios(self):
         result = matrix.select_scenarios("refs/heads/main")
         self.assertEqual(json.loads(result["local_matrix"]), {"scenario": self.local_scenarios})
         self.assertEqual(json.loads(result["cloud_matrix"])["include"], [
@@ -178,10 +182,6 @@ class MatrixTests(unittest.TestCase):
             *self.disabled_gcp_scenarios,
             "gcp-gke-ingress-in-cluster-services",
             "gcp-gke-gateway-in-cluster-services",
-            "aws-eks-s3-byob",
-            "aws-eks-provider-services",
-            "aws-eks-s3-ingress-nginx",
-            "aws-eks-alb-acm",
             "aws-eks-s3-letsencrypt",
             "aws-eks-benchmark-small",
             "local-kind-app-test-data",
@@ -386,8 +386,8 @@ class RunnerTests(unittest.TestCase):
             command.assert_not_called()
         self.assertFalse((self.root / "westest-local-kind-ingress").exists())
 
-    def test_aws_uses_private_profile_with_session_token_and_boundary(self):
-        self.env["SCENARIO"] = "aws-eks-s3-irsa"
+    def test_aws_uses_private_profile_with_session_token_and_boundaries(self):
+        self.env["SCENARIO"] = "aws-eks-s3-byob"
         args = runner.docker_args(self.root, "aws", self.env)
         credentials = self.root / "auth/aws/credentials"
         self.assertIn("[Sandbox]", credentials.read_text())
@@ -396,6 +396,8 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("WESTEST_AWS_IAM_PATH=/westest/", args)
         self.assertIn("WESTEST_AWS_ROLE_PERMISSIONS_BOUNDARY_ARN="
                       "arn:aws:iam::770934259321:policy/WestestWorkloadBoundary", args)
+        self.assertIn("WESTEST_AWS_USER_PERMISSIONS_BOUNDARY_ARN="
+                      "arn:aws:iam::770934259321:policy/WestestTestUserBoundary", args)
         self.assertIn("WESTEST_CLOUD_OPT_IN=1", args)
         self.assertIn("WESTEST_AWS_PROFILE=Sandbox", args)
         self.assertIn("WESTEST_AWS_REGION=us-west-2", args)
@@ -404,6 +406,25 @@ class RunnerTests(unittest.TestCase):
             self.assertNotIn(secret, " ".join(args))
         self.assertNotIn("docker.sock", " ".join(args))
         self.assertNotIn("--network", args)
+
+    def test_aws_keeps_allowlists_and_only_supplies_route53_for_alb(self):
+        for entry in matrix.CLOUD_SCENARIOS:
+            if entry["provider"] != "aws":
+                continue
+            scenario = entry["scenario"]
+            with self.subTest(scenario=scenario):
+                args = runner.docker_args(self.root, "aws", dict(self.env, SCENARIO=scenario))
+                settings = dict(value.split("=", 1) for flag, value in zip(args, args[1:]) if flag == "--env")
+                for key in ["WESTEST_APP_LB_ALLOWLIST_ENABLED", "WESTEST_CONTROL_PLANE_ALLOWLIST_ENABLED"]:
+                    self.assertEqual(settings.get(key, "true"), "true")
+                zone = {k: v for k, v in settings.items() if k.startswith("WESTEST_AWS_ROUTE53_")}
+                if scenario == "aws-eks-alb-acm":
+                    self.assertEqual(zone, {
+                        "WESTEST_AWS_ROUTE53_ZONE_ID": "Z0082116229WXJHRHPQGM",
+                        "WESTEST_AWS_ROUTE53_ZONE_NAME": "westest-aws.wandb.ml",
+                    })
+                else:
+                    self.assertFalse(zone)
 
     def test_parallel_aws_scenarios_use_distinct_sandbox_cluster_names(self):
         names = set()
@@ -415,6 +436,8 @@ class RunnerTests(unittest.TestCase):
             name, = [arg.split("=", 1)[1] for arg in args if arg.startswith("WESTEST_CLUSTER_NAME=")]
             self.assertTrue(name.startswith("westest-"))
             self.assertNotIn(name, names)
+            if entry["scenario"] == "aws-eks-provider-services":
+                self.assertLessEqual(len(f"{name}-20260101t000000z-12345-redis"), 40)
             names.add(name)
 
     def test_gcp_preserves_refreshable_adc_and_remaps_both_clients(self):

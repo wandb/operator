@@ -16,9 +16,13 @@ LOCAL_SCENARIOS = [
     "local-kind-operator-upgrade",
 ]
 CLOUD_SCENARIOS = [
-    # GCP awaits perimeter access. Static S3 credentials require a user permissions boundary.
+    # GCP awaits perimeter access. Let's Encrypt HTTP-01 requires public application access.
     {"scenario": "aws-eks-s3-irsa", "provider": "aws", "environment": "westest-aws"},
     {"scenario": "aws-eks-s3-pod-identity", "provider": "aws", "environment": "westest-aws"},
+    {"scenario": "aws-eks-s3-byob", "provider": "aws", "environment": "westest-aws"},
+    {"scenario": "aws-eks-provider-services", "provider": "aws", "environment": "westest-aws"},
+    {"scenario": "aws-eks-s3-ingress-nginx", "provider": "aws", "environment": "westest-aws"},
+    {"scenario": "aws-eks-alb-acm", "provider": "aws", "environment": "westest-aws"},
 ]
 
 
