@@ -20,35 +20,6 @@ def image_for_tag(tag):
     return f"{WESTEST_IMAGE_REPOSITORY}:{tag}"
 
 
-def prepare_local_images(hub, image, operator_repo, scenario):
-    # Only the runner has GAR credentials. Kind and WESTest share its Docker daemon.
-    config = subprocess.run(["docker", "run", "--rm", image, "config"],
-                            check=True, stdout=subprocess.PIPE, text=True).stdout
-    node = re.search(r"^WESTEST_LOCAL_NODE_IMAGE=(\S+)$", config, re.MULTILINE)
-    if not node:
-        raise ValueError("WESTest config is missing the Kind node image")
-    node_image = node.group(1).removeprefix("docker.io/")
-    if node_image.startswith("kindest/node:") or node_image.startswith("kindest/node@"):
-        node_image = f"{hub}/{node_image}"
-        subprocess.run(["docker", "pull", node_image], check=True)
-
-    # WESTest invokes docker build without build arguments. Cache the mirrored
-    # bases under the exact names the nested builds resolve in the local daemon.
-    bases = []
-    if operator_repo is not None:
-        dockerfile = (operator_repo / "Dockerfile").read_text()
-        bases = re.findall(r"^FROM (?:--platform=\S+ )?\$\{DOCKER_HUB\}/(\S+)", dockerfile, re.MULTILINE)
-        if not bases:
-            raise ValueError("No Docker Hub build base found in the operator Dockerfile")
-    if scenario == "local-kind-proxy-tls":
-        # WESTest's bundled proxy_squid Dockerfile builds Squid with TLS support.
-        bases.append("ubuntu:24.04")
-    for base in bases:
-        subprocess.run(["docker", "pull", f"{hub}/{base}"], check=True)
-        subprocess.run(["docker", "tag", f"{hub}/{base}", base], check=True)
-    return node_image
-
-
 def write_private(path, content):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     path.touch(mode=0o600)
@@ -189,9 +160,6 @@ def run(env):
             return 1
         args = docker_args(root, provider, env, operator_repo)
         subprocess.run(["docker", "pull", image], check=True)
-        if provider == "local" and env.get("DOCKER_HUB"):
-            node_image = prepare_local_images(env["DOCKER_HUB"], image, operator_repo, scenario)
-            args += ["--env", f"WESTEST_LOCAL_NODE_IMAGE={node_image}"]
         subprocess.run(args + [image, "version"], check=True)
         subprocess.run(args + [image, "config", scenario] + params, check=True)
         # SIGINT cancels the test while WESTest tears down on a fresh context.

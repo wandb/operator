@@ -1,41 +1,22 @@
 name: Set up Artifact Registry
-description: Authenticate operator CI to the Docker Hub mirror and optionally configure publishing tools.
+description: Authenticate Docker and Helm to publish to the public Artifact Registry repository using GitHub OIDC.
 inputs:
   provider:
     description: Operator GitHub workload identity provider.
     required: true
-  publish:
-    description: Configure refreshable credentials for Docker and Helm pushes. GAR controls write access.
-    default: "false"
-outputs:
-  hub:
-    description: Docker Hub pull-through repository.
-    value: us-central1-docker.pkg.dev/wandb-production/hub
 runs:
   using: composite
   steps:
-    - id: auth
+    - name: Authenticate to Google Cloud
       uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
       with:
         project_id: wandb-production
         workload_identity_provider: ${{ inputs.provider }}
-        # The PR checkout is mounted into WESTest. Keep OIDC credentials out of it.
-        create_credentials_file: ${{ inputs.publish }}
-        export_environment_variables: ${{ inputs.publish }}
-
-    - name: Log in for runner-side pulls
-      if: inputs.publish != 'true'
-      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-      with:
-        registry: us-central1-docker.pkg.dev
-        username: oauth2accesstoken
-        password: ${{ steps.auth.outputs.auth_token }}
+        create_credentials_file: true
 
     - name: Set up Cloud SDK
-      if: inputs.publish == 'true'
       uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
     - name: Configure Docker and Helm for Artifact Registry
-      if: inputs.publish == 'true'
       shell: bash
-      run: gcloud auth configure-docker us-central1-docker.pkg.dev,us-docker.pkg.dev --quiet
+      run: gcloud auth configure-docker us-docker.pkg.dev --quiet

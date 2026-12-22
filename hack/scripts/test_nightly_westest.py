@@ -262,48 +262,6 @@ class RunnerTests(unittest.TestCase):
         self.env.update(OPERATOR_VERSION="", OPERATOR_REPO=str(checkout), GITHUB_SHA="abc123")
         return checkout
 
-    def test_mirror_preserves_kind_pin_and_preloads_pr_and_proxy_bases(self):
-        checkout = self.prepare_operator_checkout()
-        (checkout / "Dockerfile").write_text(
-            "ARG DOCKER_HUB=docker.io\n"
-            "FROM --platform=$BUILDPLATFORM ${DOCKER_HUB}/golang:1.30.2 AS build-base\n"
-            "FROM registry.access.redhat.com/ubi9/ubi-minimal\n"
-        )
-        hub = "us-central1-docker.pkg.dev/wandb-production/hub"
-        node = "kindest/node:v1.35.1@sha256:" + "a" * 64
-        self.env.update(DOCKER_HUB=hub, SCENARIO="local-kind-proxy-tls")
-        result = subprocess.CompletedProcess([], 0, stdout=f"WESTEST_LOCAL_NODE_IMAGE={node}\n")
-        with patch.object(runner.subprocess, "run", return_value=result) as command:
-            self.assertEqual(runner.run(self.env), 0)
-        calls = [call.args[0] for call in command.call_args_list]
-        self.assertEqual([args[2] for args in calls if args[:2] == ["docker", "pull"]], [
-            runner.image_for_tag(self.env["WESTEST_IMAGE_TAG"]),
-            f"{hub}/{node}", f"{hub}/golang:1.30.2", f"{hub}/ubuntu:24.04",
-        ])
-        for base in ["golang:1.30.2", "ubuntu:24.04"]:
-            self.assertIn(["docker", "tag", f"{hub}/{base}", base], calls)
-        for args in [calls[-2], calls[-1]]:
-            self.assertIn(f"WESTEST_LOCAL_NODE_IMAGE={hub}/{node}", args)
-            self.assertFalse(any(".docker/" in arg or "GOOGLE_APPLICATION_CREDENTIALS" in arg for arg in args))
-
-    def test_mirror_leaves_non_hub_node_alone_and_skips_bases_for_published_charts(self):
-        node = "registry.example.com/kindest/node:v1.35.1"
-        result = subprocess.CompletedProcess([], 0, stdout=f"WESTEST_LOCAL_NODE_IMAGE={node}\n")
-        with patch.object(runner.subprocess, "run", return_value=result) as command:
-            self.assertEqual(runner.prepare_local_images("mirror.example/hub", "westest", None,
-                                                         "local-kind-ingress"), node)
-        self.assertEqual(command.call_count, 1)
-
-    def test_mirror_does_not_fall_back_to_anonymous_pulls_on_failure(self):
-        self.env["DOCKER_HUB"] = "mirror.example/hub"
-        config = subprocess.CompletedProcess([], 0, stdout="WESTEST_LOCAL_NODE_IMAGE=kindest/node:v1.35.1\n")
-        with patch.object(runner.subprocess, "run", side_effect=[
-            subprocess.CompletedProcess([], 0), config, subprocess.CalledProcessError(1, "docker pull"),
-        ]) as command:
-            with self.assertRaises(subprocess.CalledProcessError):
-                runner.run(self.env)
-        self.assertEqual(command.call_args.args[0], ["docker", "pull", "mirror.example/hub/kindest/node:v1.35.1"])
-
     def test_airgap_shares_host_paths_with_the_sibling_registry(self):
         checkout = self.prepare_operator_checkout()
         for scenario in ["local-kind-airgap", "local-kind-airgap-enforce"]:

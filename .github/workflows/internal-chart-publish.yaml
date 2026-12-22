@@ -45,11 +45,9 @@ jobs:
         run: ct lint --all --config deploy/ct.yaml
 
       - name: Set up Artifact Registry
-        id: gar
         uses: ./.github/actions/setup-gar
         with:
           provider: ${{ vars.CI_WORKLOAD_IDENTITY_PROVIDER }}
-          publish: "true"
 
       - name: Reject existing chart version
         env:

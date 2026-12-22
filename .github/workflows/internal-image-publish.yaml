@@ -32,18 +32,15 @@ jobs:
           persist-credentials: false
 
       - name: Set up Artifact Registry
-        id: gar
         uses: ./.github/actions/setup-gar
         with:
           provider: ${{ vars.CI_WORKLOAD_IDENTITY_PROVIDER }}
-          publish: "true"
 
       - name: Download Grafana plugins
         run: make download-grafana-plugins
 
       - name: Build and publish development image
         env:
-          DOCKER_HUB: ${{ steps.gar.outputs.hub }}
           IMAGE_REPOSITORY: us-docker.pkg.dev/wandb-production/public/wandb/operator
           VERSION: ${{ inputs.image_tag }}
         run: make docker-build docker-push IMG="${IMAGE_REPOSITORY}:${VERSION}"

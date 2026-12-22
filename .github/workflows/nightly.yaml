@@ -134,7 +134,6 @@ jobs:
     runs-on: ${{ vars.RUNNER_HEAVY || 'ubuntu-latest-8-cores' }}
     permissions:
       contents: read
-      id-token: write
     # Upgrade runs deploy and verify both the baseline and the chart under test.
     timeout-minutes: ${{ matrix.scenario == 'local-kind-operator-upgrade' && 120 || 90 }}
     strategy:
@@ -144,20 +143,11 @@ jobs:
     steps:
       - name: Checkout (for the local westest-run action)
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          persist-credentials: false
-      - name: Set up Artifact Registry
-        id: gar
-        if: github.repository == 'wandb/operator'
-        uses: ./.github/actions/setup-gar
-        with:
-          provider: ${{ vars.CI_WORKLOAD_IDENTITY_PROVIDER }}
       - name: Run scenario
         uses: ./.github/actions/westest-run
         with:
           scenario: ${{ matrix.scenario }}
           image-tag: ${{ env.WESTEST_IMAGE_TAG }}
-          docker-hub: ${{ steps.gar.outputs.hub }}
           operator-version: ${{ needs.setup.outputs.chart_version }}
           upgrade-from-version: ${{ inputs.upgrade_from_version || env.OPERATOR_UPGRADE_FROM_VERSION }}
           app-version: ${{ needs.setup.outputs.app_version }}

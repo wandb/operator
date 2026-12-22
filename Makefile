@@ -248,7 +248,7 @@ docker-build: ## Build controller docker image. Run download-grafana-plugins fir
 		fi; \
 	done
 	$(CONTAINER_TOOL) build --platform $(PLATFORM) $(if $(WATCHTOWER_VERSION),--build-arg WATCHTOWER_VERSION=$(WATCHTOWER_VERSION)) \
-		$(if $(DOCKER_HUB),--build-arg DOCKER_HUB=$(DOCKER_HUB)) -t ${IMG} -f Dockerfile .
+		-t ${IMG} -f Dockerfile .
 
 .PHONY: docker-push
 docker-push:

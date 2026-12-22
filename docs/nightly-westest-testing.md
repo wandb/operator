@@ -72,14 +72,6 @@ and the W&B Python CLI. Tests no longer download a release binary or install
 these tools on the host. The image is publicly pullable without a GitHub App
 installation token.
 
-Local jobs use [direct federation](releasing.md#registry-access) to pull the
-Kind node image through the Docker Hub mirror. The runner reads the tag and
-digest from `westest config`, pulls that reference from the mirror and passes
-it to WESTest as `WESTEST_LOCAL_NODE_IMAGE`. The TLS proxy scenario also uses
-a cached copy of its Ubuntu build base. The runner keeps the registry login
-outside the container. Images pulled by pods inside Kind or GKE still use
-their configured registries.
-
 The host still needs Docker CLI and GNU coreutils `timeout`. The wrapper checks
 both before preparing credentials or starting containers and reports a clear
 dependency error if either is missing.

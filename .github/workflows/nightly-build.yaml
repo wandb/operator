@@ -101,11 +101,9 @@ jobs:
           version: v3.19.0
 
       - name: Set up Artifact Registry
-        id: gar
         uses: ./.github/actions/setup-gar
         with:
           provider: ${{ vars.CI_WORKLOAD_IDENTITY_PROVIDER }}
-          publish: "true"
 
       - name: Bake image tag into chart values
         env:
@@ -120,7 +118,6 @@ jobs:
 
       - name: Build and push operator image
         env:
-          DOCKER_HUB: ${{ steps.gar.outputs.hub }}
           IMAGE_TAG: ${{ steps.version.outputs.image_tag }}
         run: make docker-build docker-push IMG="${IMAGE_REPOSITORY}:${IMAGE_TAG}"
 

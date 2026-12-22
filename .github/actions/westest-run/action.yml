@@ -11,9 +11,6 @@ inputs:
   image-tag:
     description: WESTest image tag (e.g. 0.4.0). The registry and repository are fixed by the action.
     required: true
-  docker-hub:
-    description: Authenticated Docker Hub mirror for runner-side Kind and build image pulls.
-    default: ""
   operator-version:
     description: Published operator chart version under test; the destination for operator upgrades. Mutually exclusive with operator-repo.
     default: ""
@@ -52,7 +49,6 @@ runs:
         SCENARIO: ${{ inputs.scenario }}
         PROVIDER: ${{ inputs.provider }}
         WESTEST_IMAGE_TAG: ${{ inputs.image-tag }}
-        DOCKER_HUB: ${{ inputs.docker-hub }}
         OPERATOR_VERSION: ${{ inputs.operator-version }}
         OPERATOR_REPO: ${{ inputs.operator-repo }}
         OPERATOR_UPGRADE_FROM_VERSION: ${{ inputs.upgrade-from-version }}

@@ -36,9 +36,6 @@ jobs:
   local-test:
     name: ${{ matrix.scenario }}
     needs: setup
-    permissions:
-      contents: read
-      id-token: write
     runs-on: ${{ vars.RUNNER_HEAVY || 'ubuntu-latest-8-cores' }}
     timeout-minutes: 90
     strategy:
@@ -65,19 +62,11 @@ jobs:
       - name: Download Grafana plugins
         run: make download-grafana-plugins
 
-      - name: Set up Artifact Registry
-        id: gar
-        if: github.repository == 'wandb/operator'
-        uses: ./.github/actions/setup-gar
-        with:
-          provider: ${{ vars.CI_WORKLOAD_IDENTITY_PROVIDER }}
-
       - name: Build and test the local operator checkout
         uses: ./.github/actions/westest-run
         with:
           scenario: ${{ matrix.scenario }}
           image-tag: "0.10.1"
-          docker-hub: ${{ steps.gar.outputs.hub }}
           operator-repo: ${{ github.workspace }}
           app-version: ${{ needs.setup.outputs.app_version }}
           app-manifest-digest: ${{ needs.setup.outputs.app_manifest_digest }}

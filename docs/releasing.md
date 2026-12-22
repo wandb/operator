@@ -14,12 +14,6 @@ for the operator. Only v2 tag releases and the [nightly build](nightly-westest-t
 called by the nightly workflow on `main` can write to `wandb-production/public`.
 The standalone internal image and chart workflows have no publishing grant.
 
-Authenticated builds pull Docker Hub images through
-`us-central1-docker.pkg.dev/wandb-production/hub`. Local builds and scans of
-fork and Dependabot PRs use Docker Hub directly. Trusted jobs require the
-provider variable and fail if mirror authentication fails. The Red Hat base
-image, Watchtower downloads and public WESTest image keep their original sources.
-
 ## Tagged release
 
 1. Open a release pull request against `main`.
