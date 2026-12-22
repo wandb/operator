@@ -311,6 +311,9 @@ func ToRedisSentinelVendorSpec(
 				ImagePullPolicy:  corev1.PullIfNotPresent,
 				ImagePullSecrets: pullSecretsPtr(wandb),
 				Resources:        &corev1.ResourceRequirements{},
+				// Upstream copies CR annotations onto the sentinel pod template; the
+				// topology nudge must re-run SENTINEL MONITOR, not roll the sentinels.
+				IgnoreAnnotations: []string{ReplicationTopologyAnnotation},
 			},
 			PodSecurityContext: redisPodSecurityContext(),
 			SecurityContext:    redisContainerSecurityContext(),

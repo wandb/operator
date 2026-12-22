@@ -48,7 +48,36 @@ func ReadState(
 		}}
 	}
 
+	progress := InstallationProgress{DesiredTaskID: actual.Spec.TaskID.Value()}
+	if actual.Status != nil {
+		progress.TaskID = actual.Status.TaskID
+		progress.Status = actual.Status.Status
+		progress.Pods = actual.Status.Pods
+	}
+	blocker, err := InstallationRolloutBlocker(ctx, cl, keeperNsName.Namespace, progress)
+	if err != nil {
+		return []metav1.Condition{common.ApiErrorCondition(KeeperReportedReadyType)}
+	}
+	if blocker != "" {
+		return []metav1.Condition{common.RolloutInProgressCondition(KeeperReportedReadyType, blocker)}
+	}
+
 	return computeKeeperReadyCondition(ctx, podsRunning)
+}
+
+// InstallationRolloutBlocker reports why an Altinity installation is still
+// converging: the operator has not completed the task its current spec asks
+// for, or a host StatefulSet is still rolling. Returns "" once settled. Pods
+// answer queries throughout, so the pod check alone would report ready against
+// a fleet that is about to be replaced. The CHI shares it: both kinds are
+// reconciled by the same operator and report the same status values.
+func InstallationRolloutBlocker(
+	ctx context.Context, cl client.Client, namespace string, progress InstallationProgress,
+) (string, error) {
+	if blocker := progress.unfinishedTask(); blocker != "" {
+		return blocker, nil
+	}
+	return common.StatefulSetRolloutBlocker(ctx, cl, namespace, common.StatefulSetNamesForPods(progress.Pods)...)
 }
 
 func keeperPodsRunningStatus(

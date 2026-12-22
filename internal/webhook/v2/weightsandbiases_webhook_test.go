@@ -323,6 +323,59 @@ var _ = Describe("WeightsAndBiases Webhook", func() {
 			Expect(warnings).To(BeEmpty())
 		})
 
+		It("allows growing spec.size with managed infrastructure", func() {
+			oldObj.Spec.Size = appsv2.SizeSmall
+			obj.Spec.Size = appsv2.SizeMedium
+			obj.Spec.MySQL = map[string]appsv2.MySQLSpec{appsv2.DefaultInstanceName: {ManagedMysql: &appsv2.ManagedMysqlSpec{}}}
+
+			_, err := validator.ValidateUpdate(ctx, oldObj, obj)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("rejects shrinking spec.size with managed infrastructure", func() {
+			oldObj.Spec.Size = appsv2.SizeMedium
+			obj.Spec.Size = appsv2.SizeSmall
+			obj.Spec.Redis = map[string]appsv2.RedisSpec{appsv2.DefaultInstanceName: {ManagedRedis: &appsv2.ManagedRedisSpec{}}}
+
+			_, err := validator.ValidateUpdate(ctx, oldObj, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.size"))
+			Expect(err.Error()).To(ContainSubstring("cannot be decreased"))
+		})
+
+		DescribeTable("rejects shrinking from the largest profile with managed infrastructure",
+			func(stored appsv2.Size) {
+				oldObj.Spec.Size = stored
+				obj.Spec.Size = appsv2.SizeXLarge
+				obj.Spec.Redis = map[string]appsv2.RedisSpec{appsv2.DefaultInstanceName: {ManagedRedis: &appsv2.ManagedRedisSpec{}}}
+
+				_, err := validator.ValidateUpdate(ctx, oldObj, obj)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("cannot be decreased"))
+			},
+			Entry("stored as canonical 2xlarge", appsv2.Size2XLarge),
+			Entry("stored as legacy xxlarge", appsv2.SizeXXLarge),
+		)
+
+		It("allows moving between the legacy and canonical largest spellings", func() {
+			oldObj.Spec.Size = appsv2.SizeXXLarge
+			obj.Spec.Size = appsv2.Size2XLarge
+			obj.Spec.Redis = map[string]appsv2.RedisSpec{appsv2.DefaultInstanceName: {ManagedRedis: &appsv2.ManagedRedisSpec{}}}
+
+			_, err := validator.ValidateUpdate(ctx, oldObj, obj)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("allows shrinking spec.size when all infrastructure is external", func() {
+			oldObj.Spec.Size = appsv2.SizeMedium
+			obj.Spec.Size = appsv2.SizeSmall
+			obj.Spec.MySQL, obj.Spec.Redis, obj.Spec.ClickHouse, obj.Spec.ObjectStore = nil, nil, nil, nil
+			obj.Spec.Kafka = appsv2.KafkaSpec{}
+
+			_, err := validator.ValidateUpdate(ctx, oldObj, obj)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
 		It("rejects decreasing managed MySQL replicas on update", func() {
 			oldObj.Spec.MySQL = map[string]appsv2.MySQLSpec{appsv2.DefaultInstanceName: {ManagedMysql: &appsv2.ManagedMysqlSpec{Replicas: 3}}}
 			obj.Spec.MySQL = map[string]appsv2.MySQLSpec{appsv2.DefaultInstanceName: {ManagedMysql: &appsv2.ManagedMysqlSpec{Replicas: 1}}}

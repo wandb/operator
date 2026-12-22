@@ -7,6 +7,7 @@ import (
 
 	apiv2 "github.com/wandb/operator/api/v2"
 	ctrlcommon "github.com/wandb/operator/internal/controller/common"
+	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity/keeper"
 	"github.com/wandb/operator/internal/logx"
 	chiv1 "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -157,7 +158,21 @@ func ReadState(
 			})
 		}
 
-		conditions = append(conditions, computeClickHouseReportedReadyCondition(ctx, actual, podsRunning)...)
+		progress := keeper.InstallationProgress{DesiredTaskID: actual.Spec.TaskID.Value()}
+		if actual.Status != nil {
+			progress.TaskID = actual.Status.TaskID
+			progress.Status = actual.Status.Status
+			progress.Pods = actual.Status.Pods
+		}
+		rolloutBlocker, err := keeper.InstallationRolloutBlocker(ctx, k8sClient, nsnBuilder.Namespace(), progress)
+		if err != nil {
+			return []metav1.Condition{ctrlcommon.ApiErrorCondition(ClickHouseReportedReadyType)}, nil
+		}
+		if rolloutBlocker != "" {
+			conditions = append(conditions, ctrlcommon.RolloutInProgressCondition(ClickHouseReportedReadyType, rolloutBlocker))
+		} else {
+			conditions = append(conditions, computeClickHouseReportedReadyCondition(ctx, actual, podsRunning)...)
+		}
 	}
 
 	return conditions, connection

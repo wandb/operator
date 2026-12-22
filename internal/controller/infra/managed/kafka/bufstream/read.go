@@ -2,6 +2,7 @@ package bufstream
 
 import (
 	"context"
+	"fmt"
 
 	apiv2 "github.com/wandb/operator/api/v2"
 	ctrlcommon "github.com/wandb/operator/internal/controller/common"
@@ -56,7 +57,8 @@ func ReadState(
 
 	etcdApp := &apiv2.Application{}
 	etcdReady := false
-	if etcdFound, etcdErr := ctrlcommon.GetResource(ctx, cl, nsnBuilder.EtcdNsName(), ApplicationResourceType, etcdApp); etcdErr == nil && etcdFound {
+	etcdFound, etcdErr := ctrlcommon.GetResource(ctx, cl, nsnBuilder.EtcdNsName(), ApplicationResourceType, etcdApp)
+	if etcdErr == nil && etcdFound {
 		etcdReady = etcdApp.Status.Ready
 	}
 
@@ -75,6 +77,15 @@ func ReadState(
 		Reason: ctrlcommon.ResourceExistsReason,
 	})
 
+	blocker := unobservedGeneration(bufApp)
+	if blocker == "" && etcdErr == nil && etcdFound {
+		blocker = unobservedGeneration(etcdApp)
+	}
+	if blocker != "" {
+		conditions = append(conditions, ctrlcommon.RolloutInProgressCondition(KafkaReportedReadyType, blocker))
+		return conditions, connection
+	}
+
 	reportedReady := metav1.ConditionFalse
 	if bufApp.Status.Ready && etcdReady {
 		reportedReady = metav1.ConditionTrue
@@ -86,4 +97,18 @@ func ReadState(
 	})
 
 	return conditions, connection
+}
+
+// unobservedGeneration reports an Application whose status still describes an
+// older spec: its Ready is the verdict on the workload before the change, not
+// on the one a resize just asked for.
+func unobservedGeneration(app *apiv2.Application) string {
+	// Zero means the Application controller has not reported yet, or the
+	// installed CRD predates the field; neither may hold Kafka back.
+	if observed := app.Status.ObservedGeneration; observed != 0 && observed < app.Generation {
+		return fmt.Sprintf(
+			"%s Application has not reconciled generation %d (observed %d)", app.Name, app.Generation, observed,
+		)
+	}
+	return ""
 }
