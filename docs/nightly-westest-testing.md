@@ -181,11 +181,11 @@ WESTEST_AWS_ROLE_PERMISSIONS_BOUNDARY_ARN=arn:aws:iam::770934259321:policy/Weste
 ```
 
 The remaining AWS scenarios use static S3 credentials. The Sandbox exception
-for tagged test users still applies, but the CI role requires user names ending
-in `-s3`. WESTest 0.10.1 generates names ending in a hash. Before enabling these
-scenarios, use a compatible WESTest release and pass the test user boundary
-through `WESTEST_AWS_USER_PERMISSIONS_BOUNDARY_ARN`. The Let's Encrypt scenario
-also needs public HTTP-01 access.
+allows access keys for tagged test users. [WESTest 0.10.2](https://github.com/wandb/westest/releases/tag/v0.10.2)
+adds the `-s3` suffix that the CI role requires for users under `/westest/`.
+Before enabling these scenarios, pass the test user permissions boundary through
+`WESTEST_AWS_USER_PERMISSIONS_BOUNDARY_ARN` in the Docker action. The Let's Encrypt
+scenario also needs public HTTP-01 access.
 
 ### GCP (paused)
 
