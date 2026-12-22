@@ -119,7 +119,11 @@ class MatrixTests(unittest.TestCase):
         "local-kind-proxy-tls",
         "local-kind-operator-upgrade",
     ]
-    gcp_scenarios = [
+    aws_scenarios = [
+        "aws-eks-s3-irsa",
+        "aws-eks-s3-pod-identity",
+    ]
+    disabled_gcp_scenarios = [
         "gcp-gke-gcs-hmac",
         "gcp-gke-gcs-byob",
         "gcp-gke-provider-services",
@@ -129,12 +133,12 @@ class MatrixTests(unittest.TestCase):
         "gcp-gke-gateway-managed-cert-global",
     ]
 
-    def test_main_runs_nine_local_and_all_seven_gcp_scenarios(self):
+    def test_main_runs_local_and_role_based_aws_scenarios(self):
         result = matrix.select_scenarios("refs/heads/main")
         self.assertEqual(json.loads(result["local_matrix"]), {"scenario": self.local_scenarios})
         self.assertEqual(json.loads(result["cloud_matrix"])["include"], [
-            {"scenario": scenario, "provider": "gcp", "environment": "westest-gcp"}
-            for scenario in self.gcp_scenarios
+            {"scenario": scenario, "provider": "aws", "environment": "westest-aws"}
+            for scenario in self.aws_scenarios
         ])
         self.assertEqual(result["has_local"], "true")
         self.assertEqual(result["has_cloud"], "true")
@@ -144,20 +148,21 @@ class MatrixTests(unittest.TestCase):
             with self.subTest(ref=ref):
                 result = matrix.select_scenarios(ref)
                 self.assertEqual(result["has_cloud"], "false")
+                self.assertEqual(json.loads(result["cloud_matrix"]), {"include": []})
                 self.assertEqual(json.loads(result["local_matrix"]), {"scenario": self.local_scenarios})
-                for scenario in self.gcp_scenarios:
+                for scenario in self.aws_scenarios:
                     with self.subTest(scenario=scenario), self.assertRaisesRegex(ValueError, "only run"):
                         matrix.select_scenarios(ref, scenario)
 
     def test_single_scenarios_skip_the_unused_job(self):
-        for scenario in self.gcp_scenarios:
+        for scenario in self.aws_scenarios:
             with self.subTest(scenario=scenario):
                 result = matrix.select_scenarios("refs/heads/main", scenario)
                 self.assertEqual(result["has_local"], "false")
                 self.assertEqual(result["has_cloud"], "true")
                 self.assertEqual(json.loads(result["local_matrix"]), {"scenario": []})
                 self.assertEqual(json.loads(result["cloud_matrix"]), {"include": [
-                    {"scenario": scenario, "provider": "gcp", "environment": "westest-gcp"},
+                    {"scenario": scenario, "provider": "aws", "environment": "westest-aws"},
                 ]})
         for ref in ["refs/heads/main", "refs/heads/feature"]:
             for scenario in self.local_scenarios:
@@ -169,8 +174,18 @@ class MatrixTests(unittest.TestCase):
                     self.assertEqual(json.loads(result["cloud_matrix"]), {"include": []})
 
     def test_disabled_scenarios_are_rejected(self):
-        for scenario in ["local-kind-app-test-data", "aws-eks-s3-irsa", "gcp-gke-ingress-in-cluster-services",
-                         "gcp-gke-gateway-in-cluster-services"]:
+        for scenario in [
+            *self.disabled_gcp_scenarios,
+            "gcp-gke-ingress-in-cluster-services",
+            "gcp-gke-gateway-in-cluster-services",
+            "aws-eks-s3-byob",
+            "aws-eks-provider-services",
+            "aws-eks-s3-ingress-nginx",
+            "aws-eks-alb-acm",
+            "aws-eks-s3-letsencrypt",
+            "aws-eks-benchmark-small",
+            "local-kind-app-test-data",
+        ]:
             with self.subTest(scenario=scenario), self.assertRaisesRegex(ValueError, "Unsupported"):
                 matrix.select_scenarios("refs/heads/main", scenario)
 
@@ -372,17 +387,35 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse((self.root / "westest-local-kind-ingress").exists())
 
     def test_aws_uses_private_profile_with_session_token_and_boundary(self):
+        self.env["SCENARIO"] = "aws-eks-s3-irsa"
         args = runner.docker_args(self.root, "aws", self.env)
         credentials = self.root / "auth/aws/credentials"
         self.assertIn("[Sandbox]", credentials.read_text())
         self.assertIn("aws_session_token = test-session-token", credentials.read_text())
         self.assertEqual(credentials.stat().st_mode & 0o777, 0o600)
         self.assertIn("WESTEST_AWS_IAM_PATH=/westest/", args)
-        self.assertTrue(any("WestestWorkloadBoundary" in arg for arg in args))
+        self.assertIn("WESTEST_AWS_ROLE_PERMISSIONS_BOUNDARY_ARN="
+                      "arn:aws:iam::770934259321:policy/WestestWorkloadBoundary", args)
+        self.assertIn("WESTEST_CLOUD_OPT_IN=1", args)
+        self.assertIn("WESTEST_AWS_PROFILE=Sandbox", args)
+        self.assertIn("WESTEST_AWS_REGION=us-west-2", args)
+        self.assertIn(f"type=bind,src={self.root / 'auth/aws'},dst=/root/.aws,readonly", args)
         for secret in ["test-id", "test-secret", "test-session-token"]:
             self.assertNotIn(secret, " ".join(args))
         self.assertNotIn("docker.sock", " ".join(args))
         self.assertNotIn("--network", args)
+
+    def test_parallel_aws_scenarios_use_distinct_sandbox_cluster_names(self):
+        names = set()
+        for entry in matrix.CLOUD_SCENARIOS:
+            if entry["provider"] != "aws":
+                continue
+            self.env["SCENARIO"] = entry["scenario"]
+            args = runner.docker_args(self.root, "aws", self.env)
+            name, = [arg.split("=", 1)[1] for arg in args if arg.startswith("WESTEST_CLUSTER_NAME=")]
+            self.assertTrue(name.startswith("westest-"))
+            self.assertNotIn(name, names)
+            names.add(name)
 
     def test_gcp_preserves_refreshable_adc_and_remaps_both_clients(self):
         source = self.root / "gha-creds-test.json"

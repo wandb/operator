@@ -16,14 +16,9 @@ LOCAL_SCENARIOS = [
     "local-kind-operator-upgrade",
 ]
 CLOUD_SCENARIOS = [
-    # AWS scenarios remain disabled. Legacy GCP scaffolds have no end-to-end validators.
-    {"scenario": "gcp-gke-gcs-hmac", "provider": "gcp", "environment": "westest-gcp"},
-    {"scenario": "gcp-gke-gcs-byob", "provider": "gcp", "environment": "westest-gcp"},
-    {"scenario": "gcp-gke-provider-services", "provider": "gcp", "environment": "westest-gcp"},
-    {"scenario": "gcp-gke-gcs-letsencrypt", "provider": "gcp", "environment": "westest-gcp"},
-    {"scenario": "gcp-gke-ingress-managed-cert", "provider": "gcp", "environment": "westest-gcp"},
-    {"scenario": "gcp-gke-gateway-managed-cert-regional", "provider": "gcp", "environment": "westest-gcp"},
-    {"scenario": "gcp-gke-gateway-managed-cert-global", "provider": "gcp", "environment": "westest-gcp"},
+    # GCP awaits perimeter access. The AWS sandbox blocks IAM access key creation.
+    {"scenario": "aws-eks-s3-irsa", "provider": "aws", "environment": "westest-aws"},
+    {"scenario": "aws-eks-s3-pod-identity", "provider": "aws", "environment": "westest-aws"},
 ]
 
 

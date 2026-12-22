@@ -61,7 +61,10 @@ def docker_args(root, provider, env, operator_repo=None):
         )
         write_private(root / "auth/aws/credentials", credentials)
         write_private(root / "auth/aws/config", "[profile Sandbox]\nregion = us-west-2\n")
+        # Parallel containers can share both the timestamp and PID in WESTest's run ID.
+        cluster_base = "westest-" + env["SCENARIO"].removeprefix("aws-")
         args += ["--mount", f"type=bind,src={root / 'auth/aws'},dst=/root/.aws,readonly",
+                 "--env", f"WESTEST_CLUSTER_NAME={cluster_base}",
                  "--env", "WESTEST_AWS_PROFILE=Sandbox",
                  "--env", "WESTEST_AWS_REGION=us-west-2",
                  "--env", "AWS_EC2_METADATA_DISABLED=true",

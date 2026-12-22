@@ -20,16 +20,11 @@ been validated.
 | `local-kind-proxy-auth` | Any dispatched branch | None |
 | `local-kind-proxy-tls` | Any dispatched branch | None |
 | `local-kind-operator-upgrade` | Any dispatched branch | None |
-| `gcp-gke-gcs-hmac` | `refs/heads/main` only | `westest-gcp` |
-| `gcp-gke-gcs-byob` | `refs/heads/main` only | `westest-gcp` |
-| `gcp-gke-provider-services` | `refs/heads/main` only | `westest-gcp` |
-| `gcp-gke-gcs-letsencrypt` | `refs/heads/main` only | `westest-gcp` |
-| `gcp-gke-ingress-managed-cert` | `refs/heads/main` only | `westest-gcp` |
-| `gcp-gke-gateway-managed-cert-regional` | `refs/heads/main` only | `westest-gcp` |
-| `gcp-gke-gateway-managed-cert-global` | `refs/heads/main` only | `westest-gcp` |
+| `aws-eks-s3-irsa` | `refs/heads/main` only | `westest-aws` |
+| `aws-eks-s3-pod-identity` | `refs/heads/main` only | `westest-aws` |
 
-An empty `scenario` input selects all nine local scenarios and, on main, all seven GCP
-cloud scenarios. A named scenario selects only that scenario. Unsupported names
+An empty `scenario` input selects all nine local scenarios and, on main, both AWS
+scenarios. A named scenario selects only that scenario. Unsupported names
 and attempts to select a cloud scenario on another ref fail during setup. There
 is no pull-request trigger for these provisioning tests.
 
@@ -42,15 +37,15 @@ The nightly local matrix covers external datastores, authenticated proxy egress,
 TLS-intercepting proxy CA trust alongside the baseline routing and OIDC checks.
 `local-kind-app-test-data` is not yet enabled for nightly use.
 
-AWS scenarios remain disabled. The legacy `gcp-gke-ingress-in-cluster-services`
-and `gcp-gke-gateway-in-cluster-services` scaffolds are excluded because they do
-not run end-to-end validators; the Gateway scaffold also does not deploy W&B.
+GCP scenarios are temporarily disabled for both default and named runs while
+VPC Service Controls blocks service account impersonation. The nightly build
+still uses Google Cloud to publish images and charts.
 
-Local tests use `ubuntu-latest-8-cores`, with up to five scenarios in parallel.
-Their Kind clusters need the additional CPU. Cloud tests use ordinary
-`ubuntu-latest` runners, with up to two scenarios in parallel; Kubernetes runs in
-the cloud account. A failed scenario does not cancel its siblings. Runs on the
-same ref are serialized, and a new dispatch does not cancel an active run.
+Local tests use `RUNNER_HEAVY` (default `ubuntu-latest-8-cores`), with up to five
+scenarios in parallel. Cloud tests use `RUNNER_LIGHT` (default `ubuntu-latest`),
+with up to two scenarios in parallel. A failed scenario does not cancel its
+siblings. Runs on the same ref are serialized, and a new dispatch does not cancel
+an active run.
 
 ## Container and chart versions
 
@@ -155,21 +150,22 @@ provides the recorded artifact identity; setup does not look up the Core commit.
 
 ## Cloud authentication
 
-Only the cloud test job requests `id-token: write`. Each matrix entry selects its
-GitHub environment before requesting credentials. Environments provide a place
-for deployment branch restrictions, reviewers and other protections; cloud trust
-also independently checks the main branch.
+The cloud test job requests `id-token: write` and selects its GitHub environment
+before requesting credentials. The local test job has no cloud credentials.
 
 ### AWS
 
-AWS is currently disabled in the scenario matrix. The authentication setup below
-is retained for when AWS scenarios are re-enabled.
+Both EKS scenarios validate S3 access with workload roles. One uses IAM Roles
+for Service Accounts (IRSA) and the other uses EKS Pod Identity. Neither creates
+an IAM user. WESTest keeps the control plane and application IP allowlists enabled.
+Each scenario uses its own `WESTEST_CLUSTER_NAME` prefix so simultaneous runs
+create distinct EKS clusters and related resources.
 
 `aws-actions/configure-aws-credentials` assumes
 `arn:aws:iam::770934259321:role/WestestGitHubActions` through GitHub OIDC, requesting
-a four-hour session. The AWS trust policy requires the `westest-aws` environment
-subject, the STS audience, and (after the prerequisite change is applied) the
-`refs/heads/main` ref claim.
+a four-hour session. The AWS trust policy checks the repository's `westest-aws`
+environment subject and the STS audience. The environment replaces the branch
+in the subject, so the matrix, cloud job and Docker wrapper all enforce `main`.
 
 The Docker action writes the temporary access key, secret and session token to a
 mode-0600 credentials file under the `Sandbox` profile and mounts it read-only at
@@ -184,10 +180,12 @@ WESTEST_AWS_IAM_PATH=/westest/
 WESTEST_AWS_ROLE_PERMISSIONS_BOUNDARY_ARN=arn:aws:iam::770934259321:policy/WestestWorkloadBoundary
 ```
 
-The initial IRSA scenario creates workload roles, not an IAM user. It does not
-need a user permissions boundary or a second role-assumption hop.
+The remaining AWS scenarios use static S3 credentials. Sandbox policy denies
+access key creation, so these scenarios and the benchmarks stay out of the
+matrix. They also require a bounded test user with a name ending in `-s3`.
+The Let's Encrypt scenario additionally needs public HTTP-01 access.
 
-### GCP
+### GCP (paused)
 
 `google-github-actions/auth` uses the provider
 `projects/27586067691/locations/global/workloadIdentityPools/westest-github/providers/github`
@@ -220,29 +218,24 @@ adds no required repository secret for cleanup recovery.
 
 ## First-run prerequisites and validation
 
-1. Merge and apply [core PR #59074](https://github.com/wandb/core/pull/59074), which
-   adds the independent AWS main-branch condition while keeping the environments.
-   The earlier WESTest OIDC and EBS/KMS permission changes must also be applied.
-2. Have an operator repository administrator configure `westest-aws` and
-   `westest-gcp`, restrict deployments to main, and add any desired reviewers.
-   Merely naming an environment in YAML does not configure these protections.
-3. Confirm `ubuntu-latest-8-cores` is available and the repository variable
+1. Check that the [WESTest CI role and workload boundary](https://github.com/wandb/core/tree/main/terraform/terraform-workspaces/modules/westest-ci)
+   are applied in AWS Sandbox and that the `westest-aws` GitHub environment
+   restricts deployments to main.
+2. Confirm the configured runners are available and the repository variable
    `CI_WORKLOAD_IDENTITY_PROVIDER` identifies the operator's Google provider.
-4. Merge the workflow, then dispatch the GCP scenarios on main against a known
-   published chart. Confirm OIDC login, provisioning, validators and teardown,
-   including Cloud SQL/Memorystore and all three managed-certificate paths.
-   These main-branch runs are the end-to-end authentication check;
-   local tests cannot mint the same GitHub identity.
-5. Check the cloud accounts for leftover resources, including the known etcd PVC
-   cleanup issue, before enabling the cron.
+3. After merging, dispatch each AWS scenario on main against a published chart.
+   Confirm GitHub OIDC login, EKS provisioning, S3 access and teardown for both
+   identity mechanisms. Local tests cannot mint the same GitHub identity.
+4. Check Sandbox for leftover resources, including the known etcd PVC cleanup
+   issue, before enabling the cron.
 
 For example, substitute a published chart for `$CHART_VERSION`:
 
 ```bash
 gh workflow run nightly.yaml --repo wandb/operator --ref main \
-  -f scenario=gcp-gke-gcs-hmac -f operator_version="$CHART_VERSION"
+  -f scenario=aws-eks-s3-irsa -f operator_version="$CHART_VERSION"
 gh workflow run nightly.yaml --repo wandb/operator --ref main \
-  -f scenario=gcp-gke-gateway-managed-cert-global -f operator_version="$CHART_VERSION"
+  -f scenario=aws-eks-s3-pod-identity -f operator_version="$CHART_VERSION"
 ```
 
 To test a published chart with a branch's local scenario, supply the chart
