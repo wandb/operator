@@ -61,13 +61,24 @@ def docker_args(root, provider, env, operator_repo=None):
         )
         write_private(root / "auth/aws/credentials", credentials)
         write_private(root / "auth/aws/config", "[profile Sandbox]\nregion = us-west-2\n")
+        # Parallel containers can share both the timestamp and PID in WESTest's run ID.
+        cluster_base = "westest-" + env["SCENARIO"].removeprefix("aws-")
+        if env["SCENARIO"] == "aws-eks-provider-services":
+            # Keep the run ID when WESTest truncates ElastiCache names to 40 characters.
+            cluster_base = "westest-svc"
         args += ["--mount", f"type=bind,src={root / 'auth/aws'},dst=/root/.aws,readonly",
+                 "--env", f"WESTEST_CLUSTER_NAME={cluster_base}",
                  "--env", "WESTEST_AWS_PROFILE=Sandbox",
                  "--env", "WESTEST_AWS_REGION=us-west-2",
                  "--env", "AWS_EC2_METADATA_DISABLED=true",
                  "--env", "WESTEST_AWS_IAM_PATH=/westest/",
                  "--env", "WESTEST_AWS_ROLE_PERMISSIONS_BOUNDARY_ARN="
-                 "arn:aws:iam::770934259321:policy/WestestWorkloadBoundary"]
+                 "arn:aws:iam::770934259321:policy/WestestWorkloadBoundary",
+                 "--env", "WESTEST_AWS_USER_PERMISSIONS_BOUNDARY_ARN="
+                 "arn:aws:iam::770934259321:policy/WestestTestUserBoundary"]
+        if env["SCENARIO"] == "aws-eks-alb-acm":
+            args += ["--env", "WESTEST_AWS_ROUTE53_ZONE_ID=Z0082116229WXJHRHPQGM",
+                     "--env", "WESTEST_AWS_ROUTE53_ZONE_NAME=westest-aws.wandb.ml"]
     elif provider == "gcp":
         # Preserve the refreshable external-account config, including its OIDC
         # credential_source URL and headers. A standalone access token expires.

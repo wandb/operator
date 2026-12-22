@@ -1,7 +1,7 @@
 name: Nightly WESTest
 
 # End-to-end testing of the operator via wandb/westest. Builds an operator
-# image+chart and runs local Kind scenarios, plus all seven GCP end-to-end scenarios on main.
+# image+chart and runs local Kind scenarios, plus AWS EKS scenarios on main.
 #   - schedule                    -> nightly build (2.0.0-nightly-<timestamp>)
 #   - manual (workflow_dispatch)  -> dev build (2.0.0-dev-[<tag>-]<timestamp>),
 #                                    builds main; set `dev_tag`
@@ -60,7 +60,7 @@ concurrency:
 
 env:
   # The action fixes the public WESTest repository; jobs can select only its tag.
-  WESTEST_IMAGE_TAG: "0.10.1"
+  WESTEST_IMAGE_TAG: "0.10.2"
   # Advance this reviewed baseline to a supported stable v2 release after GA.
   OPERATOR_UPGRADE_FROM_VERSION: "2.0.0-beta.8"
 
