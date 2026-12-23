@@ -251,7 +251,21 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 				return k8sClient.Get(ctx, types.NamespacedName{Name: wandbName + "-mysql-moco-init", Namespace: WandbNamespace}, job)
 			}, timeout, interval).Should(Succeed())
 
-			Expect(job.Spec.Template.Spec.Containers[0].Name).To(Equal("moco-init"))
+			podSpec := job.Spec.Template.Spec
+			Expect(podSpec.SecurityContext).NotTo(BeNil())
+			Expect(podSpec.SecurityContext.RunAsNonRoot).To(HaveValue(BeTrue()))
+			Expect(podSpec.SecurityContext.SeccompProfile).To(HaveValue(Equal(v1.SeccompProfile{
+				Type: v1.SeccompProfileTypeRuntimeDefault,
+			})))
+
+			Expect(podSpec.Containers).To(HaveLen(1))
+			container := podSpec.Containers[0]
+			Expect(container.Name).To(Equal("moco-init"))
+			Expect(container.SecurityContext).NotTo(BeNil())
+			Expect(container.SecurityContext.AllowPrivilegeEscalation).To(HaveValue(BeFalse()))
+			Expect(container.SecurityContext.Capabilities).To(HaveValue(Equal(v1.Capabilities{
+				Drop: []v1.Capability{"ALL"},
+			})))
 		})
 
 		It("Should create application components when infrastructure is ready", func() {

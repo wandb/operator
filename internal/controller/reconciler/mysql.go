@@ -423,6 +423,10 @@ func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *a
 			},
 		}
 
+		applyWorkloadSecurityProfile(&job.Spec.Template.Spec, apiv2.WorkloadSecurityProfile{
+			RunAsNonRoot: new(true),
+		})
+
 		if err := controllerutil.SetOwnerReference(wandb, job, client.Scheme()); err != nil {
 			return ctrl.Result{}, err
 		}
