@@ -26,10 +26,14 @@ The standalone internal image and chart workflows have no publishing grant.
 4. Run the chart validation commands used by CI:
 
    ```bash
-   helm dependency build deploy/operator
    ct lint --all --config deploy/ct.yaml
+   bash hack/scripts/operator-chart-deps.sh build
    helm lint --strict deploy/operator
    ```
+
+   The dependency script applies the MOCO controller security overlay to the
+   pinned upstream chart before packaging. When bumping MOCO, verify that the
+   patch still applies, or migrate to equivalent upstream chart settings.
 
 5. Merge the pull request after all required checks and approvals pass.
 6. Update the local branch and confirm it exactly matches the remote branch:

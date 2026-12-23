@@ -132,7 +132,7 @@ jobs:
           helm repo add ci-altinity https://helm.altinity.com
           helm repo add ci-victoria-metrics https://victoriametrics.github.io/helm-charts/
           helm repo add ci-grafana https://grafana.github.io/helm-charts
-          helm dependency build deploy/operator
+          bash hack/scripts/operator-chart-deps.sh build
 
       - name: Package, verify, and push operator chart
         env:
