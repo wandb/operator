@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -367,6 +368,27 @@ func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *a
 	if errors.IsNotFound(err) {
 		logger.Info("Creating MySQL init job")
 
+		labels := map[string]string{
+			"app.kubernetes.io/managed-by": "wandb-operator",
+			"app.kubernetes.io/instance":   wandb.Name,
+			"app.kubernetes.io/component":  "moco-init",
+		}
+		accountName := jobName
+		if accountName == wandb.Spec.Wandb.ServiceAccount.ServiceAccountName {
+			accountName += "-job"
+		}
+		account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: accountName, Namespace: wandb.Namespace}}
+		if _, err := controllerutil.CreateOrUpdate(ctx, client, account, func() error {
+			if account.ResourceVersion != "" && (!hasOwnerReference(account, wandb) || account.Labels["app.kubernetes.io/component"] != "moco-init") {
+				return fmt.Errorf("refusing to adopt unrelated ServiceAccount %s", account.Name)
+			}
+			account.Labels = utils.MergeMapsStringString(account.Labels, labels)
+			account.AutomountServiceAccountToken = ptr.To(false)
+			return controllerutil.SetOwnerReference(wandb, account, client.Scheme())
+		}); err != nil {
+			return ctrl.Result{}, fmt.Errorf("reconcile MySQL init ServiceAccount: %w", err)
+		}
+
 		connSecretName := fmt.Sprintf("%s-connection", specNamespacedName.Name)
 
 		// moco-writable has DDL/DML privileges on all non-system databases,
@@ -391,19 +413,15 @@ func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *a
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      jobName,
 				Namespace: wandb.Namespace,
-				Labels: map[string]string{
-					"app.kubernetes.io/managed-by": "wandb-operator",
-					"app.kubernetes.io/instance":   wandb.Name,
-					"app.kubernetes.io/component":  "moco-init",
-				},
+				Labels:    labels,
 			},
 			Spec: v1.JobSpec{
 				Template: corev1.PodTemplateSpec{
 					Spec: corev1.PodSpec{
-						// mysql-init runs before the W&B ServiceAccount exists, so set
-						// pull secrets on the pod directly rather than via the SA.
-						ImagePullSecrets: wandb.Spec.Global.ImagePullSecrets,
-						RestartPolicy:    corev1.RestartPolicyOnFailure,
+						ServiceAccountName:           account.Name,
+						AutomountServiceAccountToken: ptr.To(false),
+						ImagePullSecrets:             wandb.Spec.Global.ImagePullSecrets,
+						RestartPolicy:                corev1.RestartPolicyOnFailure,
 						Containers: []corev1.Container{
 							{
 								Name:    "moco-init",

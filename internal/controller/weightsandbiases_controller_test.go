@@ -156,7 +156,7 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 			Expect(utils.ContainsString(wandb.GetFinalizers(), "wandb.apps.wandb.com/cleanup")).Should(BeTrue())
 		})
 
-		It("Should create a MySQL init job when deployment type is moco", func() {
+		It("Should preserve existing MOCO init jobs and isolate new ones", func() {
 			By("Creating a new WeightsAndBiases v2 object with MySQL deployment type 'moco'")
 			ctx := context.Background()
 			wandbName := "test-moco-init"
@@ -181,6 +181,7 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 					ClickHouse:  map[string]apiv2.ClickHouseSpec{apiv2.DefaultInstanceName: {ManagedClickHouse: &apiv2.ManagedClickHouseSpec{}}},
 				},
 			}
+			wandb.Spec.Global.ImagePullSecrets = []v1.LocalObjectReference{{Name: "private-registry"}}
 			Expect(k8sClient.Create(ctx, wandb)).Should(Succeed())
 
 			By("Setting infra to ready")
@@ -237,21 +238,66 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 
 			Expect(k8sClient.Status().Update(ctx, wandb)).Should(Succeed())
 
-			By("Checking if Applications were NOT created yet (migrations not complete)")
 			wandbManifest, err := manifest.GetServerManifest(ctx, wandb.Spec.Wandb.ManifestRepository, wandb.Spec.Wandb.Version, nil)
 			Expect(err).Should(Succeed())
+			wandbManifest.Kafka.Topics = nil
+
+			By("Reconciling an init job created before the upgrade")
+			jobKey := types.NamespacedName{Name: wandbName + "-mysql-moco-init", Namespace: WandbNamespace}
+			legacyJob := &batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{Name: jobKey.Name, Namespace: jobKey.Namespace},
+				Spec: batchv1.JobSpec{Template: v1.PodTemplateSpec{Spec: v1.PodSpec{
+					RestartPolicy: v1.RestartPolicyOnFailure,
+					Containers:    []v1.Container{{Name: "moco-init", Image: "mysql"}},
+				}}},
+			}
+			Expect(k8sClient.Create(ctx, legacyJob)).To(Succeed())
 			_, err = v2.ReconcileWandbManifest(ctx, k8sClient, wandb, wandbManifest, telemetry.DefaultTelemetryRuntimeConfig())
 			Expect(err).Should(Succeed())
-
-			By("Checking if the MySQL init job was created")
-			// The init job is now per managed MySQL instance, named after the
-			// instance's resource name (default instance: "<cr>-mysql").
 			job := &batchv1.Job{}
-			Eventually(func() error {
-				return k8sClient.Get(ctx, types.NamespacedName{Name: wandbName + "-mysql-moco-init", Namespace: WandbNamespace}, job)
-			}, timeout, interval).Should(Succeed())
+			Expect(k8sClient.Get(ctx, jobKey, job)).To(Succeed())
+			Expect(job.ResourceVersion).To(Equal(legacyJob.ResourceVersion))
+			Expect(k8sClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
 
-			Expect(job.Spec.Template.Spec.Containers[0].Name).To(Equal("moco-init"))
+			By("Creating an init job with a dedicated account")
+			_, err = v2.ReconcileWandbManifest(ctx, k8sClient, wandb, wandbManifest, telemetry.DefaultTelemetryRuntimeConfig())
+			Expect(err).To(Succeed())
+			job = &batchv1.Job{}
+			Expect(k8sClient.Get(ctx, jobKey, job)).To(Succeed())
+
+			pod := job.Spec.Template.Spec
+			Expect(pod.ServiceAccountName).To(Equal(job.Name))
+			Expect(pod.AutomountServiceAccountToken).To(HaveValue(BeFalse()))
+			Expect(pod.ImagePullSecrets).To(Equal([]v1.LocalObjectReference{{Name: "private-registry"}}))
+			Expect(pod.Containers[0].Name).To(Equal("moco-init"))
+			Expect(pod.Containers[0].Env).To(ContainElement(v1.EnvVar{
+				Name: "MYSQL_PWD",
+				ValueFrom: &v1.EnvVarSource{SecretKeyRef: &v1.SecretKeySelector{
+					LocalObjectReference: v1.LocalObjectReference{Name: wandbName + "-mysql-connection"},
+					Key:                  "Password",
+				}},
+			}))
+
+			account := &v1.ServiceAccount{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: pod.ServiceAccountName, Namespace: job.Namespace}, account)).To(Succeed())
+			Expect(account.AutomountServiceAccountToken).To(HaveValue(BeFalse()))
+			Expect(account.OwnerReferences).To(ContainElement(HaveField("UID", wandb.UID)))
+
+			By("Recreating the init job after deletion with the same account")
+			Expect(k8sClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
+			_, err = v2.ReconcileWandbManifest(ctx, k8sClient, wandb, wandbManifest, telemetry.DefaultTelemetryRuntimeConfig())
+			Expect(err).To(Succeed())
+			retry := &batchv1.Job{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(job), retry)).To(Succeed())
+			Expect(retry.UID).NotTo(Equal(job.UID))
+			Expect(retry.Spec.Template.Spec.ServiceAccountName).To(Equal(account.Name))
+
+			By("Recording completion of the init job")
+			retry.Status.Succeeded = 1
+			Expect(k8sClient.Status().Update(ctx, retry)).To(Succeed())
+			_, err = v2.ReconcileWandbManifest(ctx, k8sClient, wandb, wandbManifest, telemetry.DefaultTelemetryRuntimeConfig())
+			Expect(err).To(Succeed())
+			Expect(wandb.Status.Wandb.MySQLInit[apiv2.DefaultInstanceName].Succeeded).To(BeTrue())
 		})
 
 		It("Should create application components when infrastructure is ready", func() {
