@@ -346,6 +346,68 @@ func runMysqlInitJob(ctx context.Context, client client.Client, wandb *apiv2.Wei
 	return consolidateResults(results), nil
 }
 
+const mysqlInitCommand = `
+set -eu
+export LC_ALL=C
+umask 077
+
+# Keep the trailing newline, if any, so validation sees the exact identifier.
+database=$(cat /var/run/mysql-connection/Database && printf '.')
+database=${database%.}
+case "$database" in
+  ''|*[!a-zA-Z0-9_]*)
+    printf '%s\n' 'Invalid MySQL database identifier' >&2
+    exit 1
+    ;;
+esac
+if [ "${#database}" -gt 64 ]; then
+  printf '%s\n' 'Invalid MySQL database identifier' >&2
+  exit 1
+fi
+
+options=$(mktemp /var/run/mysql-client/client.XXXXXX)
+trap 'rm -f "$options"' EXIT
+
+write_option() {
+  value=$(cat "/var/run/mysql-connection/$2" && printf '.')
+  printf '%s=' "$1"
+  # Encode quoted MySQL option-file values without putting secrets in argv.
+  printf '%s\n' "${value%.}" | awk '
+    BEGIN {
+      escaped["\\"] = "\\\\"
+      escaped["\""] = "\\\""
+      escaped["\r"] = "\\r"
+      escaped["\t"] = "\\t"
+      escaped["\b"] = "\\b"
+      printf "\""
+    }
+    NR > 1 { printf "\\n" }
+    {
+      for (i = 1; i <= length($0); i++) {
+        char = substr($0, i, 1)
+        printf "%s", (char in escaped ? escaped[char] : char)
+      }
+    }
+    END { print "\"" }
+  '
+}
+
+{
+  printf '[client]\n'
+  write_option host Host
+  write_option port Port
+  write_option user Username
+  write_option password Password
+} > "$options"
+
+# MySQL errors can include the connection identity.
+if ! mysql --defaults-file="$options" --no-login-paths \
+  -e "CREATE DATABASE IF NOT EXISTS \` + "`" + `${database}\` + "`" + `;" >/dev/null 2>&1; then
+  printf '%s\n' 'MySQL database initialization failed' >&2
+  exit 1
+fi
+`
+
 func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *apiv2.WeightsAndBiases, key string, spec *apiv2.ManagedMysqlSpec, mfst manifest.Manifest) (ctrl.Result, error) {
 	if wandb.Status.Wandb.MySQLInit[key].Succeeded {
 		return ctrl.Result{}, nil
@@ -369,24 +431,6 @@ func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *a
 
 		connSecretName := fmt.Sprintf("%s-connection", specNamespacedName.Name)
 
-		// moco-writable has DDL/DML privileges on all non-system databases,
-		// so CREATE DATABASE works. The Oracle-era CREATE USER + GRANT steps
-		// are unnecessary — wandb connects directly as the secret's Username.
-		mysqlCmd := `mysql -h "$MYSQL_HOST" -P "$MYSQL_PORT" -u "$MYSQL_USER" -p"$MYSQL_PWD" ` +
-			`-e "CREATE DATABASE IF NOT EXISTS $MYSQL_DB;"`
-
-		envFromConn := func(name, key string) corev1.EnvVar {
-			return corev1.EnvVar{
-				Name: name,
-				ValueFrom: &corev1.EnvVarSource{
-					SecretKeyRef: &corev1.SecretKeySelector{
-						LocalObjectReference: corev1.LocalObjectReference{Name: connSecretName},
-						Key:                  key,
-					},
-				},
-			}
-		}
-
 		job = &v1.Job{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      jobName,
@@ -404,17 +448,37 @@ func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *a
 						// pull secrets on the pod directly rather than via the SA.
 						ImagePullSecrets: wandb.Spec.Global.ImagePullSecrets,
 						RestartPolicy:    corev1.RestartPolicyOnFailure,
+						Volumes: []corev1.Volume{
+							{
+								Name: "mysql-connection",
+								VolumeSource: corev1.VolumeSource{
+									Secret: &corev1.SecretVolumeSource{
+										SecretName: connSecretName,
+										Items: []corev1.KeyToPath{
+											{Key: "Host", Path: "Host"},
+											{Key: "Port", Path: "Port"},
+											{Key: "Username", Path: "Username"},
+											{Key: "Password", Path: "Password"},
+											{Key: "Database", Path: "Database"},
+										},
+									},
+								},
+							},
+							{
+								Name: "mysql-client",
+								VolumeSource: corev1.VolumeSource{
+									EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory},
+								},
+							},
+						},
 						Containers: []corev1.Container{
 							{
 								Name:    "moco-init",
 								Image:   moco.MocoMySQLImage(mysqlManifestConfig(mfst, key).Images["mysql"], wandb.Spec.Global.ImageRegistry),
-								Command: []string{"/bin/sh", "-c", mysqlCmd},
-								Env: []corev1.EnvVar{
-									envFromConn("MYSQL_HOST", "Host"),
-									envFromConn("MYSQL_PORT", "Port"),
-									envFromConn("MYSQL_USER", "Username"),
-									envFromConn("MYSQL_PWD", "Password"),
-									envFromConn("MYSQL_DB", "Database"),
+								Command: []string{"/bin/sh", "-c", mysqlInitCommand},
+								VolumeMounts: []corev1.VolumeMount{
+									{Name: "mysql-connection", MountPath: "/var/run/mysql-connection", ReadOnly: true},
+									{Name: "mysql-client", MountPath: "/var/run/mysql-client"},
 								},
 							},
 						},

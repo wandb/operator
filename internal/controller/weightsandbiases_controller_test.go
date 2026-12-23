@@ -251,7 +251,30 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 				return k8sClient.Get(ctx, types.NamespacedName{Name: wandbName + "-mysql-moco-init", Namespace: WandbNamespace}, job)
 			}, timeout, interval).Should(Succeed())
 
-			Expect(job.Spec.Template.Spec.Containers[0].Name).To(Equal("moco-init"))
+			podSpec := job.Spec.Template.Spec
+			Expect(podSpec.Containers).To(HaveLen(1))
+			container := podSpec.Containers[0]
+			Expect(container.Name).To(Equal("moco-init"))
+			Expect(container.Env).To(BeEmpty())
+			Expect(container.EnvFrom).To(BeEmpty())
+			Expect(container.VolumeMounts).To(ConsistOf(
+				v1.VolumeMount{Name: "mysql-connection", MountPath: "/var/run/mysql-connection", ReadOnly: true},
+				v1.VolumeMount{Name: "mysql-client", MountPath: "/var/run/mysql-client"},
+			))
+			Expect(podSpec.Volumes).To(HaveLen(2))
+			Expect(podSpec.Volumes[0].Name).To(Equal("mysql-connection"))
+			connection := podSpec.Volumes[0].Secret
+			Expect(connection).NotTo(BeNil())
+			Expect(connection.SecretName).To(Equal(wandbName + "-mysql-connection"))
+			Expect(connection.Items).To(ConsistOf(
+				v1.KeyToPath{Key: "Host", Path: "Host"},
+				v1.KeyToPath{Key: "Port", Path: "Port"},
+				v1.KeyToPath{Key: "Username", Path: "Username"},
+				v1.KeyToPath{Key: "Password", Path: "Password"},
+				v1.KeyToPath{Key: "Database", Path: "Database"},
+			))
+			Expect(podSpec.Volumes[1].Name).To(Equal("mysql-client"))
+			Expect(podSpec.Volumes[1].EmptyDir).To(Equal(&v1.EmptyDirVolumeSource{Medium: v1.StorageMediumMemory}))
 		})
 
 		It("Should create application components when infrastructure is ready", func() {
