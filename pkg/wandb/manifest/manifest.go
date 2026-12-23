@@ -136,6 +136,9 @@ type ImageRef struct {
 	Repository string `yaml:"repository"`
 	Tag        string `yaml:"tag,omitempty"`
 	Digest     string `yaml:"digest,omitempty"`
+	// UpstreamDigest pins direct pulls. Mirrors may store a single platform
+	// under the same tag. An explicit Digest always applies to both registries.
+	UpstreamDigest string `yaml:"upstreamDigest,omitempty"`
 }
 
 func (img ImageRef) GetImage(registry string) string {
@@ -156,9 +159,18 @@ func (img ImageRef) GetImage(registry string) string {
 		image = registry + "/" + wandbImage
 	}
 
+	// Older manifests can embed the tag in Repository. A registry port
+	// precedes the last slash, while a tag follows it.
+	embeddedTag := strings.LastIndex(repository, ":") > strings.LastIndex(repository, "/")
 	switch {
 	case img.Digest != "":
 		return image + "@" + img.Digest
+	case img.UpstreamDigest != "" && strings.Contains(repository, "@"):
+		return image
+	case img.UpstreamDigest != "" && (registry == "" || (img.Tag == "" && !embeddedTag)):
+		return image + "@" + img.UpstreamDigest
+	case img.UpstreamDigest != "" && embeddedTag:
+		return image
 	case img.Tag != "":
 		return image + ":" + img.Tag
 	default:
