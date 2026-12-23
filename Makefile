@@ -68,7 +68,7 @@ generate-seaweedfs: controller-gen ## Regenerate DeepCopy methods for the vendor
 
 .PHONY: generate-vendored
 generate-vendored: ## Regenerate CRDs from the operator's Helm chart dependencies.
-	@helm dependency update deploy/operator >/dev/null
+	@bash hack/scripts/operator-chart-deps.sh update >/dev/null
 	@tar -xzOf deploy/operator/charts/moco-*.tgz moco/templates/generated/crds/moco_crds.yaml | \
 		sed -e '/^{{/d' \
 		    -e "s|: '{{ .Release.Service }}'|: Helm|g" \

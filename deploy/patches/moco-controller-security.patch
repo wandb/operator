@@ -1,0 +1,22 @@
+--- moco/templates/deployment.yaml
++++ moco/templates/deployment.yaml
+@@ -73,7 +73,9 @@
+           {{- end }}
+           securityContext:
+             allowPrivilegeEscalation: false
+             readOnlyRootFilesystem: true
++            capabilities:
++              drop: ["ALL"]
+           volumeMounts:
+             - mountPath: /tmp/k8s-webhook-server/serving-certs
+               name: cert
+@@ -85,7 +87,9 @@
+       priorityClassName: {{ quote . }}
+       {{- end }}
+       securityContext:
+         runAsNonRoot: true
++        seccompProfile:
++          type: RuntimeDefault
+       serviceAccountName: moco-controller-manager
+       terminationGracePeriodSeconds: 10
+       {{- with .Values.imagePullSecrets }}

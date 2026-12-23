@@ -640,8 +640,10 @@ if GRAFANA_PLUGINS_ENABLED:
 
 local_resource(
     "Operator-Chart-Deps",
-    "helm dependency build ./deploy/operator --skip-refresh",
+    "bash hack/scripts/operator-chart-deps.sh build --skip-refresh",
     deps=[
+        "hack/scripts/operator-chart-deps.sh",
+        "deploy/patches/moco-controller-security.patch",
         "deploy/operator/Chart.yaml",
         "deploy/operator/Chart.lock",
         "deploy/telemetry/Chart.yaml",
