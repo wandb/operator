@@ -233,6 +233,11 @@ Without a version, kind uses its default image. An existing cluster is reused on
 if its nodes match the requested minor or exact patch version; the script does
 not recreate mismatched clusters automatically.
 
+For Operator v2 development with Tilt, use `./hack/scripts/setup_kind.sh` when
+creating a cluster with metrics-server. The script installs metrics-server
+with the Kind-specific kubelet TLS flag and a Pod-level `RuntimeDefault`
+seccomp profile.
+
 #### Install Tilt
 
 [Tilt](https://tilt.dev/) is a tool for local development of Kubernetes applications. Install `tilt`:

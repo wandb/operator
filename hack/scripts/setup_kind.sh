@@ -148,6 +148,9 @@ echo "$KIND_CONFIG" | kind "${KIND_CREATE_ARGS[@]}"
 echo "Kind cluster '$CLUSTER_NAME' created successfully with $WORKER_NODES worker nodes"
 
 echo "Installing Kubernetes Metrics Server..."
-kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.9.2/components.yaml
 kubectl patch -n kube-system deployment metrics-server --type=json \
   -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+# Merge the profile to preserve other security settings and clear any Localhost profile.
+kubectl patch -n kube-system deployment metrics-server --type=merge \
+  -p '{"spec":{"template":{"spec":{"securityContext":{"seccompProfile":{"type":"RuntimeDefault","localhostProfile":null}}}}}}'
