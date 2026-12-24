@@ -33,14 +33,14 @@ class ApplicationReleaseTests(unittest.TestCase):
         return json.dumps({"tags": tags}).encode(), headers
 
     def test_selects_highest_stable_server_version_not_tag_order(self):
-        tags = ["0.9.9", "0.85.1", "0.86.0-rc.1", "0.86.0-beta.1", "0.86.0-daily.123",
-                "0.86.0-pre.123", "latest", "buildcache", "v10.0.0", "0.85.0", "00.99.0"]
+        tags = ["0.9.9", "0.85.1", "0.86.3-rc.1", "0.86.3-beta.1", "0.86.3-daily.123",
+                "0.86.3-pre.123", "latest", "buildcache", "v10.0.0", "0.85.0", "00.99.0"]
         self.assertEqual(app_release.select_version(tags), "0.85.1")
         self.assertEqual(app_release.select_version(tags, "0.85.0"), "0.85.0")
 
     def test_manual_override_must_be_a_published_stable_release(self):
-        for version in ["0.85.2", "0.86.0-rc.1", "0.86.0-beta.1", "0.86.0-daily.1",
-                        "0.86.0-pre.1", "latest", "v0.85.1", "0.85.1+build", "00.85.1", "0.85.1\n"]:
+        for version in ["0.85.2", "0.86.3-rc.1", "0.86.3-beta.1", "0.86.3-daily.1",
+                        "0.86.3-pre.1", "latest", "v0.85.1", "0.85.1+build", "00.85.1", "0.85.1\n"]:
             with self.subTest(version=version), self.assertRaisesRegex(ValueError, "stable"):
                 app_release.select_version(["0.85.1"], version)
 
@@ -54,7 +54,7 @@ class ApplicationReleaseTests(unittest.TestCase):
         digest = "sha256:" + hashlib.sha256(body).hexdigest()
         next_page = f"{app_release.REGISTRY_API}/tags/list?n=1000&last=0.85.0"
         responses = [self.tag_page(["0.85.0"], Link=f'<{next_page}>; rel="next"'),
-                     self.tag_page(["0.85.1", "0.9.9", "0.86.0-rc.1"]),
+                     self.tag_page(["0.85.1", "0.9.9", "0.86.3-rc.1"]),
                      (body, {"Docker-Content-Digest": digest})]
         with patch.object(app_release, "fetch", side_effect=responses) as fetch:
             self.assertEqual(app_release.resolve(), {
@@ -522,8 +522,8 @@ class RunnerTests(unittest.TestCase):
                 self.assertIn(self.env["APP_MANIFEST_DIGEST"], step_summary.read_text())
 
     def test_runner_rejects_prerelease_apps_and_missing_release_metadata_before_docker(self):
-        for key, value in [("APP_VERSION", ""), ("APP_VERSION", "0.86.0-rc.1"),
-                           ("APP_VERSION", "0.86.0-beta.1"), ("APP_VERSION", "0.86.0-daily.1"),
+        for key, value in [("APP_VERSION", ""), ("APP_VERSION", "0.86.3-rc.1"),
+                           ("APP_VERSION", "0.86.3-beta.1"), ("APP_VERSION", "0.86.3-daily.1"),
                            ("APP_MANIFEST_DIGEST", "")]:
             with self.subTest(key=key, value=value):
                 env = dict(self.env, **{key: value})

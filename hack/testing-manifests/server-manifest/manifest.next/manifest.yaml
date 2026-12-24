@@ -596,7 +596,7 @@ applications:
       - runtimeTmp
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/anaconda2
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     containers:
       - name: anaconda2
         ports:
@@ -651,7 +651,7 @@ applications:
             type: mysql
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/megabinary
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     containers:
       - name: api
         args:
@@ -700,7 +700,7 @@ applications:
       - runtimeTmp
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/megabinary
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     containers:
       - name: executor
         args:
@@ -723,7 +723,7 @@ applications:
       - runtimeTmp
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/megabinary
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     securityProfile:
       runAsNonRoot: true
       readOnlyRootFilesystem: true
@@ -744,7 +744,7 @@ applications:
       - runtimeTmp
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/megabinary
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     containers:
       - name: filestream
     securityProfile:
@@ -770,7 +770,7 @@ applications:
         value: "$(KAFKA_URL)/$(KAFKA_RUNS_V2_TOPIC_NAME)?consumer_group_id=flat-run-fields-updater"
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/megabinary
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     containers:
       - name: flat-run-fields-updater
     securityProfile:
@@ -780,7 +780,7 @@ applications:
     name: frontend
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/frontend-nginx
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     commonEnvs:
       - frontend
     env:
@@ -876,7 +876,7 @@ applications:
         value: "memory://"
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/megabinary
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     containers:
       - name: glue
     securityProfile:
@@ -902,7 +902,7 @@ applications:
         value: "$(KAFKA_URL)/$(KAFKA_RUNS_V2_TOPIC_NAME)?consumer_group_id=metric-observer"
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/megabinary
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     containers:
       - name: metric-observer
     securityProfile:
@@ -925,7 +925,7 @@ applications:
       - runtimeTmp
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/megabinary
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     containers:
       - name: parquet
         ports:
@@ -950,7 +950,7 @@ applications:
     name: weave
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/weave-python
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     commonEnvs:
       - runtimePaths
       - pythonRuntimePaths
@@ -1010,7 +1010,7 @@ applications:
     name: weave-trace
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/weave-trace
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     commonEnvs:
       - clickhouse
       - kafka
@@ -1062,7 +1062,7 @@ applications:
     name: weave-trace-worker
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/weave-trace
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     env:
       - name: DD_TRACE_ENABLED
         value: "false"
@@ -1088,7 +1088,7 @@ applications:
     legacyKey: weave-evaluate-model-worker
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/weave-trace
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     env:
       - name: DD_TRACE_ENABLED
         value: "false"
@@ -1114,7 +1114,7 @@ migrations:
   gorilla:
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/megabinary
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     args:
       - "migrate"
       - "--db=$(GORILLA_METADATA_STORE)"
@@ -1136,7 +1136,7 @@ migrations:
   internal-signer:
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/megabinary
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     args:
       - "secret-generation-job"
     env:
@@ -1162,7 +1162,7 @@ migrations:
   weave-trace:
     image:
       repository: us-docker.pkg.dev/wandb-production/public/wandb/weave-trace
-      tag: 0.86.0-rc.1792428318
+      tag: 0.87.0-daily.44
     args:
       - python
       - migrator.py
