@@ -1,3 +1,4 @@
+# Size keys must match the operator-v2 WeightsAndBiases spec.size enum.
 bucket:
   default:
     sizing:
@@ -65,7 +66,7 @@ bucket:
           limits:
             cpu: 8
             memory: 32Gi
-      2xlarge:
+      xxlarge:
         replicas: 3
         copies: 2
         volumeSize: 200Gi
@@ -138,7 +139,7 @@ clickhouse:
           limits:
             cpu: 8
             memory: 32Gi
-      2xlarge:
+      xxlarge:
         shards: 4
         replicas: 3
         volumeSize: 200Gi
@@ -215,7 +216,7 @@ clickhouseKeeper:
           limits:
             cpu: 2
             memory: 4Gi
-      2xlarge:
+      xxlarge:
         replicas: 3
         volumeSize: 20Gi
         resources:
@@ -287,7 +288,7 @@ kafka:
         limits:
           cpu: 8
           memory: 30Gi
-    2xlarge:
+    xxlarge:
       replicas: 6
       volumeSize: 10Gi
       replicationFactor: 1
@@ -354,7 +355,7 @@ mysql:
           limits:
             cpu: 15
             memory: 60Gi
-      2xlarge:
+      xxlarge:
         replicas: 3
         volumeSize: 2Ti
         resources:
@@ -425,7 +426,7 @@ redis:
           limits:
             cpu: 8
             memory: 30Gi
-      2xlarge:
+      xxlarge:
         shards: 4
         replicas: 3
         volumeSize: 256Gi
@@ -504,7 +505,7 @@ applications:
             enabled: true
             maxReplicas: 6
             minReplicas: 4
-      2xlarge:
+      xxlarge:
         resources:
           limits:
             cpu: "8"
@@ -584,7 +585,7 @@ applications:
             enabled: true
             maxReplicas: 12
             minReplicas: 6
-      2xlarge:
+      xxlarge:
         resources:
           limits:
             cpu: "16"
@@ -664,7 +665,7 @@ applications:
             enabled: true
             maxReplicas: 16
             minReplicas: 8
-      2xlarge:
+      xxlarge:
         resources:
           limits:
             cpu: "16"
@@ -744,7 +745,7 @@ applications:
             enabled: true
             maxReplicas: 2
             minReplicas: 1
-      2xlarge:
+      xxlarge:
         resources:
           limits:
             cpu: "8"
@@ -824,7 +825,7 @@ applications:
             enabled: true
             maxReplicas: 4
             minReplicas: 2
-      2xlarge:
+      xxlarge:
         resources:
           limits:
             cpu: "8"
@@ -904,7 +905,7 @@ applications:
             enabled: true
             maxReplicas: 4
             minReplicas: 2
-      2xlarge:
+      xxlarge:
         resources:
           limits:
             cpu: "8"
@@ -984,7 +985,7 @@ applications:
             enabled: true
             maxReplicas: 3
             minReplicas: 2
-      2xlarge:
+      xxlarge:
         resources:
           limits:
             cpu: "8"
@@ -1039,7 +1040,7 @@ applications:
           requests:
             cpu: "16"
             memory: 48Gi
-      2xlarge:
+      xxlarge:
         resources:
           limits:
             cpu: "30"
@@ -1114,7 +1115,7 @@ applications:
             enabled: true
             maxReplicas: 4
             minReplicas: 2
-      2xlarge:
+      xxlarge:
         resources:
           limits:
             cpu: "8"
@@ -1194,7 +1195,7 @@ applications:
             enabled: true
             maxReplicas: 6
             minReplicas: 4
-      2xlarge:
+      xxlarge:
         resources:
           limits:
             cpu: "16"
@@ -1274,7 +1275,7 @@ applications:
             enabled: true
             maxReplicas: 5
             minReplicas: 2
-      2xlarge:
+      xxlarge:
         resources:
           limits:
             cpu: "16"
@@ -1354,7 +1355,7 @@ applications:
             enabled: true
             maxReplicas: 15
             minReplicas: 5
-      2xlarge:
+      xxlarge:
         resources:
           limits:
             cpu: "1"
@@ -1434,7 +1435,7 @@ applications:
             enabled: true
             maxReplicas: 15
             minReplicas: 2
-      2xlarge:
+      xxlarge:
         resources:
           limits:
             cpu: "1"
@@ -1514,7 +1515,7 @@ applications:
             enabled: true
             maxReplicas: 15
             minReplicas: 2
-      2xlarge:
+      xxlarge:
         resources:
           limits:
             cpu: "3"
