@@ -49,9 +49,11 @@ manifest can use both forms for distinct Secrets, but duplicate logical names
 or resulting Kubernetes names are rejected before writes. New `secrets` lists
 are combined across manifest files; the legacy merge behavior is unchanged.
 
-The local `0.86.0` manifest uses the unified declaration for its two
-operator-generated values and its signer-populated Secret. Published manifests
-must require an operator version supporting `secrets` before migrating to it.
+The published `0.86.3` manifest uses `generatedSecrets` for `session-key` and
+`weave-worker-auth`. The local `manifest.next` fixture uses the unified `secrets`
+declaration for those values and the signer-populated `wandb-internal-signer`
+Secret. Published manifests must require an operator version supporting
+`secrets` before migrating to it.
 
 Removing a declaration does not immediately delete its Secret. Reconciled Secrets
 are tracked with a manifest-Secret label, so cleanup also covers declarations
