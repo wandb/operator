@@ -19,8 +19,6 @@ package reconciler
 import (
 	"context"
 	"fmt"
-	"reflect"
-	"sort"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -29,14 +27,15 @@ import (
 
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/logx"
+	"github.com/wandb/operator/pkg/legacypending"
 )
 
 // Legacy env vars promoted into typed v2 fields at reconcile. v1 users set these
 // as raw pod env; conversion carries them verbatim into legacyOverrides, and this
 // step maps the ones we model into typed fields, then drops them.
 const (
-	envClickHouseReplicated        = "WF_CLICKHOUSE_REPLICATED"
-	envClickHouseReplicatedCluster = "WF_CLICKHOUSE_REPLICATED_CLUSTER"
+	envClickHouseReplicated        = legacypending.ClickHouseReplicatedEnv
+	envClickHouseReplicatedCluster = legacypending.ClickHouseReplicatedClusterEnv
 
 	// Data keys inside the operator-owned <cr>-clickhouse-converted Secret.
 	convertedClickHouseReplicatedKey = "replicated"
@@ -130,55 +129,10 @@ func mapLegacyEnvToCR(ctx context.Context, c ctrlClient.Client, w *apiv2.Weights
 func resolveLegacyEnv(m legacyEnvMapping, overrides map[string]apiv2.LegacyOverrides) (corev1.EnvVar, bool, error) {
 	switch m.scope {
 	case scopeDatastore:
-		return resolveDatastoreEnv(overrides, m.env)
+		return legacypending.ResolveDatastoreEnv(overrides, m.env)
 	default:
 		return corev1.EnvVar{}, false, fmt.Errorf("legacy env %q: unsupported mapping scope %d", m.env, m.scope)
 	}
-}
-
-// resolveDatastoreEnv finds one env var across legacyOverrides sections and
-// returns the winning EnvVar (Value or ValueFrom): per-app beats "global"; apps
-// that disagree are an error. Agreement compares the whole body, so a literal and
-// a secretKeyRef for the same var are a genuine conflict.
-func resolveDatastoreEnv(overrides map[string]apiv2.LegacyOverrides, name string) (corev1.EnvVar, bool, error) {
-	var globalEnv corev1.EnvVar
-	var globalSet bool
-	var appEnv corev1.EnvVar
-	var appSet bool
-	var appSrc string
-	for _, key := range sortedLegacyKeys(overrides) {
-		for _, e := range overrides[key].Env {
-			if e.Name != name || (e.Value == "" && e.ValueFrom == nil) {
-				continue
-			}
-			if key == apiv2.LegacyOverridesGlobalKey {
-				if !globalSet {
-					globalEnv, globalSet = e, true
-				}
-				continue
-			}
-			if appSet && !sameEnvBody(e, appEnv) {
-				return corev1.EnvVar{}, false, fmt.Errorf(
-					"legacyOverrides: %s at %q conflicts with %q; ClickHouse replication is a "+
-						"property of the datastore, so every application must agree",
-					name, appSrc, key)
-			}
-			appEnv, appSet, appSrc = e, true, key
-		}
-	}
-	switch {
-	case appSet:
-		return appEnv, true, nil
-	case globalSet:
-		return globalEnv, true, nil
-	default:
-		return corev1.EnvVar{}, false, nil
-	}
-}
-
-// sameEnvBody compares the payload (not the name) of two EnvVars.
-func sameEnvBody(a, b corev1.EnvVar) bool {
-	return a.Value == b.Value && reflect.DeepEqual(a.ValueFrom, b.ValueFrom)
 }
 
 // externalClickHouseSelector maps a resolved env var into an external
@@ -257,13 +211,4 @@ func removeLegacyEnv(w *apiv2.WeightsAndBiases, name string) bool {
 		w.Spec.Wandb.LegacyOverrides = nil
 	}
 	return removed
-}
-
-func sortedLegacyKeys(m map[string]apiv2.LegacyOverrides) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
