@@ -5,6 +5,15 @@ published from an annotated `v2.x.y` or `v2.x.y-<prerelease>` tag. A single
 workflow publishes the operator image and Helm chart from the same commit, then
 creates the matching GitHub Release.
 
+## Registry access
+
+The [GAR action](../.github/actions/setup-gar/action.yml) uses GitHub OIDC
+and the repository variable `CI_WORKLOAD_IDENTITY_PROVIDER`. Core manages
+[direct grants](https://github.com/wandb/core/tree/main/terraform/ci/global)
+for the operator. Only v2 tag releases and the [nightly build](nightly-westest-testing.md)
+called by the nightly workflow on `main` can write to `wandb-production/public`.
+The standalone internal image and chart workflows have no publishing grant.
+
 ## Tagged release
 
 1. Open a release pull request against `main`.

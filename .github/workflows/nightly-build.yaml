@@ -8,13 +8,8 @@ name: Nightly Build (reusable)
 on:
   workflow_call:
     inputs:
-      ref:
-        description: "Git ref to build (blank = the caller's checkout ref)."
-        type: string
-        required: false
-        default: ""
       channel:
-        description: "Version channel: nightly (scheduled) or dev (manual/branch)."
+        description: "Version channel: nightly (scheduled) or dev (manual by default)."
         type: string
         required: false
         default: "nightly"
@@ -46,12 +41,17 @@ jobs:
       image_tag: ${{ steps.version.outputs.image_tag }}
       chart_version: ${{ steps.version.outputs.chart_version }}
     steps:
+      - name: Check publishing ref
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Nightly builds can publish only from main. Set operator_version to test an existing chart on this ref."
+          exit 1
+
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
-          ref: ${{ inputs.ref }}
 
       - name: Derive version
         id: version
@@ -100,21 +100,10 @@ jobs:
         with:
           version: v3.19.0
 
-      - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
-
-      - id: auth
-        name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      - name: Set up Artifact Registry
+        uses: ./.github/actions/setup-gar
         with:
-          create_credentials_file: "true"
-          token_format: access_token
-          project_id: wandb-production
-          workload_identity_provider: ${{ secrets.CI_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.CI_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
-
-      - name: Authorize Docker for Artifact Registry
-        run: gcloud auth configure-docker us-docker.pkg.dev --quiet
+          provider: ${{ vars.CI_WORKLOAD_IDENTITY_PROVIDER }}
 
       - name: Bake image tag into chart values
         env:
