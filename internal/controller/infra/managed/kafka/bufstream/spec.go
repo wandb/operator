@@ -42,6 +42,9 @@ const (
 // BufstreamImage resolves the Bufstream broker image from the manifest, falling
 // back to the hardcoded default when the manifest does not supply one.
 func BufstreamImage(img manifest.ImageRef, globalImageRegistry string) string {
+	if img == (manifest.ImageRef{}) && globalImageRegistry != "" {
+		return globalImageRegistry + "/" + defaultBufstreamTaggedImage
+	}
 	return resolveImage(img, globalImageRegistry, defaultBufstreamImage)
 }
 

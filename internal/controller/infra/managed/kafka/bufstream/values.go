@@ -9,7 +9,8 @@ const (
 	// defaultBufstreamImage is the Bufstream broker image. Brokers are stateless;
 	// all data lives in object storage and metadata in etcd. Buf publishes images
 	// to this public OCI registry (Docker Hub mirrors are no longer maintained).
-	defaultBufstreamImage = "us-docker.pkg.dev/buf-images-1/buf/images/bufstream:0.4.15"
+	defaultBufstreamTaggedImage = "us-docker.pkg.dev/buf-images-1/buf/images/bufstream:0.4.15"
+	defaultBufstreamImage       = defaultBufstreamTaggedImage + "@sha256:91dd4e9d49865b28862942dc0a1c7f8c592e10fa1cb2600ab32bfc6d993ad8b5"
 
 	// defaultEtcdImage is the metadata store image. Uses the official upstream
 	// etcd image, which is configured via native ETCD_* environment variables.
