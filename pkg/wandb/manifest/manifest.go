@@ -295,6 +295,9 @@ type EnvSource struct {
 	Proto string `yaml:"proto,omitempty"`
 	Path  string `yaml:"path,omitempty"`
 	Port  string `yaml:"port,omitempty"`
+	// PreferredName selects a MySQL instance when it is explicitly configured.
+	// Name retains the fallback for operators that do not recognize this field.
+	PreferredName string `yaml:"preferredName,omitempty"`
 }
 
 // ServiceSpec represents an optional Service definition for an application

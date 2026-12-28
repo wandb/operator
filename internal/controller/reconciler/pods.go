@@ -227,10 +227,11 @@ func resolveEnvvars(ctx context.Context, client ctrlClient.Client, wandb *v2.Wei
 					addSecretComponent(sel, idx)
 				}
 			case "mysql":
-				// MySQL connection URL as a secret ref. src.Name selects the
-				// instance, falling back to the default instance when empty or
-				// when the named instance has no status yet.
 				status, ok := v2.ResolveInstance(wandb.Status.MySQLStatus, src.Name)
+				if _, configured := wandb.Spec.MySQL[src.PreferredName]; src.PreferredName != "" && configured {
+					// A configured instance may hold different data. Only use its own connection.
+					status, ok = wandb.Status.MySQLStatus[src.PreferredName]
+				}
 				if !ok {
 					continue
 				}
