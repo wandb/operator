@@ -563,3 +563,34 @@ func TestTelemetryChartSkipsNodesProxyRBACWhenKubeletScrapesOff(t *testing.T) {
 	mustNotContain(t, output, "name: kubelet-volume-stats")
 	mustNotContain(t, output, "vmagent-nodes-proxy")
 }
+
+func TestTelemetryChartDirectKubeletScrapes(t *testing.T) {
+	output := runHelmTemplate(t,
+		"--values", filepath.Join(operatorChartPath, "profiles", "telemetry-full.yaml"),
+		"--show-only", "charts/telemetry/templates/telemetry-scrapes.yaml",
+		"--set", "telemetry.scrape.kubeletDirect=true",
+	)
+	mustNotContain(t, output, "nodes/proxy")
+	mustNotContain(t, output, "vmagent-nodes-proxy")
+	mustNotContain(t, output, "/proxy/metrics")
+	mustNotContain(t, output, "kubernetes.default.svc:443")
+	mustContain(t, output, "regex: kubelet_volume_stats_(available|capacity|used)_bytes")
+	var paths []string
+	for _, doc := range strings.Split(output, "\n---\n") {
+		if !strings.Contains(doc, "kind: VMNodeScrape") {
+			continue
+		}
+		mustContain(t, doc, "scheme: https")
+		mustContain(t, doc, "caFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
+		mustContain(t, doc, "bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token")
+		mustNotContain(t, doc, "insecureSkipVerify: true")
+		mustNotContain(t, doc, "targetLabel: __address__")
+		mustContain(t, doc, "regex: __meta_kubernetes_node_label_(.+)")
+		for _, line := range strings.Split(doc, "\n") {
+			if path, ok := strings.CutPrefix(strings.TrimSpace(line), "replacement: "); ok {
+				paths = append(paths, path)
+			}
+		}
+	}
+	require.ElementsMatch(t, []string{"/metrics", "/metrics/cadvisor"}, paths)
+}
