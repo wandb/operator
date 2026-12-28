@@ -278,6 +278,8 @@ telemetry:
       runAsNonRoot: true
   scrape:
     enabled: true
+    # Requires reachable kubelets with serving certificates trusted by the service account CA.
+    kubeletDirect: false
     kubeletCadvisor: true
     kubeletVolumeStats: true
     operators: true

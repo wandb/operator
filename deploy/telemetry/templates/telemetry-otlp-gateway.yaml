@@ -130,6 +130,17 @@ metadata:
 immutable: true
 {{ $configData }}
 ---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "telemetry.otlpGatewayName" . }}
+  namespace: {{ include "telemetry.namespace" . }}
+  labels:
+    app.kubernetes.io/name: {{ include "telemetry.otlpGatewayName" . }}
+    app.kubernetes.io/component: telemetry
+    app.kubernetes.io/part-of: wandb
+automountServiceAccountToken: false
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -151,6 +162,8 @@ spec:
         app.kubernetes.io/component: telemetry
         app.kubernetes.io/part-of: wandb
     spec:
+      serviceAccountName: {{ include "telemetry.otlpGatewayName" . }}
+      automountServiceAccountToken: false
       {{- with include "telemetry.imagePullSecrets" . }}
       imagePullSecrets:
         {{- . | nindent 8 }}
@@ -284,6 +297,17 @@ data:
           processors: [batch]
           exporters: [otlphttp]
 ---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "telemetry.logAgentName" . }}
+  namespace: {{ include "telemetry.namespace" . }}
+  labels:
+    app.kubernetes.io/name: {{ include "telemetry.logAgentName" . }}
+    app.kubernetes.io/component: telemetry
+    app.kubernetes.io/part-of: wandb
+automountServiceAccountToken: false
+---
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -304,6 +328,10 @@ spec:
         app.kubernetes.io/component: telemetry
         app.kubernetes.io/part-of: wandb
     spec:
+      serviceAccountName: {{ include "telemetry.logAgentName" . }}
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       automountServiceAccountToken: false
       {{- with include "telemetry.imagePullSecrets" . }}
       imagePullSecrets:

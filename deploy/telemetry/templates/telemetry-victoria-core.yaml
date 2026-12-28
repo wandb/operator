@@ -1,3 +1,4 @@
+{{- /* Strict security applies to the generated main containers and VMAgent reload helpers. */ -}}
 {{- if eq (include "telemetry.stackEnabled" .) "true" }}
 ---
 apiVersion: operator.victoriametrics.com/v1beta1
@@ -9,6 +10,8 @@ metadata:
     app.kubernetes.io/component: telemetry
     app.kubernetes.io/part-of: wandb
 spec:
+  useStrictSecurity: true
+  disableAutomountServiceAccountToken: true
   {{- with include "telemetry.imagePullSecrets" . }}
   imagePullSecrets:
     {{- . | nindent 4 }}
@@ -30,6 +33,7 @@ metadata:
     app.kubernetes.io/component: telemetry
     app.kubernetes.io/part-of: wandb
 spec:
+  useStrictSecurity: true
   {{- with include "telemetry.imagePullSecrets" . }}
   imagePullSecrets:
     {{- . | nindent 4 }}
@@ -51,6 +55,8 @@ metadata:
     app.kubernetes.io/component: telemetry
     app.kubernetes.io/part-of: wandb
 spec:
+  useStrictSecurity: true
+  disableAutomountServiceAccountToken: true
   {{- with include "telemetry.imagePullSecrets" . }}
   imagePullSecrets:
     {{- . | nindent 4 }}
@@ -69,6 +75,8 @@ metadata:
     app.kubernetes.io/component: telemetry
     app.kubernetes.io/part-of: wandb
 spec:
+  useStrictSecurity: true
+  disableAutomountServiceAccountToken: true
   {{- with include "telemetry.imagePullSecrets" . }}
   imagePullSecrets:
     {{- . | nindent 4 }}

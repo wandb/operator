@@ -200,10 +200,12 @@ func buildWatchtowerApplication(wandb *apiv2.WeightsAndBiases, authService strin
 			},
 			PodTemplate: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
-					ServiceAccountName: watchtowerServiceAccountName(wandb),
-					SecurityContext:    resolvePodSecurityContext(apiv2.WorkloadSecurityProfile{}),
-					Affinity:           wandb.Spec.Affinity,
-					Tolerations:        watchtowerTolerations(wandb),
+					ServiceAccountName:           watchtowerServiceAccountName(wandb),
+					AutomountServiceAccountToken: ptr.To(false),
+					Volumes:                      []corev1.Volume{watchtowerAPIVolume()},
+					SecurityContext:              nonRootPodSecurityContext(),
+					Affinity:                     wandb.Spec.Affinity,
+					Tolerations:                  watchtowerTolerations(wandb),
 					Containers: []corev1.Container{
 						{
 							Name:            watchtowerComponent,
@@ -211,8 +213,13 @@ func buildWatchtowerApplication(wandb *apiv2.WeightsAndBiases, authService strin
 							Command:         []string{"/watchtower"},
 							Args:            []string{"--port", fmt.Sprintf("%d", watchtowerContainerPort)},
 							SecurityContext: resolveContainerSecurityContext(apiv2.WorkloadSecurityProfile{}),
-							Env:             watchtowerEnv(wandb, authService, basePath),
-							Resources:       watchtowerResources(),
+							VolumeMounts: []corev1.VolumeMount{{
+								Name:      "kube-api-access",
+								MountPath: "/var/run/secrets/kubernetes.io/serviceaccount",
+								ReadOnly:  true,
+							}},
+							Env:       watchtowerEnv(wandb, authService, basePath),
+							Resources: watchtowerResources(),
 							Ports: []corev1.ContainerPort{{
 								Name:          watchtowerPortName,
 								ContainerPort: watchtowerContainerPort,
@@ -249,6 +256,30 @@ func buildWatchtowerApplication(wandb *apiv2.WeightsAndBiases, authService strin
 	}
 
 	return app
+}
+
+// InClusterConfig reads the token and CA here. Mount the whole projection so kubelet can rotate the token.
+func watchtowerAPIVolume() corev1.Volume {
+	return corev1.Volume{
+		Name: "kube-api-access",
+		VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+			Sources: []corev1.VolumeProjection{
+				{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+					Path: "token", ExpirationSeconds: ptr.To(int64(3600)),
+				}},
+				{ConfigMap: &corev1.ConfigMapProjection{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "kube-root-ca.crt"},
+					Items:                []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}},
+				}},
+				{DownwardAPI: &corev1.DownwardAPIProjection{
+					Items: []corev1.DownwardAPIVolumeFile{{
+						Path:     "namespace",
+						FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.namespace"},
+					}},
+				}},
+			},
+		}},
+	}
 }
 
 // watchtowerEnv is the operator's side of the contract with the Watchtower
@@ -465,9 +496,7 @@ func reconcileWatchtowerServiceAccount(ctx context.Context, c ctrlClient.Client,
 	}
 	_, err := controllerruntime.CreateOrUpdate(ctx, c, serviceAccount, func() error {
 		serviceAccount.Labels = utils.MergeMapsStringString(serviceAccount.Labels, watchtowerLabels(wandb))
-		// Watchtower talks to the Kubernetes API with this token, so unlike the
-		// W&B application pods it must have one mounted.
-		serviceAccount.AutomountServiceAccountToken = ptr.To(true)
+		serviceAccount.AutomountServiceAccountToken = ptr.To(false)
 		return controllerutil.SetControllerReference(wandb, serviceAccount, c.Scheme())
 	})
 	if err != nil {
@@ -514,7 +543,7 @@ func reconcileWatchtowerRBAC(ctx context.Context, c ctrlClient.Client, wandb *ap
 		//
 		// Reading Secrets is required for normal operation (license, connection
 		// material). Writing them is opt-in — see secretWritesEnvVar for why.
-		secretVerbs := []string{"get", "list", "watch"}
+		secretVerbs := []string{"get", "list"}
 		if os.Getenv(secretWritesEnvVar) != "" {
 			secretVerbs = append(secretVerbs, "create", "update", "patch", "delete")
 		}
