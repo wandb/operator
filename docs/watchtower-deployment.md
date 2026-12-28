@@ -68,7 +68,7 @@ holding an admin credential, so turning it on is an explicit decision.
 |----------|------|-------|
 | `Application` | `<cr>-watchtower` | `Kind: Deployment`, `replicas: 1`, labelled `weightsandbiases.apps.wandb.com/component=watchtower` so manifest-driven pruning skips it |
 | `Service` | `<cr>-watchtower` | ClusterIP `8080`, derived from the Application by the application controller |
-| `ServiceAccount` | `<cr>-watchtower` | Token automounted — unlike the W&B app pods, Watchtower calls the Kubernetes API |
+| `ServiceAccount` | `<cr>-watchtower` | Automount disabled. The Watchtower pod projects a rotating API token, the cluster CA, and its namespace. |
 | `Secret` | `<cr>-watchtower-auth` | The fallback admin password (see Authentication) |
 | `Role` / `RoleBinding` | `<cr>-watchtower` | Namespaced reads |
 | `ClusterRole` / `ClusterRoleBinding` | `<namespace>-<cr>-watchtower` | Cluster-wide reads plus `weightsandbiases` `update`/`patch` |
