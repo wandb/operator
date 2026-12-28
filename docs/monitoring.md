@@ -87,6 +87,16 @@ with mounted PVCs that report volume stats, also compare
 and `kubelet_volume_stats_used_bytes` by namespace and claim. If a target
 fails or series disappear, restore `kubeletDirect=false` while investigating.
 
+## Private registry pull secrets
+
+The OTLP gateway, log agent and MySQL init job run under their own service
+accounts, not the namespace's `default` account. They no longer inherit image
+pull secrets attached to `default`. Configure pull secrets explicitly: the
+telemetry pods render them through the chart's `telemetry.imagePullSecrets`
+helper, and the MySQL init job uses `spec.global.imagePullSecrets` from the
+W&B resource. If your registry credentials exist only on the `default`
+service account, add them to this configuration before upgrading.
+
 ## Upgrading Grafana in full mode
 
 Upgrade the W&B Helm chart and its matching W&B operator image together. The
