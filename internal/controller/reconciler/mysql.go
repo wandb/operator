@@ -419,7 +419,9 @@ func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *a
 		}
 
 		security := nonRootPodSecurityContext()
-		security.FSGroup = ptr.To(int64(mococonstants.ContainerGID))
+		if !utils.IsOpenShift() {
+			security.FSGroup = ptr.To(int64(mococonstants.ContainerGID))
+		}
 		job = &v1.Job{
 			ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: wandb.Namespace, Labels: labels},
 			Spec: v1.JobSpec{
