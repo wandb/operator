@@ -159,7 +159,7 @@ func inferState_MySQLCustomResourceType(ctx context.Context, condition metav1.Co
 		result = common.HealthyState
 	}
 	if condition.Status == metav1.ConditionFalse {
-		if condition.Reason == common.PendingCreateReason {
+		if condition.Reason == common.PendingCreateReason || condition.Reason == common.PendingUpdateReason {
 			result = common.PendingState
 		}
 		if condition.Reason == common.PendingDeleteReason {
@@ -197,7 +197,7 @@ func inferState_MySQLReportedReadyType(ctx context.Context, condition metav1.Con
 	}
 	if condition.Status == metav1.ConditionFalse {
 		switch condition.Reason {
-		case "Pending", "Progressing", "Initializing":
+		case "Pending", "Progressing", "Initializing", common.RolloutInProgressReason:
 			result = common.PendingState
 		case "Error", "Failed":
 			result = common.ErrorState

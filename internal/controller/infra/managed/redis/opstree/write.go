@@ -42,7 +42,7 @@ func WriteState(
 	nsnBuilder := createNsNameBuilder(specNamespacedName)
 
 	results = append(results, writeStandaloneState(ctx, cl, nsnBuilder, standaloneDesired)...)
-	results = append(results, writeSentinelState(ctx, cl, nsnBuilder, sentinelDesired)...)
+	results = append(results, writeSentinelState(ctx, cl, nsnBuilder, sentinelDesired, replicationDesired)...)
 	results = append(results, writeReplicationState(ctx, cl, nsnBuilder, replicationDesired)...)
 
 	if len(wandbLabels) > 0 {
@@ -234,32 +234,7 @@ func writeStandaloneState(
 		})
 	}
 
-	switch action {
-	case common.CreateAction:
-		result = append(result, metav1.Condition{
-			Type:   RedisStandaloneCustomResourceType,
-			Status: metav1.ConditionFalse,
-			Reason: common.PendingCreateReason,
-		})
-	case common.DeleteAction:
-		result = append(result, metav1.Condition{
-			Type:   RedisStandaloneCustomResourceType,
-			Status: metav1.ConditionFalse,
-			Reason: common.PendingDeleteReason,
-		})
-	case common.UpdateAction, common.UnchangedAction:
-		result = append(result, metav1.Condition{
-			Type:   RedisStandaloneCustomResourceType,
-			Status: metav1.ConditionTrue,
-			Reason: common.ResourceExistsReason,
-		})
-	case common.NoAction:
-		result = append(result, metav1.Condition{
-			Type:   RedisStandaloneCustomResourceType,
-			Status: metav1.ConditionFalse,
-			Reason: common.NoResourceReason,
-		})
-	}
+	result = append(result, common.CrudActionCondition(RedisStandaloneCustomResourceType, action))
 
 	return result
 }
@@ -269,6 +244,7 @@ func writeSentinelState(
 	cl client.Client,
 	nsnBuilder *NsNameBuilder,
 	sentinelDesired *redissentinelv1beta2.RedisSentinel,
+	replicationDesired *redisreplicationv1beta2.RedisReplication,
 ) []metav1.Condition {
 	var sentinelActual = &redissentinelv1beta2.RedisSentinel{}
 
@@ -295,6 +271,24 @@ func writeSentinelState(
 
 	result := make([]metav1.Condition, 0)
 
+	if sentinelDesired != nil {
+		if err := stampReplicationTopology(ctx, cl, sentinelDesired, replicationDesired); err != nil {
+			result = append(result, metav1.Condition{
+				Type:   common.ReconciledType,
+				Status: metav1.ConditionFalse,
+				Reason: common.ApiErrorReason,
+			})
+		}
+		// CrudResource stays quiet about updates that leave the generation alone.
+		if fingerprint := sentinelDesired.Annotations[ReplicationTopologyAnnotation]; sentinelActual != nil &&
+			fingerprint != "" && fingerprint != sentinelActual.Annotations[ReplicationTopologyAnnotation] {
+			logx.GetSlog(ctx).Info(
+				"Redis replication pods changed, nudging redis-operator to re-run SENTINEL MONITOR",
+				"namespace", sentinelDesired.Namespace, "name", sentinelDesired.Name,
+			)
+		}
+	}
+
 	action, err := common.CrudResource(ctx, cl, sentinelDesired, sentinelActual)
 	if err != nil {
 		result = append(result, metav1.Condition{
@@ -304,32 +298,7 @@ func writeSentinelState(
 		})
 	}
 
-	switch action {
-	case common.CreateAction:
-		result = append(result, metav1.Condition{
-			Type:   RedisSentinelCustomResourceType,
-			Status: metav1.ConditionFalse,
-			Reason: common.PendingCreateReason,
-		})
-	case common.DeleteAction:
-		result = append(result, metav1.Condition{
-			Type:   RedisSentinelCustomResourceType,
-			Status: metav1.ConditionFalse,
-			Reason: common.PendingDeleteReason,
-		})
-	case common.UpdateAction, common.UnchangedAction:
-		result = append(result, metav1.Condition{
-			Type:   RedisSentinelCustomResourceType,
-			Status: metav1.ConditionTrue,
-			Reason: common.ResourceExistsReason,
-		})
-	case common.NoAction:
-		result = append(result, metav1.Condition{
-			Type:   RedisSentinelCustomResourceType,
-			Status: metav1.ConditionFalse,
-			Reason: common.NoResourceReason,
-		})
-	}
+	result = append(result, common.CrudActionCondition(RedisSentinelCustomResourceType, action))
 
 	return result
 }
@@ -374,32 +343,7 @@ func writeReplicationState(
 		})
 	}
 
-	switch action {
-	case common.CreateAction:
-		result = append(result, metav1.Condition{
-			Type:   RedisReplicationCustomResourceType,
-			Status: metav1.ConditionFalse,
-			Reason: common.PendingCreateReason,
-		})
-	case common.DeleteAction:
-		result = append(result, metav1.Condition{
-			Type:   RedisReplicationCustomResourceType,
-			Status: metav1.ConditionFalse,
-			Reason: common.PendingDeleteReason,
-		})
-	case common.UpdateAction, common.UnchangedAction:
-		result = append(result, metav1.Condition{
-			Type:   RedisReplicationCustomResourceType,
-			Status: metav1.ConditionTrue,
-			Reason: common.ResourceExistsReason,
-		})
-	case common.NoAction:
-		result = append(result, metav1.Condition{
-			Type:   RedisReplicationCustomResourceType,
-			Status: metav1.ConditionFalse,
-			Reason: common.NoResourceReason,
-		})
-	}
+	result = append(result, common.CrudActionCondition(RedisReplicationCustomResourceType, action))
 
 	return result
 }

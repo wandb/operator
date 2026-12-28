@@ -51,11 +51,16 @@ func GetResource[T client.Object](
 type CrudAction string
 
 const (
-	NoAction        = ""
-	CreateAction    = "Create"
-	UpdateAction    = "Update"
-	UnchangedAction = "Unchanged"
-	DeleteAction    = "Delete"
+	NoAction     = ""
+	CreateAction = "Create"
+	UpdateAction = "Update"
+	// NormalizedUpdateAction is an update the apiserver absorbed without bumping
+	// metadata.generation: it touched only metadata, or our rendered spec differed
+	// from the stored one only by server-side defaulting. Either way the vendor
+	// operator has nothing new to roll out.
+	NormalizedUpdateAction = "NormalizedUpdate"
+	UnchangedAction        = "Unchanged"
+	DeleteAction           = "Delete"
 )
 
 // CrudResource is a generic function that gets a resource, and creates it if not found, or updates it if it exists.
@@ -74,7 +79,15 @@ func CrudResource[T client.Object](ctx context.Context, c client.Client, desired
 		} else {
 			action = UpdateAction
 			prepareResourceUpdate(desired, actual)
+			previousGeneration := actual.GetGeneration()
 			err = c.Update(ctx, desired)
+			// Defaulted CRs (MySQLCluster, RedisSentinel, Application, ...) never
+			// deep-equal what we render, so this branch runs every reconcile. Only a
+			// generation bump means the spec actually changed. Generation 0 means the
+			// kind does not track it (Secrets, fake clients): keep the plain Update.
+			if err == nil && previousGeneration != 0 && desired.GetGeneration() == previousGeneration {
+				action = NormalizedUpdateAction
+			}
 		}
 	}
 	if !actualExists && desiredExists {
@@ -85,7 +98,7 @@ func CrudResource[T client.Object](ctx context.Context, c client.Client, desired
 		action = DeleteAction
 		err = c.Delete(ctx, actual)
 	}
-	if action != NoAction && action != UnchangedAction {
+	if action != NoAction && action != UnchangedAction && action != NormalizedUpdateAction {
 		if desiredExists {
 			log.Info(string(action), "namespace", desired.GetNamespace(), "name", desired.GetName())
 		} else if actualExists {
@@ -96,6 +109,25 @@ func CrudResource[T client.Object](ctx context.Context, c client.Client, desired
 		log.Error("error on crud resource", logx.ErrAttr(err), "action", action)
 	}
 	return action, err
+}
+
+// CrudActionCondition maps the outcome of CrudResource onto the resource's
+// existence condition. A content update is reported as pending rather than
+// existing: the vendor operator has not yet rolled the new spec out, so readiness
+// derived from the (old) workloads would otherwise be trusted for one cycle.
+func CrudActionCondition(conditionType string, action CrudAction) metav1.Condition {
+	switch action {
+	case CreateAction:
+		return metav1.Condition{Type: conditionType, Status: metav1.ConditionFalse, Reason: PendingCreateReason}
+	case UpdateAction:
+		return metav1.Condition{Type: conditionType, Status: metav1.ConditionFalse, Reason: PendingUpdateReason}
+	case DeleteAction:
+		return metav1.Condition{Type: conditionType, Status: metav1.ConditionFalse, Reason: PendingDeleteReason}
+	case NormalizedUpdateAction, UnchangedAction:
+		return metav1.Condition{Type: conditionType, Status: metav1.ConditionTrue, Reason: ResourceExistsReason}
+	default:
+		return metav1.Condition{Type: conditionType, Status: metav1.ConditionFalse, Reason: NoResourceReason}
+	}
 }
 
 func resourceManagedFieldsEqual(desired, actual client.Object) bool {

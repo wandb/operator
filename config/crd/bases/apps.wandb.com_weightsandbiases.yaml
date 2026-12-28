@@ -7533,6 +7533,9 @@ spec:
                                 type: object
                             type: object
                           type: object
+                        observedGeneration:
+                          format: int64
+                          type: integer
                         ready:
                           type: boolean
                         rolloutStatus:

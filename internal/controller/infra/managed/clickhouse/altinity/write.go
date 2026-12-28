@@ -96,10 +96,21 @@ func writeClickHouseInstallation(
 		},
 	}
 
+	spec := desired.Spec
+	spec.TaskID = nil
+	taskID, err := keeper.SpecTaskID(spec)
+	if err != nil {
+		logx.GetSlog(ctx).Error("failed to derive the clickhouse task id", logx.ErrAttr(err))
+		return []metav1.Condition{
+			{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.ControllerErrorReason, Message: err.Error()},
+		}
+	}
+	spec.TaskID = taskID
+
 	op, err := common.WriteOwnedFields(ctx, cl, obj,
 		func(o *chiv1.ClickHouseInstallation) {
 			applyOwnedMetadata(o, desired)
-			o.Spec = desired.Spec
+			o.Spec = spec
 		},
 		clickHouseOwnedEqual,
 	)
@@ -134,10 +145,13 @@ func applyOwnedMetadata(obj, desired metav1.Object) {
 }
 
 // customResourceConditionForOp maps a create-or-update result to the resource's
-// existence condition (created => pending, updated/unchanged => exists).
+// existence condition (created/updated => pending, unchanged => exists).
 func customResourceConditionForOp(conditionType string, op controllerutil.OperationResult) metav1.Condition {
-	if op == controllerutil.OperationResultCreated {
+	switch op {
+	case controllerutil.OperationResultCreated:
 		return metav1.Condition{Type: conditionType, Status: metav1.ConditionFalse, Reason: common.PendingCreateReason}
+	case controllerutil.OperationResultUpdated:
+		return metav1.Condition{Type: conditionType, Status: metav1.ConditionFalse, Reason: common.PendingUpdateReason}
 	}
 	return metav1.Condition{Type: conditionType, Status: metav1.ConditionTrue, Reason: common.ResourceExistsReason}
 }

@@ -103,6 +103,11 @@ type HTTPRouteTemplateSpec struct {
 
 // ApplicationStatus defines the observed state of Application.
 type ApplicationStatus struct {
+	// ObservedGeneration is the Application generation this status describes.
+	// Ready says nothing about a newer spec until it catches up.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
 	Ready             bool                                         `json:"ready"`
 	CronJobStatuses   map[string]batchv1.CronJobStatus             `json:"cronJobStatuses,omitempty"`
 	DeploymentStatus  *v1.DeploymentStatus                         `json:"deploymentStatus,omitempty"`

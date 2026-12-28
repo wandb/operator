@@ -130,15 +130,30 @@ func ReadState(
 			})
 		}
 
-		conditions = append(conditions, computeMySQLReportedReadyCondition(ctx, actual)...)
+		rolloutBlocker, err := ctrlcommon.StatefulSetRolloutBlocker(ctx, k8sClient, actual.Namespace, StatefulSetName(actual.Name))
+		if err != nil {
+			return []metav1.Condition{ctrlcommon.ApiErrorCondition(MySQLReportedReadyType)}, nil
+		}
+		conditions = append(conditions, computeMySQLReportedReadyCondition(ctx, actual, rolloutBlocker)...)
 	}
 
 	return conditions, connection
 }
 
-func computeMySQLReportedReadyCondition(_ context.Context, clusterCR *mocov1beta2.MySQLCluster) []metav1.Condition {
+// computeMySQLReportedReadyCondition trusts MOCO's Healthy condition only once
+// MOCO has observed the current cluster generation and the StatefulSet has
+// rolled; Healthy lags a spec change and would otherwise report the old fleet.
+func computeMySQLReportedReadyCondition(
+	_ context.Context, clusterCR *mocov1beta2.MySQLCluster, rolloutBlocker string,
+) []metav1.Condition {
 	if clusterCR == nil {
 		return []metav1.Condition{}
+	}
+	if clusterCR.Status.ReconcileInfo.Generation < clusterCR.Generation {
+		rolloutBlocker = fmt.Sprintf("moco has not reconciled generation %d (observed %d)", clusterCR.Generation, clusterCR.Status.ReconcileInfo.Generation)
+	}
+	if rolloutBlocker != "" {
+		return []metav1.Condition{ctrlcommon.RolloutInProgressCondition(MySQLReportedReadyType, rolloutBlocker)}
 	}
 	for _, c := range clusterCR.Status.Conditions {
 		if c.Type == "Healthy" && c.Status == metav1.ConditionTrue {
@@ -146,5 +161,4 @@ func computeMySQLReportedReadyCondition(_ context.Context, clusterCR *mocov1beta
 		}
 	}
 	return []metav1.Condition{{Type: MySQLReportedReadyType, Status: metav1.ConditionFalse, Reason: "NotReady"}}
-
 }

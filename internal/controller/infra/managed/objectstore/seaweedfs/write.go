@@ -73,31 +73,17 @@ func WriteState(
 		return result, nil
 	}
 
-	switch action {
-	case common.CreateAction:
-		result = append(result, metav1.Condition{
-			Type:   SeaweedCustomResourceType,
-			Status: metav1.ConditionFalse,
-			Reason: common.PendingCreateReason,
-		})
-	case common.DeleteAction:
-		result = append(result, metav1.Condition{
-			Type:   SeaweedCustomResourceType,
-			Status: metav1.ConditionFalse,
-			Reason: common.PendingDeleteReason,
-		})
-	case common.UpdateAction, common.UnchangedAction:
-		result = append(result, metav1.Condition{
-			Type:   SeaweedCustomResourceType,
-			Status: metav1.ConditionTrue,
-			Reason: common.ResourceExistsReason,
-		})
-	case common.NoAction:
-		result = append(result, metav1.Condition{
-			Type:   SeaweedCustomResourceType,
-			Status: metav1.ConditionFalse,
-			Reason: common.NoResourceReason,
-		})
+	result = append(result, common.CrudActionCondition(SeaweedCustomResourceType, action))
+
+	if desiredCr != nil {
+		if err := common.GrowStatefulSetClaims(ctx, kubeClient, desiredCr.Namespace, claimTargets(desiredCr)...); err != nil {
+			logx.GetSlog(ctx).Error("failed to grow SeaweedFS volume claims", logx.ErrAttr(err))
+			result = append(result, metav1.Condition{
+				Type:   common.ReconciledType,
+				Status: metav1.ConditionFalse,
+				Reason: common.ApiErrorReason,
+			})
+		}
 	}
 
 	connInfo, err := writeSeaweedS3Config(

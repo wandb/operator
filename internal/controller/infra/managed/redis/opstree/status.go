@@ -19,6 +19,10 @@ const (
 	RedisReplicationCustomResourceType = "RedisReplicationCustomResource"
 	RedisConnectionInfoType            = "RedisConnectionInfo"
 	RedisReportedReadyType             = "RedisReportedReady"
+	// RedisVolumeCapacityType reports whether every data volume holds the
+	// storage the spec asks for. It does not feed the infra state: a
+	// StorageClass that cannot expand must not take a healthy Redis down.
+	RedisVolumeCapacityType = "RedisVolumeCapacity"
 )
 
 func ComputeStatus(
@@ -72,6 +76,13 @@ func applyDefaultConditions(conditions []metav1.Condition) []metav1.Condition {
 			Reason: common.NoResourceReason,
 		})
 	}
+	if !common.ContainsType(conditions, RedisVolumeCapacityType) {
+		conditions = append(conditions, metav1.Condition{
+			Type:   RedisVolumeCapacityType,
+			Status: metav1.ConditionUnknown,
+			Reason: common.NoResourceReason,
+		})
+	}
 
 	return conditions
 }
@@ -84,7 +95,7 @@ func inferInfraState(
 	if !enabled {
 		return common.UnavailableState, nil
 	}
-	var events []corev1.Event
+	events := common.UnsupportedVolumeExpansionEvents(conditions, RedisVolumeCapacityType, "RedisVolumeExpansionUnsupported")
 	impliedStates := make(map[string]string, len(conditions))
 
 	impliedStates = inferStateFromCondition(ctx, RedisStandaloneCustomResourceType, impliedStates, conditions)
@@ -167,7 +178,7 @@ func inferState_RedisStandaloneCustomResourceType(ctx context.Context, condition
 		result = common.HealthyState
 	}
 	if condition.Status == metav1.ConditionFalse {
-		if condition.Reason == common.PendingCreateReason {
+		if condition.Reason == common.PendingCreateReason || condition.Reason == common.PendingUpdateReason {
 			result = common.PendingState
 		}
 		if condition.Reason == common.PendingDeleteReason {
@@ -188,7 +199,7 @@ func inferState_RedisSentinelCustomResourceType(ctx context.Context, condition m
 		result = common.HealthyState
 	}
 	if condition.Status == metav1.ConditionFalse {
-		if condition.Reason == common.PendingCreateReason {
+		if condition.Reason == common.PendingCreateReason || condition.Reason == common.PendingUpdateReason {
 			result = common.PendingState
 		}
 		if condition.Reason == common.PendingDeleteReason {
@@ -209,7 +220,7 @@ func inferState_RedisReplicationCustomResourceType(ctx context.Context, conditio
 		result = common.HealthyState
 	}
 	if condition.Status == metav1.ConditionFalse {
-		if condition.Reason == common.PendingCreateReason {
+		if condition.Reason == common.PendingCreateReason || condition.Reason == common.PendingUpdateReason {
 			result = common.PendingState
 		}
 		if condition.Reason == common.PendingDeleteReason {
@@ -246,9 +257,12 @@ func inferState_RedisReportedReadyType(ctx context.Context, condition metav1.Con
 		result = common.HealthyState
 	}
 	if condition.Status == metav1.ConditionFalse {
-		if condition.Reason == "degraded" {
+		switch condition.Reason {
+		case "degraded":
 			result = common.DegradedState
-		} else {
+		case common.RolloutInProgressReason, SentinelMasterUnverifiedReason:
+			result = common.PendingState
+		default:
 			result = common.UnavailableState
 		}
 	}

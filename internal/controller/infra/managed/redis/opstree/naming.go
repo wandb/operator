@@ -75,6 +75,12 @@ func (n *NsNameBuilder) ReplicationNsName() types.NamespacedName {
 	}
 }
 
+// SentinelStatefulSetName is the upstream name of the sentinel StatefulSet. The
+// standalone and replication StatefulSets are named after their CRs.
+func (n *NsNameBuilder) SentinelStatefulSetName() string {
+	return fmt.Sprintf("%s-sentinel", n.SentinelName())
+}
+
 func (n *NsNameBuilder) ConnectionName() string {
 	return fmt.Sprintf("%s-connection", n.SpecName())
 }
@@ -89,4 +95,11 @@ func (n *NsNameBuilder) ConnectionNsName() types.NamespacedName {
 // Internal function for backward compatibility within the package
 func createNsNameBuilder(baseNsName types.NamespacedName) *NsNameBuilder {
 	return CreateNsNameBuilder(baseNsName)
+}
+
+// StatefulSetNames lists every StatefulSet the opstree operator can create for
+// a managed Redis spec name, across standalone and sentinel mode.
+func StatefulSetNames(specName string) []string {
+	n := createNsNameBuilder(types.NamespacedName{Name: specName})
+	return []string{n.StandaloneName(), n.ReplicationName(), n.SentinelStatefulSetName()}
 }
