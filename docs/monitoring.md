@@ -203,8 +203,6 @@ For a fresh test cluster, add these entries to the `SETTINGS` dictionary in
 `tilt-settings.star`, replacing existing keys where necessary.
 
 ```python
-"kindClusterName": "kubelet-direct",
-"allowedContexts": ["kind-kubelet-direct"],
 "observabilityMode": "full",
 "kubeletDirect": True,
 ```
@@ -226,9 +224,9 @@ kubectl get csr
 tilt up
 ```
 
-Reusing a cluster skips certificate setup. Choose a new cluster name if
-your existing kubelets use self-signed certificates. If bootstrap times
-out, compare pending requests with `kubectl get nodes -o wide` and inspect
+Reusing a cluster skips certificate setup. If your kubelets use self-signed
+certificates, use a fresh cluster for this test. If bootstrap times out,
+compare pending requests with `kubectl get nodes -o wide` and inspect
 each request with `kubectl describe csr <name>`. Later certificate rotations
 also require separate review.
 
@@ -255,7 +253,7 @@ to create SubjectAccessReviews. It does not require a local port forward.
 
 ```sh
 tilt logs Telemetry-Verify-Kubelet
-go run ./hack/tilt/verifykubelet --context kind-kubelet-direct --namespace wandb
+go run ./hack/tilt/verifykubelet --context "$(kubectl config current-context)"
 ```
 
 Kind's default hostPath volumes may have no volume statistics. The verifier
