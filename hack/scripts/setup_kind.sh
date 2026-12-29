@@ -11,6 +11,9 @@ WORKER_NODES defaults to 0. Without VERSION, kind chooses its default image.
 VERSION accepts 1.35, 1.35.2, or v1.35.2; a minor version selects patch 0
 when creating a cluster. The corresponding kindest/node image must exist.
 
+New clusters bootstrap kubelet serving certificates. Setup verifies and
+approves the initial requests only for nodes in the new cluster.
+
 Examples:
   setup_kind.sh --kubernetes-version 1.35
   setup_kind.sh 2 --kubernetes-version 1.36
@@ -123,8 +126,17 @@ if kind get clusters | grep -q "^$CLUSTER_NAME$"; then
     exit 0
 fi
 
+if ! command -v go >/dev/null 2>&1; then
+    echo "Error: go is required to verify kubelet serving certificates" >&2
+    exit 1
+fi
+
 KIND_CONFIG="kind: Cluster
-apiVersion: kind.x-k8s.io/v1alpha4"
+apiVersion: kind.x-k8s.io/v1alpha4
+kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    serverTLSBootstrap: true"
 
 if [[ "$WORKER_NODES" -gt 0 ]]; then
     KIND_CONFIG+=$'\nnodes:\n- role: control-plane'
@@ -147,10 +159,12 @@ echo "$KIND_CONFIG" | kind "${KIND_CREATE_ARGS[@]}"
 
 echo "Kind cluster '$CLUSTER_NAME' created successfully with $WORKER_NODES worker nodes"
 
+echo "Waiting for verified kubelet serving certificates..."
+kind get kubeconfig --name "$CLUSTER_NAME" | go run ./hack/tilt/kindcerts "$CLUSTER_NAME" "$WORKER_NODES"
+
 echo "Installing Kubernetes Metrics Server..."
-kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
-kubectl patch -n kube-system deployment metrics-server --type=json \
+kubectl --context "kind-$CLUSTER_NAME" apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+kubectl --context "kind-$CLUSTER_NAME" patch -n kube-system deployment metrics-server --type=json \
   -p '[
-    {"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"},
     {"op":"add","path":"/spec/template/spec/securityContext/seccompProfile","value":{"type":"RuntimeDefault"}}
   ]'
