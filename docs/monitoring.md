@@ -197,6 +197,70 @@ Tilt exposes endpoints for:
 - VictoriaLogs
 - VictoriaTraces
 
+### Direct kubelet scraping on Kind
+
+For a fresh test cluster, add these entries to the `SETTINGS` dictionary in
+`tilt-settings.star`, replacing existing keys where necessary.
+
+```python
+"observabilityMode": "full",
+"kubeletDirect": True,
+```
+
+The [direct scraping prerequisites](#scraping-kubelets-without-node-proxy-access)
+also apply in `forward` mode, which additionally requires a Helm value for
+`telemetry.forwarding.otlp.endpoint`. Use `full` for the local test below.
+
+When creating a cluster, `setup_kind.sh` enables
+[kubelet serving certificate bootstrap](https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-certs/#kubelet-serving-certs).
+It verifies the requester, signature, subject, usages and addresses of
+serving requests for the expected Kind nodes. It waits up to two minutes
+for issuance and leaves unrelated requests untouched. Setup switches your
+kubectl context.
+
+```sh
+./hack/scripts/setup_kind.sh
+kubectl get csr
+tilt up
+```
+
+Reusing a cluster skips certificate setup. If your kubelets use self-signed
+certificates, use a fresh cluster for this test. If bootstrap times out,
+compare pending requests with `kubectl get nodes -o wide` and inspect
+each request with `kubectl describe csr <name>`. Later certificate rotations
+also require separate review.
+
+### Recurring checks in Tilt
+
+With telemetry enabled and `kubeletDirect` set to `True`, Tilt runs
+**Telemetry-Verify-Kubelet** every 60 seconds. Open its
+[VMagent targets link](http://localhost:8429/targets) to inspect individual
+scrapes. The resource waits for its first successful check. After that,
+three consecutive failures mark it unready. A successful check restores
+readiness.
+
+The verifier expects Tilt's single VMagent pod. For every node it checks
+both targets against the node's internal IP on HTTPS port 10250, requires
+a successful scrape within two scrape intervals and checks CPU and memory
+series in VictoriaMetrics. It also checks the VMNodeScrape CA settings,
+the absence of the chart's proxy role and binding, and the VMagent service
+account's effective permissions. It requires `get` on `nodes/metrics` and
+rejects `get` or `create` on `nodes/proxy`.
+
+To inspect the probe logs or run the check once, use the following commands.
+The standalone check uses Kubernetes service proxies and needs permission
+to create SubjectAccessReviews. It does not require a local port forward.
+
+```sh
+tilt logs Telemetry-Verify-Kubelet
+go run ./hack/tilt/verifykubelet --context "$(kubectl config current-context)"
+```
+
+Kind's default hostPath volumes may have no volume statistics. The verifier
+warns when `kubelet_volume_stats_available_bytes` is absent. Add
+`--require-volume-stats` to the standalone command to require at least one
+series when testing a storage driver that reports volume usage.
+
 ## Manifest `source.type=telemetry`
 
 The resolved operator-managed telemetry status is published on

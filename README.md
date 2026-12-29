@@ -229,6 +229,11 @@ Alternatively, you can use the provided scripts to manage the kind cluster.
 ./hack/scripts/teardown_kind.sh
 ```
 
+For new clusters, the script uses Go to verify and approve the initial
+[kubelet serving certificate requests](docs/monitoring.md#direct-kubelet-scraping-on-kind)
+so Metrics Server can verify kubelet TLS. Reusing a cluster leaves its
+certificates and pending requests unchanged.
+
 The optional version selects a `kindest/node` image; `1.35` selects `v1.35.0`.
 Use an image supported by your installed [kind release](https://github.com/kubernetes-sigs/kind/releases).
 Without a version, kind uses its default image. An existing cluster is reused only

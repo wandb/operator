@@ -53,6 +53,7 @@ settings = {
 
     # off, full, forward.
     "observabilityMode": "off",
+    "kubeletDirect": False,
 
     "logFormat": "pretty",  # pretty, text, json
 
@@ -381,6 +382,9 @@ def build_operator_values(telemetry_namespace):
                 "grafana": grafana_enabled,
             },
             "namespace": telemetry_namespace,
+            "scrape": {
+                "kubeletDirect": as_bool(settings.get("kubeletDirect")),
+            },
         },
     }
 
@@ -1068,6 +1072,28 @@ if as_bool(settings.get("includeCR")):
             },
             labels=[GROUP_WANDB_APP],
         )
+
+if settings.get("observabilityMode") != "off" and as_bool(settings.get("kubeletDirect")):
+    local_resource(
+        "Telemetry-Verify-Kubelet",
+        cmd="go build -o bin/verifykubelet ./hack/tilt/verifykubelet",
+        deps=["hack/tilt/verifykubelet", "pkg/kubeletverify", "go.mod", "go.sum"],
+        resource_deps=["wandb-operator"],
+        allow_parallel=True,
+        # Reconnect after VMagent rolls during a chart update.
+        serve_cmd=(
+            "while true; do kubectl --context %s -n %s port-forward svc/vmagent-victoria-agent 8429:8429; sleep 5; done" %
+            (shell_quote(currentContext), shell_quote(WANDB_NAMESPACE))
+        ),
+        readiness_probe=probe(
+            exec=exec_action(["./bin/verifykubelet", "--context", currentContext, "--namespace", WANDB_NAMESPACE]),
+            period_secs=60,
+            timeout_secs=30,
+            failure_threshold=3,
+        ),
+        links=[link("http://localhost:8429/targets", "VMagent targets")],
+        labels=[GROUP_TELEMETRY],
+    )
 
 if settings.get("observabilityMode") == "full":
     managed_endpoint_resource(
