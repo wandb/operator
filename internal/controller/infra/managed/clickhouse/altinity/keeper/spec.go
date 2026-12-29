@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -58,10 +59,12 @@ func ToKeeperVendorSpec(
 	settings.Set("path", chiv1.NewSettingScalar("/var/lib/clickhouse-keeper/"))
 
 	podSpec := corev1.PodSpec{
-		ImagePullSecrets: wandb.Spec.Global.ImagePullSecrets,
-		SecurityContext:  keeperPodSecurityContext(),
-		Affinity:         wandb.GetAffinity(spec.ManagedInfraSpec),
-		Tolerations:      *wandb.GetTolerations(spec.ManagedInfraSpec),
+		ServiceAccountName:           cmp.Or(spec.Keeper.ServiceAccount.ServiceAccountName, nsName.Name),
+		AutomountServiceAccountToken: ptr.To(false),
+		ImagePullSecrets:             wandb.Spec.Global.ImagePullSecrets,
+		SecurityContext:              keeperPodSecurityContext(),
+		Affinity:                     wandb.GetAffinity(spec.ManagedInfraSpec),
+		Tolerations:                  *wandb.GetTolerations(spec.ManagedInfraSpec),
 		Volumes: []corev1.Volume{
 			{
 				Name: keeperLogVolumeName,

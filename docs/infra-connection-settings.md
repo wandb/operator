@@ -108,3 +108,70 @@ Weave-python env vars are defined in `services/weave-python/weave-public/weave/t
 | Kafka | `connectors.KafkaQueryParams` | `num_partitions` | int | 1 | Topic partition count |
 | Kafka | `weave-python env` | `KAFKA_PRODUCER_MAX_BUFFER_SIZE` | string | None | Producer buffer size limit |
 | Kafka | `weave-python env` | `KAFKA_PARTITION_BY_PROJECT_ID` | string | `false` | Partition by project ID |
+
+## Managed workload service accounts
+
+Each managed instance gets its own Kubernetes ServiceAccount by default. For
+a W&B resource named `wandb`, the default instances use these accounts.
+
+| ServiceAccount | Pods | Configuration path |
+|---|---|---|
+| `wandb-chk` | Keeper | `spec.clickhouse.default.managedClickhouse.keeper.serviceAccount` |
+| `wandb-redis` | Standalone Redis, replication and Sentinel | `spec.redis.default.managedRedis.serviceAccount` |
+| `wandb-seaweedfs` | Master, volume, filer and S3 gateway | `spec.objectStore.default.managedObjectStore.serviceAccount` |
+
+Each section accepts the same options as Kafka and ClickHouse. The operator
+defaults `create` to `true` and `serviceAccountName` to the corresponding
+infrastructure resource name. Keeper uses the Keeper installation name.
+Use distinct names across instances, applications, migrations and brokers.
+
+```yaml
+spec:
+  redis:
+    default:
+      managedRedis:
+        serviceAccount:
+          create: false
+          serviceAccountName: existing-cache
+  objectStore:
+    default:
+      managedObjectStore:
+        serviceAccount:
+          annotations:
+            example.com/team: storage
+  clickhouse:
+    default:
+      managedClickhouse:
+        keeper:
+          serviceAccount:
+            serviceAccountName: coordination
+```
+
+The operator disables automatic API token mounting on the accounts it creates
+for these workloads and grants no additional RBAC. With `create: false`, provide
+an existing account in the workload namespace. The operator leaves its settings
+and annotations untouched. Set `automountServiceAccountToken: false` on supplied
+Redis and SeaweedFS accounts to keep tokens out of their pods. Keeper disables
+automount directly on its pods.
+
+Existing pods keep their identities until replaced. If private images rely on
+pull secrets from the namespace's default account, configure
+`spec.global.imagePullSecrets` before upgrading.
+
+### Deleting a W&B installation
+
+With `onDelete: detach`, each retained instance keeps the accounts referenced by
+its live workloads, even if an account rename is pending. The operator removes
+the W&B owner reference from those accounts. User-supplied accounts remain
+under their existing ownership.
+
+| Retained workload | Dependencies that stay with it |
+|---|---|
+| ClickHouse | Keeper and the separate server and Keeper accounts. Replicated tables depend on Keeper's coordination state. |
+| Kafka | Bufstream, etcd, their shared account and the OpenShift SCC role binding when present |
+| Redis | The account used by standalone Redis or by replication and Sentinel |
+| SeaweedFS | The account used by the master, volume, filer and S3 gateway |
+| MySQL | The MOCO cluster and its MySQL configuration ConfigMap. The W&B init Job and its account are temporary and are deleted together. |
+
+With `onDelete: purge`, the workloads and their operator-owned accounts remain
+owned by the W&B resource for Kubernetes garbage collection.

@@ -4,10 +4,10 @@ import (
 	"context"
 
 	"github.com/wandb/operator/internal/controller/common"
-	"github.com/wandb/operator/internal/logx"
+	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity/keeper"
+	chkv1 "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse-keeper.altinity.com/v1"
 	chiv1 "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -35,46 +35,34 @@ func DetachFinalizer(
 	ctx context.Context,
 	cl client.Client,
 	specNamespacedName types.NamespacedName,
+	keeperKey types.NamespacedName,
 	wandbOwner client.Object,
 ) error {
-	ctx, log := logx.WithSlog(ctx, logx.ClickHouse)
-	nsnBuilder := createNsNameBuilder(specNamespacedName)
+	n := createNsNameBuilder(specNamespacedName)
+	chk := &chkv1.ClickHouseKeeperInstallation{}
+	chi := &chiv1.ClickHouseInstallation{}
+	return common.DetachResources(ctx, cl, wandbOwner,
+		common.DetachTarget{
+			Key: keeperKey, Object: chk,
+			Component: keeper.KeeperModuleName, MarkAccount: true,
+			AccountNames: func() []string { return templateAccounts(chk.Spec.Templates) },
+		},
+		common.DetachTarget{
+			Key: n.InstallationNsName(), Object: chi,
+			Component:    ClickhouseModuleName,
+			AccountNames: func() []string { return templateAccounts(chi.Spec.Templates) },
+		},
+		common.DetachTarget{Key: n.ConnectionNsName(), Object: &corev1.Secret{}},
+	)
+}
 
-	var actual = &chiv1.ClickHouseInstallation{}
-	found, err := common.GetResource(ctx, cl, nsnBuilder.InstallationNsName(), ResourceTypeName, actual)
-	if err != nil {
-		return err
-	}
-	if !found {
-		log.Info("abort detach finalizer: ClickHouseInstallation CR not found")
+func templateAccounts(templates *chiv1.Templates) []string {
+	if templates == nil {
 		return nil
 	}
-
-	if common.IsDetached(actual, wandbOwner.GetUID()) {
-		log.Debug("ClickHouseInstallation CR already detached")
-		return nil
+	var names []string
+	for _, pod := range templates.PodTemplates {
+		names = append(names, pod.Spec.ServiceAccountName)
 	}
-
-	common.RemoveOwnerReference(actual, wandbOwner.GetUID())
-	if err = cl.Update(ctx, actual); err != nil {
-		if errors.IsNotFound(err) {
-			return nil
-		}
-		log.Error("error detaching ClickHouseInstallation CR", logx.ErrAttr(err))
-		return err
-	}
-	log.Info("detached ClickHouseInstallation CR", "name", actual.Name)
-
-	secret := &corev1.Secret{}
-	found, err = common.GetResource(ctx, cl, nsnBuilder.ConnectionNsName(), "Secret", secret)
-	if err != nil || !found {
-		return err
-	}
-	common.RemoveOwnerReference(secret, wandbOwner.GetUID())
-	if err = cl.Update(ctx, secret); err != nil && !errors.IsNotFound(err) {
-		log.Error("error detaching connection secret", logx.ErrAttr(err))
-		return err
-	}
-	log.Info("detached connection secret", "name", nsnBuilder.ConnectionNsName().Name)
-	return nil
+	return names
 }

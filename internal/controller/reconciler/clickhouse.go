@@ -139,7 +139,8 @@ func clickHouseDetachFinalizer(
 		return nil
 	}
 	specNamespacedName := managedClickHouseSpecNamespacedName(managed)
-	return altinity.DetachFinalizer(ctx, client, specNamespacedName, wandb)
+	keeperKey := altinity.KeeperNsName(managed)
+	return altinity.DetachFinalizer(ctx, client, specNamespacedName, keeperKey, wandb)
 }
 
 // managed
@@ -237,6 +238,10 @@ func managedClickHouseWriteState(
 	specNamespacedName := managedClickHouseSpecNamespacedName(spec)
 
 	if conditions := altinity.CheckDetached(ctx, client, specNamespacedName, wandb.GetUID()); conditions != nil {
+		return conditions
+	}
+
+	if conditions := reconcileInfraServiceAccount(ctx, client, wandb, keeper.KeeperModuleName, desiredKeeper.Name, spec.Keeper.ServiceAccount); conditions != nil {
 		return conditions
 	}
 

@@ -23,6 +23,7 @@ changes from their upstream source; do not invent fields or hand-edit generated
 DeepCopy methods or CRDs. The `ComponentSpec` security-context fields come from
 [upstream commit 9d384588856b8a154af6fbb87100eb6d639fa608](https://github.com/seaweedfs/seaweedfs-operator/blob/9d384588856b8a154af6fbb87100eb6d639fa608/api/v1/seaweed_types.go),
 already supported by the pinned controller 1.0.32 / chart 0.1.35 and its CRD.
+The same applies to [ComponentSpec.ServiceAccountName](https://github.com/seaweedfs/seaweedfs-operator/blob/1.0.32/api/v1/seaweed_types.go#L791-L799).
 This is a selected API import, not an operator or schema upgrade.
 
 CRD validation/webhook annotations remain stripped. Object-generation markers

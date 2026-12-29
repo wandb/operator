@@ -2,13 +2,11 @@ package bufstream
 
 import (
 	"context"
-	"log/slog"
 
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
-	"github.com/wandb/operator/internal/logx"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -57,55 +55,23 @@ func DetachFinalizer(
 	specNamespacedName types.NamespacedName,
 	wandbOwner client.Object,
 ) error {
-	ctx, log := logx.WithSlog(ctx, logx.Kafka)
-	nsnBuilder := createNsNameBuilder(specNamespacedName)
-
-	apps := []types.NamespacedName{
-		nsnBuilder.EtcdNsName(),
-		nsnBuilder.BufstreamNsName(),
-	}
-	for _, nn := range apps {
-		if err := detachObject(ctx, cl, log, nn, ApplicationResourceType, &apiv2.Application{}, wandbOwner); err != nil {
-			return err
-		}
-	}
-
-	if err := detachObject(ctx, cl, log, nsnBuilder.ConfigMapNsName(), ConfigMapResourceType, &corev1.ConfigMap{}, wandbOwner); err != nil {
-		return err
-	}
-	if err := detachObject(ctx, cl, log, nsnBuilder.CredentialsNsName(), SecretResourceType, &corev1.Secret{}, wandbOwner); err != nil {
-		return err
-	}
-	return detachObject(ctx, cl, log, nsnBuilder.ConnectionNsName(), SecretResourceType, &corev1.Secret{}, wandbOwner)
-}
-
-func detachObject(
-	ctx context.Context,
-	cl client.Client,
-	log *slog.Logger,
-	nsName types.NamespacedName,
-	resourceType string,
-	obj client.Object,
-	wandbOwner client.Object,
-) error {
-	found, err := common.GetResource(ctx, cl, nsName, resourceType, obj)
-	if err != nil {
-		return err
-	}
-	if !found {
-		return nil
-	}
-	if common.IsDetached(obj, wandbOwner.GetUID()) {
-		return nil
-	}
-	common.RemoveOwnerReference(obj, wandbOwner.GetUID())
-	if err := cl.Update(ctx, obj); err != nil {
-		if errors.IsNotFound(err) {
-			return nil
-		}
-		log.Error("error detaching resource", logx.ErrAttr(err), "name", nsName.Name)
-		return err
-	}
-	log.Info("detached resource", "type", resourceType, "name", nsName.Name)
-	return nil
+	n := createNsNameBuilder(specNamespacedName)
+	etcd := &apiv2.Application{}
+	broker := &apiv2.Application{}
+	return common.DetachResources(ctx, cl, wandbOwner,
+		common.DetachTarget{Key: n.SccRoleBindingNsName(), Object: &rbacv1.RoleBinding{}},
+		common.DetachTarget{
+			Key: n.EtcdNsName(), Object: etcd,
+			Component:    KafkaModuleName,
+			AccountNames: func() []string { return []string{etcd.Spec.PodTemplate.Spec.ServiceAccountName} },
+		},
+		common.DetachTarget{
+			Key: n.BufstreamNsName(), Object: broker,
+			Component:    KafkaModuleName,
+			AccountNames: func() []string { return []string{broker.Spec.PodTemplate.Spec.ServiceAccountName} },
+		},
+		common.DetachTarget{Key: n.ConfigMapNsName(), Object: &corev1.ConfigMap{}},
+		common.DetachTarget{Key: n.CredentialsNsName(), Object: &corev1.Secret{}},
+		common.DetachTarget{Key: n.ConnectionNsName(), Object: &corev1.Secret{}},
+	)
 }

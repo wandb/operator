@@ -5,7 +5,9 @@ import (
 	"testing"
 
 	mococonstants "github.com/cybozu-go/moco/pkg/constants"
+	"github.com/stretchr/testify/require"
 	apiv2 "github.com/wandb/operator/api/v2"
+	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/pkg/utils"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	batchv1 "k8s.io/api/batch/v1"
@@ -95,6 +97,10 @@ func TestRunMysqlInitJobInstanceFSGroupByPlatform(t *testing.T) {
 				t.Fatalf("get init job: %v", err)
 			}
 
+			sa := &corev1.ServiceAccount{}
+			require.NoError(t, c.Get(t.Context(), types.NamespacedName{Namespace: job.Namespace, Name: job.Spec.Template.Spec.ServiceAccountName}, sa))
+			require.False(t, common.IsDetached(job, wandb.UID))
+			require.True(t, metav1.IsControlledBy(sa, wandb))
 			sc := job.Spec.Template.Spec.SecurityContext
 			if sc == nil {
 				t.Fatal("expected pod SecurityContext to be set")

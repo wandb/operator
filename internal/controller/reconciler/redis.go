@@ -188,6 +188,10 @@ func managedRedisWriteState(
 		return conditions
 	}
 
+	if conditions := reconcileInfraServiceAccount(ctx, client, wandb, opstree.RedisModuleName, spec.Name, spec.ServiceAccount); conditions != nil {
+		return conditions
+	}
+
 	results := opstree.WriteState(ctx, client, specNamespacedName, standaloneDesired, sentinelDesired, replicationDesired, opstree.BuildWandbRedisLabels(wandb))
 	return results
 }

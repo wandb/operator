@@ -1,6 +1,7 @@
 package seaweedfs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -117,6 +118,7 @@ func ToObjectStoreVendorSpec(
 	}
 
 	specName := infraSpec.Name
+	accountName := cmp.Or(infraSpec.ServiceAccount.ServiceAccountName, specName)
 
 	storageQuantity, err := resource.ParseQuantity(infraSpec.StorageSize)
 	if err != nil {
@@ -163,6 +165,7 @@ func ToObjectStoreVendorSpec(
 				VolumeSizeLimitMB:  &volumeSizeLimitMB,
 				MetricsPort:        ptr.To(seaweedMasterMetricsPort),
 				ComponentSpec: seaweedv1.ComponentSpec{
+					ServiceAccountName:       ptr.To(accountName),
 					PodSecurityContext:       seaweedPodSecurityContext(),
 					ContainerSecurityContext: seaweedContainerSecurityContext(),
 					Volumes:                  seaweedWritableVolumes(),
@@ -176,6 +179,7 @@ func ToObjectStoreVendorSpec(
 					MetricsPort:     ptr.To(seaweedVolumeMetricsPort),
 					MaxVolumeCounts: ptr.To(maxVolumeCount),
 					ComponentSpec: seaweedv1.ComponentSpec{
+						ServiceAccountName:       ptr.To(accountName),
 						PodSecurityContext:       seaweedPodSecurityContext(),
 						ContainerSecurityContext: seaweedContainerSecurityContext(),
 						Volumes:                  seaweedWritableVolumes(),
@@ -194,6 +198,7 @@ func ToObjectStoreVendorSpec(
 			},
 			S3: &seaweedv1.S3GatewaySpec{
 				ComponentSpec: seaweedv1.ComponentSpec{
+					ServiceAccountName:       ptr.To(accountName),
 					PodSecurityContext:       seaweedPodSecurityContext(),
 					ContainerSecurityContext: seaweedContainerSecurityContext(),
 					Affinity:                 wandb.GetAffinity(infraSpec.ManagedInfraSpec),
@@ -225,6 +230,7 @@ func ToObjectStoreVendorSpec(
 				MetricsPort: ptr.To(seaweedFilerMetricsPort),
 				Config:      ptr.To("[leveldb2]\nenabled = true\ndir = \"" + seaweedFilerDataMountPath + "\""),
 				ComponentSpec: seaweedv1.ComponentSpec{
+					ServiceAccountName:       ptr.To(accountName),
 					PodSecurityContext:       seaweedPodSecurityContext(),
 					ContainerSecurityContext: seaweedContainerSecurityContext(),
 					Volumes:                  seaweedWritableVolumes(),

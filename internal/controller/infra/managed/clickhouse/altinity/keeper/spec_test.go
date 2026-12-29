@@ -22,6 +22,19 @@ var _ = Describe("Keeper vendor spec", func() {
 		utils.SetOpenShiftMode(false)
 	})
 
+	It("uses the supplied Keeper identity independently of the server", func() {
+		w := keeperWandb()
+		m := w.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse
+		m.ServiceAccount.ServiceAccountName = "server"
+		m.Keeper.ServiceAccount.ServiceAccountName = "coordination"
+		m.Keeper.StorageSize = "1Gi"
+		chk, err := ToKeeperVendorSpec(context.Background(), w, m, keeperScheme(), keeperNsName(), manifest.Manifest{})
+		Expect(err).NotTo(HaveOccurred())
+		pod := chk.Spec.Templates.PodTemplates[0].Spec
+		Expect(pod.ServiceAccountName).To(Equal("coordination"))
+		Expect(pod.AutomountServiceAccountToken).To(HaveValue(BeFalse()))
+	})
+
 	It("builds a CHK with explicit replicas, storage, and a hardened pod", func() {
 		wandb := keeperWandb()
 		wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse.Keeper = apiv2.ClickHouseKeeperSpec{
@@ -49,6 +62,8 @@ var _ = Describe("Keeper vendor spec", func() {
 		Expect(storage).To(Equal(resource.MustParse("20Gi")))
 
 		Expect(chk.Spec.Templates.PodTemplates).To(HaveLen(1))
+		Expect(chk.Spec.Templates.PodTemplates[0].Spec.ServiceAccountName).To(Equal("clickhouse-chk"))
+		Expect(chk.Spec.Templates.PodTemplates[0].Spec.AutomountServiceAccountToken).To(HaveValue(BeFalse()))
 		container := chk.Spec.Templates.PodTemplates[0].Spec.Containers[0]
 		Expect(container.Image).To(Equal(KeeperImage(manifest.ImageRef{}, "")))
 		Expect(container.Name).To(Equal(keeperContainerName))

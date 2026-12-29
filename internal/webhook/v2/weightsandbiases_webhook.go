@@ -270,6 +270,7 @@ func applyRedisDefaults(wandb *appsv2.WeightsAndBiases) {
 		if wandb.Spec.Size != appsv2.SizeDev {
 			spec.ManagedRedis.Sentinel.Enabled = true
 		}
+		applyManagedServiceAccountDefaults(&spec.ManagedRedis.ServiceAccount, spec.ManagedRedis.Name)
 		wandb.Spec.Redis[key] = spec
 	}
 }
@@ -320,6 +321,7 @@ func applyObjectStoreDefaults(wandb *appsv2.WeightsAndBiases) {
 		if managed.Config.AccessKey == "" {
 			managed.Config.AccessKey = "admin"
 		}
+		applyManagedServiceAccountDefaults(&managed.ServiceAccount, managed.Name)
 		wandb.Spec.ObjectStore[key] = spec
 	}
 }
@@ -346,6 +348,7 @@ func applyClickHouseDefaults(wandb *appsv2.WeightsAndBiases) {
 			spec.ManagedClickHouse.Namespace = wandb.Namespace
 		}
 		applyManagedServiceAccountDefaults(&spec.ManagedClickHouse.ServiceAccount, spec.ManagedClickHouse.Name)
+		applyManagedServiceAccountDefaults(&spec.ManagedClickHouse.Keeper.ServiceAccount, altinity.KeeperNsName(spec.ManagedClickHouse).Name)
 		wandb.Spec.ClickHouse[key] = spec
 	}
 }

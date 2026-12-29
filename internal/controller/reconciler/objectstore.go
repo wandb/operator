@@ -204,6 +204,10 @@ func managedObjectStoreWriteState(
 		}, nil
 	}
 
+	if conditions := reconcileInfraServiceAccount(ctx, client, wandb, seaweedfs.ObjectStoreModuleName, spec.Name, spec.ServiceAccount); conditions != nil {
+		return conditions, nil
+	}
+
 	conditions, connection := seaweedfs.WriteState(ctx, client, specNamespacedName, desiredCr, desiredConfig, wandb)
 	return conditions, connection
 }

@@ -1,6 +1,7 @@
 package opstree
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -219,6 +220,7 @@ func ToRedisStandaloneVendorSpec(
 			Namespace: nsnBuilder.StandaloneNamespace(),
 		},
 		Spec: redisv1beta2.RedisSpec{
+			ServiceAccountName: ptr.To(cmp.Or(spec.ServiceAccount.ServiceAccountName, spec.Name)),
 			KubernetesConfig: rediscommon.KubernetesConfig{
 				Image:            RedisStandaloneImage(mfst.Redis["default"].Images["standalone"], wandb.Spec.Global.ImageRegistry),
 				ImagePullPolicy:  corev1.PullIfNotPresent,
@@ -305,7 +307,8 @@ func ToRedisSentinelVendorSpec(
 			Namespace: nsnBuilder.Namespace(),
 		},
 		Spec: redissentinelv1beta2.RedisSentinelSpec{
-			Size: &sentinelCount,
+			ServiceAccountName: ptr.To(cmp.Or(spec.ServiceAccount.ServiceAccountName, spec.Name)),
+			Size:               &sentinelCount,
 			KubernetesConfig: rediscommon.KubernetesConfig{
 				Image:            RedisSentinelImage(mfst.Redis["default"].Images["sentinel"], wandb.Spec.Global.ImageRegistry),
 				ImagePullPolicy:  corev1.PullIfNotPresent,
@@ -386,7 +389,8 @@ func ToRedisReplicationVendorSpec(
 			Namespace: nsnBuilder.Namespace(),
 		},
 		Spec: redisreplicationv1beta2.RedisReplicationSpec{
-			Size: &replicaCount,
+			ServiceAccountName: ptr.To(cmp.Or(spec.ServiceAccount.ServiceAccountName, spec.Name)),
+			Size:               &replicaCount,
 			KubernetesConfig: rediscommon.KubernetesConfig{
 				Image:            RedisReplicationImage(mfst.Redis["default"].Images["replication"], wandb.Spec.Global.ImageRegistry),
 				ImagePullPolicy:  corev1.PullIfNotPresent,

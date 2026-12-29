@@ -101,12 +101,15 @@ func (src *WeightsAndBiases) ConvertTo(dstRaw conversion.Hub) error {
 		"source", src.Namespace+"/"+src.Name,
 	)
 
-	dst.ObjectMeta = src.ObjectMeta
+	dst.ObjectMeta = *src.ObjectMeta.DeepCopy()
 
 	if err := applyValueMappings(src, dst); err != nil {
 		return err
 	}
 
+	if err := restoreInfraAccounts(dst); err != nil {
+		return err
+	}
 	// Stash raw v1 chart/values for round-trip recovery in ConvertFrom.
 	return stashV1Source(src, dst)
 }
@@ -119,12 +122,12 @@ func (dst *WeightsAndBiases) ConvertFrom(srcRaw conversion.Hub) error {
 		"source", src.Namespace+"/"+src.Name,
 	)
 
-	dst.ObjectMeta = src.ObjectMeta
+	dst.ObjectMeta = *src.ObjectMeta.DeepCopy()
 
 	if err := loadV1Source(src, dst); err != nil {
 		return err
 	}
-	return nil
+	return stashInfraAccounts(src, dst)
 }
 
 func stashV1Source(src *WeightsAndBiases, dst *appsv2.WeightsAndBiases) error {

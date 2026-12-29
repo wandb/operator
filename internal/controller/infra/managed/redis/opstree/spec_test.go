@@ -30,6 +30,7 @@ var _ = Describe("Redis vendor specs", func() {
 		redis, err := ToRedisStandaloneVendorSpec(context.Background(), wandb, wandb.Spec.Redis[apiv2.DefaultInstanceName].ManagedRedis, redisScheme(), manifest.Manifest{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(redis).NotTo(BeNil())
+		Expect(redis.Spec.ServiceAccountName).To(HaveValue(Equal("redis")))
 
 		expectRedisDefaultPodSecurityContext(redis.Spec.PodSecurityContext)
 		expectRedisDefaultContainerSecurityContext(redis.Spec.SecurityContext)
@@ -43,10 +44,12 @@ var _ = Describe("Redis vendor specs", func() {
 
 	It("renders hardened sentinel and replication Redis settings", func() {
 		wandb := redisWandb(true)
+		wandb.Spec.Redis[apiv2.DefaultInstanceName].ManagedRedis.ServiceAccount.ServiceAccountName = "cache-ha"
 
 		sentinel, err := ToRedisSentinelVendorSpec(context.Background(), wandb, wandb.Spec.Redis[apiv2.DefaultInstanceName].ManagedRedis, redisScheme(), manifest.Manifest{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(sentinel).NotTo(BeNil())
+		Expect(sentinel.Spec.ServiceAccountName).To(HaveValue(Equal("cache-ha")))
 		expectRedisDefaultPodSecurityContext(sentinel.Spec.PodSecurityContext)
 		expectRedisDefaultContainerSecurityContext(sentinel.Spec.SecurityContext)
 		Expect(sentinel.Spec.InitContainer).NotTo(BeNil())
@@ -65,6 +68,7 @@ var _ = Describe("Redis vendor specs", func() {
 		replication, err := ToRedisReplicationVendorSpec(context.Background(), wandb, wandb.Spec.Redis[apiv2.DefaultInstanceName].ManagedRedis, redisScheme(), manifest.Manifest{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(replication).NotTo(BeNil())
+		Expect(replication.Spec.ServiceAccountName).To(HaveValue(Equal("cache-ha")))
 		expectRedisDefaultPodSecurityContext(replication.Spec.PodSecurityContext)
 		expectRedisDefaultContainerSecurityContext(replication.Spec.SecurityContext)
 		Expect(replication.Spec.InitContainer).NotTo(BeNil())

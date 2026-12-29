@@ -220,6 +220,9 @@ func Reconcile(
 
 	// Apply manifest-derived infra sizing before provisioning
 	ApplyInfraSizing(wandb, manifest)
+	if err := validateInfraServiceAccounts(wandb, manifest); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	/////////////////////////
 	// Write Infra State
