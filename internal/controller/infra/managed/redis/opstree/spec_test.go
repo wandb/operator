@@ -27,6 +27,7 @@ var _ = Describe("Redis vendor specs", func() {
 		redis, err := ToRedisStandaloneVendorSpec(context.Background(), testRedisInstance(wandb), redisScheme())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(redis).NotTo(BeNil())
+		Expect(redis.Spec.ServiceAccountName).To(HaveValue(Equal("redis")))
 
 		expectRedisDefaultPodSecurityContext(redis.Spec.PodSecurityContext)
 		expectRedisDefaultContainerSecurityContext(redis.Spec.SecurityContext)
@@ -44,6 +45,7 @@ var _ = Describe("Redis vendor specs", func() {
 		sentinel, err := ToRedisSentinelVendorSpec(context.Background(), testRedisInstance(wandb), redisScheme())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(sentinel).NotTo(BeNil())
+		Expect(sentinel.Spec.ServiceAccountName).To(HaveValue(Equal("redis")))
 		expectRedisDefaultPodSecurityContext(sentinel.Spec.PodSecurityContext)
 		expectRedisDefaultContainerSecurityContext(sentinel.Spec.SecurityContext)
 		Expect(sentinel.Spec.InitContainer).NotTo(BeNil())
@@ -62,6 +64,7 @@ var _ = Describe("Redis vendor specs", func() {
 		replication, err := ToRedisReplicationVendorSpec(context.Background(), testRedisInstance(wandb), redisScheme())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(replication).NotTo(BeNil())
+		Expect(replication.Spec.ServiceAccountName).To(HaveValue(Equal("redis")))
 		expectRedisDefaultPodSecurityContext(replication.Spec.PodSecurityContext)
 		expectRedisDefaultContainerSecurityContext(replication.Spec.SecurityContext)
 		Expect(replication.Spec.InitContainer).NotTo(BeNil())

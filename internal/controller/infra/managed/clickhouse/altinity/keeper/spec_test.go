@@ -51,6 +51,8 @@ var _ = Describe("Keeper vendor spec", func() {
 		Expect(storage).To(Equal(resource.MustParse("20Gi")))
 
 		Expect(chk.Spec.Templates.PodTemplates).To(HaveLen(1))
+		Expect(chk.Spec.Templates.PodTemplates[0].Spec.ServiceAccountName).To(Equal(chk.Name))
+		Expect(chk.Spec.Templates.PodTemplates[0].Spec.AutomountServiceAccountToken).To(HaveValue(BeFalse()))
 		container := chk.Spec.Templates.PodTemplates[0].Spec.Containers[0]
 		Expect(container.Image).To(Equal(KeeperImage(manifest.ImageRef{}, "")))
 		Expect(container.Name).To(Equal(keeperContainerName))

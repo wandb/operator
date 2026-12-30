@@ -120,6 +120,12 @@ func TestRedisInstances(t *testing.T) {
 			require.Empty(t, i.Annotations[trackingID])
 			require.Equal(t, v2.InstanceActive, i.Spec.Phase)
 			require.False(t, i.Status.Adopted)
+			sa := &corev1.ServiceAccount{}
+			require.NoError(t, c.Get(ctx, key(name), sa))
+			require.True(t, metav1.IsControlledBy(sa, i))
+			require.Equal(t, sa.UID, i.Status.Resources["ServiceAccount/"+name])
+			require.NotNil(t, sa.AutomountServiceAccountToken)
+			require.False(t, *sa.AutomountServiceAccountToken)
 			require.Equal(t, redisSentinel, i.Status.Topology)
 			require.True(t, apierrors.IsNotFound(c.Get(ctx, key(name), &redis.Redis{})))
 			for n, obj := range map[string]client.Object{name: &sentinel.RedisSentinel{}, name + "-replica": &replication.RedisReplication{}, name + "-connection": &corev1.Secret{}} {
@@ -205,7 +211,11 @@ func TestRedisInstances(t *testing.T) {
 		require.True(t, done)
 		require.True(t, apierrors.IsNotFound(c.Get(ctx, key(pvc.Name), &corev1.PersistentVolumeClaim{})))
 		require.NoError(t, c.Get(ctx, key(unrelated.Name), &corev1.PersistentVolumeClaim{}))
+		require.True(t, apierrors.IsNotFound(c.Get(ctx, key("reports"), &corev1.ServiceAccount{})))
 		detached := instance(t, "cache")
+		retained := &corev1.ServiceAccount{}
+		require.NoError(t, c.Get(ctx, key("cache"), retained))
+		require.Equal(t, first.Status.Resources["ServiceAccount/cache"], retained.UID)
 		require.Equal(t, v2.DetachOnDelete, detached.Status.Released)
 		require.Empty(t, detached.Annotations[trackingID])
 		require.Empty(t, detached.OwnerReferences)
@@ -220,6 +230,7 @@ func TestRedisInstances(t *testing.T) {
 		template := redisTemplate(t, w)
 		old, err := opstree.ToRedisStandaloneVendorSpec(ctx, template, scheme)
 		require.NoError(t, err)
+		old.Spec.ServiceAccountName = nil
 		old.Spec.KubernetesConfig.PersistentVolumeClaimRetentionPolicy = nil
 		old.Spec.Storage.KeepAfterDelete = false
 		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "legacy-connection"}, StringData: opstree.ConnectionData(old)}
@@ -250,6 +261,7 @@ func TestRedisInstances(t *testing.T) {
 		live := &redis.Redis{}
 		require.NoError(t, c.Get(ctx, key("legacy"), live))
 		require.Equal(t, old.UID, live.UID)
+		require.Equal(t, "legacy", *live.Spec.ServiceAccountName)
 		require.Equal(t, "128Mi", live.Spec.KubernetesConfig.Resources.Requests.Memory().String())
 		require.Equal(t, "1Gi", live.Spec.Storage.VolumeClaimTemplate.Spec.Resources.Requests.Storage().String())
 		claim := &corev1.PersistentVolumeClaim{}
@@ -494,6 +506,22 @@ func TestRedisInstances(t *testing.T) {
 		version := source.ResourceVersion
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(source), source))
 		require.Equal(t, version, source.ResourceVersion)
+		sa := &corev1.ServiceAccount{}
+		require.NoError(t, c.Get(ctx, k, sa))
+		require.True(t, metav1.IsControlledBy(sa, i))
+		done, err := releaseInstances(ctx, c, w)
+		require.NoError(t, err)
+		require.True(t, done)
+		next := recreateInstallation(t, c, w)
+		require.NoError(t, reconcileInstances(ctx, c, next, nil))
+		require.NoError(t, reconcileInstances(ctx, c, next, m))
+		require.NoError(t, c.Get(ctx, k, i))
+		require.Equal(t, next.UID, i.Spec.InstallationUID)
+		_, err = ReconcileRedis(ctx, c, i, storage, nil)
+		require.NoError(t, err)
+		require.Equal(t, sa.UID, i.Status.Resources["ServiceAccount/"+sa.Name])
+		require.NoError(t, c.Get(ctx, k, sa))
+		require.True(t, metav1.IsControlledBy(sa, i))
 	})
 }
 
