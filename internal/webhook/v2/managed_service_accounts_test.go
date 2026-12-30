@@ -36,3 +36,40 @@ func TestManagedServiceAccountDefaults(t *testing.T) {
 	applyClickHouseDefaults(w)
 	require.Equal(t, before, w)
 }
+
+func TestCrossNamespaceSuppliedServiceAccountValidation(t *testing.T) {
+	validator := &WeightsAndBiasesCustomValidator{}
+	base := func() *apiv2.WeightsAndBiases {
+		w := &apiv2.WeightsAndBiases{}
+		w.Name = "test"
+		w.Namespace = "test-ns"
+		w.Spec.Wandb.Hostname = "wandb.example.com"
+		w.Spec.Wandb.Version = "0.79.0"
+		applyRedisDefaults(w, nil)
+		applyObjectStoreDefaults(w)
+		applyClickHouseDefaults(w)
+		return w
+	}
+
+	w := base()
+	w.Spec.Redis["default"].ManagedRedis.Namespace = "other-ns"
+	w.Spec.Redis["default"].ManagedRedis.ServiceAccount = apiv2.ManagedServiceAccountSpec{Create: ptr.To(false), ServiceAccountName: "existing"}
+	_, err := validator.ValidateCreate(t.Context(), w)
+	require.ErrorContains(t, err, "installation namespace")
+
+	w.Spec.Redis["default"].ManagedRedis.ServiceAccount.Create = ptr.To(true)
+	_, err = validator.ValidateCreate(t.Context(), w)
+	require.NoError(t, err)
+
+	w = base()
+	w.Spec.ObjectStore["default"].ManagedObjectStore.Namespace = "other-ns"
+	w.Spec.ObjectStore["default"].ManagedObjectStore.ServiceAccount = apiv2.ManagedServiceAccountSpec{Create: ptr.To(false), ServiceAccountName: "existing"}
+	_, err = validator.ValidateCreate(t.Context(), w)
+	require.ErrorContains(t, err, "installation namespace")
+
+	w = base()
+	w.Spec.ClickHouse["default"].ManagedClickHouse.Namespace = "other-ns"
+	w.Spec.ClickHouse["default"].ManagedClickHouse.Keeper.ServiceAccount = apiv2.ManagedServiceAccountSpec{Create: ptr.To(false), ServiceAccountName: "existing"}
+	_, err = validator.ValidateCreate(t.Context(), w)
+	require.ErrorContains(t, err, "installation namespace")
+}

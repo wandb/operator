@@ -35,6 +35,15 @@ func ValidateInfraServiceAccounts(w *v2.WeightsAndBiases, m *manifest.Manifest) 
 		}
 		reserved[key] = workload
 	}
+	reserveManaged := func(namespace string, account v2.ManagedServiceAccountSpec, fallback, workload string) {
+		name := cmp.Or(account.ServiceAccountName, fallback)
+		ns := cmp.Or(namespace, w.Namespace)
+		if !ptr.Deref(account.Create, true) && ns != w.Namespace && conflict == nil {
+			key := client.ObjectKey{Namespace: ns, Name: name}
+			conflict = fmt.Errorf("supplied service account %s for %s must be in installation namespace %q", key, workload, w.Namespace)
+		}
+		reserve(ns, name, workload)
+	}
 	for key, db := range w.Spec.MySQL {
 		if s := db.ManagedMysql; s != nil {
 			job := mysqlInitJobKey(w, s)
@@ -43,17 +52,17 @@ func ValidateInfraServiceAccounts(w *v2.WeightsAndBiases, m *manifest.Manifest) 
 	}
 	for key, r := range w.Spec.Redis {
 		if s := r.ManagedRedis; s != nil {
-			reserve(s.Namespace, cmp.Or(s.ServiceAccount.ServiceAccountName, s.Name), "redis/"+key)
+			reserveManaged(s.Namespace, s.ServiceAccount, s.Name, "redis/"+key)
 		}
 	}
 	for key, o := range w.Spec.ObjectStore {
 		if s := o.ManagedObjectStore; s != nil {
-			reserve(s.Namespace, cmp.Or(s.ServiceAccount.ServiceAccountName, s.Name), "objectStore/"+key)
+			reserveManaged(s.Namespace, s.ServiceAccount, s.Name, "objectStore/"+key)
 		}
 	}
 	for key, ch := range w.Spec.ClickHouse {
 		if s := ch.ManagedClickHouse; s != nil {
-			reserve(s.Namespace, cmp.Or(s.Keeper.ServiceAccount.ServiceAccountName, altinity.KeeperNsName(s).Name), "keeper/"+key)
+			reserveManaged(s.Namespace, s.Keeper.ServiceAccount, altinity.KeeperNsName(s).Name, "keeper/"+key)
 			reserve(s.Namespace, cmp.Or(s.ServiceAccount.ServiceAccountName, s.Name), "clickhouse/"+key)
 		}
 	}
@@ -81,6 +90,11 @@ func (inv *serviceInventory) addInfraAccount(account v2.ManagedServiceAccountSpe
 func (c *serviceClient) reconcileInfraAccount(ctx context.Context, account v2.ManagedServiceAccountSpec, fallback string) error {
 	name := cmp.Or(account.ServiceAccountName, fallback)
 	if !ptr.Deref(account.Create, true) {
+		installationNS := InstanceFor(c.owner).Inputs.InstallationNamespace
+		if installationNS == "" || c.owner.GetNamespace() != installationNS {
+			key := client.ObjectKey{Namespace: c.owner.GetNamespace(), Name: name}
+			return fmt.Errorf("supplied service account %s must be in installation namespace %q", key, installationNS)
+		}
 		if c.state.Resources["ServiceAccount/"+name] != "" {
 			return fmt.Errorf("service account %q is instance-owned, choose a different supplied account", name)
 		}

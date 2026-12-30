@@ -149,10 +149,13 @@ spec:
 
 The operator disables automatic API token mounting on the accounts it creates
 for these workloads and grants no additional RBAC. With `create: false`, provide
-an existing account in the workload namespace. The operator leaves its settings
-and annotations untouched. Set `automountServiceAccountToken: false` on supplied
-Redis and SeaweedFS accounts to keep tokens out of their pods. Keeper disables
-automount directly on its pods.
+an existing account in the W&B installation namespace. Cross-namespace supplied
+accounts are rejected because the operator does not verify whether the
+installation writer may use accounts in another namespace. The operator leaves a
+supplied account's settings and annotations untouched. Set
+`automountServiceAccountToken: false` on supplied Redis and SeaweedFS accounts
+to keep tokens out of their pods. Keeper disables automount directly on its
+pods.
 
 Existing pods keep their identities until replaced. If private images rely on
 pull secrets from the namespace's default account, configure
