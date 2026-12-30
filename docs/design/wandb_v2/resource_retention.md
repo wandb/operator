@@ -83,6 +83,14 @@ intact. Supplied Secrets, accounts, databases, buckets and Gateways stay
 outside purge. The storage system's reclaim policy determines PV disposal.
 The W&B copy of a cross-namespace connection is disposable.
 
+For ClickHouse servers and Bufstream, choose `serviceAccountName` and
+`create` when you first configure the instance. Both settings are immutable,
+including when you reattach the instance. They default to the managed
+instance name and `true`. You can add, change or remove annotations on
+operator-created accounts. With `create: false`, manage annotations on the
+supplied account directly. When the support bundle is enabled, its
+ServiceAccount name is reserved in the W&B namespace.
+
 **Remaining scope.** Installation-wide [manifest Secrets](../../server-manifest-secrets.md)
 still depend on the W&B finalizer. Foreground deletion can race their
 detach. Verify how disposable application clients, init Jobs and routes

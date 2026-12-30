@@ -11,6 +11,7 @@ import (
 	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/internal/controller/infra/managed/mysql/moco"
+	"github.com/wandb/operator/internal/observability/supportbundle"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -220,6 +221,10 @@ func (c *serviceClient) discover(ctx context.Context, w *v2.WeightsAndBiases, in
 }
 
 func legacyInstallationOwner(obj client.Object, w *v2.WeightsAndBiases) bool {
+	// A disabled support bundle may still be waiting for cleanup during an upgrade.
+	if obj.GetLabels()[common.WandbComponentLabel] == supportbundle.Component {
+		return false
+	}
 	if obj.GetNamespace() != w.Namespace || !soleOwner(obj, w.UID) {
 		return false
 	}

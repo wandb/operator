@@ -112,7 +112,7 @@ func checkRetainedSettings(i, want Instance) error {
 			return fmt.Errorf("cannot change storage size of retained %s", i.id())
 		}
 	}
-	return nil
+	return checkInstanceAccount(i, want)
 }
 
 // A missing recorded root, credential or claim must not turn recovery into fresh provisioning.

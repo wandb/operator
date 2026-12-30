@@ -182,6 +182,9 @@ func registrationOrder(plan map[string]Instance) []string {
 // and recording the UID can resume only with the original creation token.
 func reconcileInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBiases, m *manifest.Manifest) error {
 	plan := instancePlan(w, m)
+	if err := CheckSupportBundleAccount(w); err != nil {
+		return err
+	}
 	if _, requested := w.Annotations[AdoptFromUID]; requested && needsReattachment(w) {
 		if err := reattachInstances(ctx, c, w, plan); err != nil {
 			return err

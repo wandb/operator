@@ -154,6 +154,9 @@ func bindInstance(ctx context.Context, c client.Client, w *v2.WeightsAndBiases, 
 }
 
 func configureInstance(ctx context.Context, c client.Client, w *v2.WeightsAndBiases, i, want Instance) error {
+	if err := checkInstanceAccount(i, want); err != nil {
+		return err
+	}
 	before := i.DeepCopyObject()
 	if i.Inputs.BoundUID == "" {
 		if err := bindInstance(ctx, c, w, i); err != nil {

@@ -72,12 +72,11 @@ const (
 )
 
 const (
-	ApplicationResourceType    = "Application"
-	ConfigMapResourceType      = "ConfigMap"
-	SecretResourceType         = "Secret"
-	ServiceAccountResourceType = "ServiceAccount"
-	RoleBindingResourceType    = "RoleBinding"
-	AppConnTypeName            = "KafkaAppConn"
+	ApplicationResourceType = "Application"
+	ConfigMapResourceType   = "ConfigMap"
+	SecretResourceType      = "Secret"
+	RoleBindingResourceType = "RoleBinding"
+	AppConnTypeName         = "KafkaAppConn"
 )
 
 // nonRootV2SCCClusterRole is the auto-generated ClusterRole for nonroot-v2.

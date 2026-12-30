@@ -7,6 +7,7 @@ import (
 	"time"
 
 	apiv2 "github.com/wandb/operator/api/v2"
+	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/internal/logx"
 	"github.com/wandb/operator/internal/observability/supportbundle"
 	"github.com/wandb/operator/internal/observability/telemetry"
@@ -392,10 +393,10 @@ func deleteSupportBundleObject(ctx context.Context, c ctrlClient.Client, wandb *
 	return ctrlClient.IgnoreNotFound(c.Delete(ctx, obj, ctrlClient.PropagationPolicy(metav1.DeletePropagationBackground)))
 }
 
-// managedBySupportBundle requires our controller reference, or our labels where owner references are impossible.
 func managedBySupportBundle(wandb *apiv2.WeightsAndBiases, obj ctrlClient.Object, controlled bool) bool {
 	if controlled {
-		return metav1.IsControlledBy(obj, wandb)
+		// Beta infrastructure and the collector shared the same W&B controller reference.
+		return metav1.IsControlledBy(obj, wandb) && obj.GetLabels()[common.WandbComponentLabel] == supportbundle.Component
 	}
 	labels := obj.GetLabels()
 	for key, value := range supportbundle.SelectorLabels(wandb) {
