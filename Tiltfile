@@ -51,10 +51,6 @@ settings = {
     "createCA": True,
     "issuerName": "",
 
-    # off, full, forward.
-    "observabilityMode": "off",
-    "observabilityKubeletDirect": False,
-
     "logFormat": "pretty",  # pretty, text, json
 
     "useExternalMysql": False,
@@ -93,12 +89,12 @@ def bool_string(value):
     return "false"
 
 
-def normalize_observability_mode():
-    mode = str(settings.get("observabilityMode", "off")).lower()
+def normalize_observability_mode(mode):
+    mode = str(mode).lower()
     if mode in ["off", "full", "forward"]:
         return mode
 
-    fail("observabilityMode must be one of: off, full, forward")
+    fail("observability.mode must be one of: off, full, forward")
 
 
 def normalize_network_mode():
@@ -209,7 +205,12 @@ def validate_port(name, value):
 
 
 settings["networkMode"] = normalize_network_mode()
-settings["observabilityMode"] = normalize_observability_mode()
+# Existing tilt-settings.star files may still use the flat keys.
+observability = settings.get("observability", {})
+scrape = observability.get("scrape", {})
+OBSERVABILITY_MODE = normalize_observability_mode(observability.get("mode", settings.get("observabilityMode", "off")))
+KUBELET_DIRECT = as_bool(scrape.get("kubeletDirect", settings.get("observabilityKubeletDirect", False)))
+KUBELET_INSECURE_SKIP_VERIFY = as_bool(scrape.get("kubeletInsecureSkipVerify", False))
 settings["manifestSource"] = normalize_manifest_source()
 settings["openshiftSCC"] = as_bool(settings.get("openshiftSCC"))
 if settings["manifestSource"] == "local":
@@ -221,7 +222,7 @@ USE_EXTERNAL_OBJECT_STORE = as_bool(settings.get("useExternalObjectStore"))
 USE_CUSTOM_CA = as_bool(settings.get("useCustomCA"))
 ADMIN_CONSOLE_ENABLED = as_bool(settings.get("adminConsoleEnabled"))
 SUPPORT_BUNDLE_ENABLED = as_bool(settings.get("supportBundleEnabled"))
-GRAFANA_PLUGINS_ENABLED = settings.get("observabilityMode") == "full"
+GRAFANA_PLUGINS_ENABLED = OBSERVABILITY_MODE == "full"
 USE_EXTERNAL_INFRA = USE_EXTERNAL_MYSQL or USE_EXTERNAL_REDIS or USE_EXTERNAL_OBJECT_STORE
 USE_TEST_INFRA_TLS = USE_CUSTOM_CA and (USE_EXTERNAL_MYSQL or USE_EXTERNAL_REDIS)
 EXTERNAL_OBJECT_STORE_HOSTNAME = str(settings.get("externalObjectStoreHostname"))
@@ -346,8 +347,8 @@ def build_wandb_namespace(namespace):
 
 
 def build_operator_values(telemetry_namespace):
-    telemetry_enabled = settings.get("observabilityMode") != "off"
-    grafana_enabled = settings.get("observabilityMode") == "full"
+    telemetry_enabled = OBSERVABILITY_MODE != "off"
+    grafana_enabled = OBSERVABILITY_MODE == "full"
 
     values = {
         "wandb": {
@@ -376,9 +377,10 @@ def build_operator_values(telemetry_namespace):
             "enabled": grafana_enabled,
         },
         "telemetry": {
-            "mode": settings.get("observabilityMode"),
+            "mode": OBSERVABILITY_MODE,
             "scrape": {
-                "kubeletDirect": as_bool(settings.get("observabilityKubeletDirect")),
+                "kubeletDirect": KUBELET_DIRECT,
+                "kubeletInsecureSkipVerify": KUBELET_INSECURE_SKIP_VERIFY,
             },
             "crds": {
                 "victoriaMetrics": telemetry_enabled,
@@ -440,7 +442,7 @@ def build_wandb_cr():
       cmd += helper_bool_flag("admin-console-enabled", ADMIN_CONSOLE_ENABLED)
       cmd += helper_bool_flag("support-bundle-enabled", SUPPORT_BUNDLE_ENABLED)
       cmd += helper_flag("manifest-source", settings.get("manifestSource"))
-      cmd += helper_flag("observability-mode", settings.get("observabilityMode"))
+      cmd += helper_flag("observability-mode", OBSERVABILITY_MODE)
       cmd += helper_flag("network-mode", settings.get("networkMode"))
       cmd += helper_flag("gateway-class", settings.get("gatewayClass"))
       cmd += helper_flag("ingress-class", settings.get("ingressClass"))
@@ -522,7 +524,7 @@ WANDB_CR_CONTENT = read_yaml(WANDB_CR) if as_bool(settings.get("includeCR")) els
 WANDB_NAME = WANDB_CR_CONTENT.get("metadata", {}).get("name", settings.get("wandbName"))
 WANDB_NAMESPACE = WANDB_CR_CONTENT.get("metadata", {}).get("namespace", settings.get("wandbNamespace"))
 OPERATOR_VALUES = build_operator_values(WANDB_NAMESPACE)
-CREATE_WANDB_NAMESPACE = as_bool(settings.get("includeCR")) or settings.get("observabilityMode") != "off"
+CREATE_WANDB_NAMESPACE = as_bool(settings.get("includeCR")) or OBSERVABILITY_MODE != "off"
 
 if WANDB_CR_CONTENT.get("apiVersion") == "apps.wandb.com/v1":
   WANDB_HOSTNAME = WANDB_CR_CONTENT.get("spec", {}).get("values", {}).get("global", {}).get("host", settings.get("wandbHostname"))
@@ -591,7 +593,7 @@ if as_bool(settings.get("includeCR")):
     if USE_EXTERNAL_OBJECT_STORE:
         endpoint_anchors.append("s3-endpoint-anchor")
 
-if settings.get("observabilityMode") == "full":
+if OBSERVABILITY_MODE == "full":
     endpoint_anchors += [
         "telemetry-grafana-endpoint-anchor",
         "telemetry-victoria-metrics-endpoint-anchor",
@@ -866,13 +868,13 @@ operator_deps.append("cert-manager")
 operator_deps.append("kube-state-metrics")
 if LOCAL_NETWORKING_MODE == "gateway":
     operator_deps.append("nginx-gateway-fabric")
-if settings.get("observabilityMode") != "off":
+if OBSERVABILITY_MODE != "off":
     operator_deps.append("WandB-Namespace")
     local_resource(
         "Telemetry-CRDs-Prepare",
         "./hack/scripts/telemetry-crd-manager.sh --namespace %s --release-name wandb-operator --mode %s --values %s" % (
             shell_quote(settings.get("operatorNamespace")),
-            shell_quote(settings.get("observabilityMode")),
+            shell_quote(OBSERVABILITY_MODE),
             shell_quote(OPERATOR_VALUES),
         ),
         deps=["hack/scripts/telemetry-crd-manager.sh"],
@@ -1073,7 +1075,7 @@ if as_bool(settings.get("includeCR")):
             labels=[GROUP_WANDB_APP],
         )
 
-if settings.get("observabilityMode") == "full":
+if OBSERVABILITY_MODE == "full":
     managed_endpoint_resource(
         name="Telemetry-Endpoint-Grafana",
         anchor_object="telemetry-grafana-endpoint-anchor:configmap:default",
@@ -1133,7 +1135,7 @@ if as_bool(settings.get("includeCR")) and ((WANDB_CR_CONTENT.get("spec") or {}).
     support_bundle_cr = "-n %s weightsandbiases.apps.wandb.com/%s" % (shell_quote(WANDB_NAMESPACE), shell_quote(WANDB_NAME))
     # Victoria runs in both forward and full mode, but only full mode has the Telemetry-Endpoint-* resources
     support_bundle_victoria_wait = ""
-    if settings.get("observabilityMode") != "off":
+    if OBSERVABILITY_MODE != "off":
         support_bundle_victoria_wait = (
             "n=0; until [ \"$(kubectl -n %s get pods -l 'app.kubernetes.io/name in (vmsingle,vlsingle,vtsingle)' " % shell_quote(WANDB_NAMESPACE) +
             "-o jsonpath='{range .items[*]}{.status.conditions[?(@.type==\"Ready\")].status}{\"\\n\"}{end}' | grep -c True)\" -ge 3 ]; " +
