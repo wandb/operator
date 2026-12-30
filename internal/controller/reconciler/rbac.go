@@ -3,6 +3,8 @@ package reconciler
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/wandb/operator/api/v2"
 	"k8s.io/api/core/v1"
@@ -200,7 +202,7 @@ func createOrUpdateOIDCDiscoveryClusterRoleBinding(
 ) error {
 	log := controllerruntime.LoggerFrom(ctx)
 
-	clusterRoleBindingName := fmt.Sprintf("%s-oidc-discovery", wandb.Name)
+	clusterRoleBindingName := oidcDiscoveryClusterRoleBindingName(wandb)
 
 	clusterRoleBinding := &v4.ClusterRoleBinding{
 		ObjectMeta: v3.ObjectMeta{
@@ -250,5 +252,53 @@ func createOrUpdateOIDCDiscoveryClusterRoleBinding(
 		return fmt.Errorf("failed to update ClusterRoleBinding: %w", err)
 	}
 
+	return nil
+}
+
+func oidcDiscoveryClusterRoleBindingName(wandb *v2.WeightsAndBiases) string {
+	return fmt.Sprintf("%s-oidc-discovery", wandb.Name)
+}
+
+// internalServiceAuthNeedsAnonymousDiscovery reports whether gorilla must fetch
+// OIDC discovery anonymously from the in-cluster API server. Public issuers such
+// as EKS, GKE or AKS OIDC endpoints are served outside the API server.
+func internalServiceAuthNeedsAnonymousDiscovery(wandb *v2.WeightsAndBiases) bool {
+	auth := wandb.Spec.Wandb.InternalServiceAuth
+	if auth.Enabled == nil || !*auth.Enabled {
+		return false
+	}
+	if auth.OIDCIssuer == "" {
+		return true
+	}
+	issuer, err := url.Parse(auth.OIDCIssuer)
+	if err != nil {
+		return true
+	}
+	return strings.HasPrefix(issuer.Hostname(), "kubernetes.default")
+}
+
+// deleteOIDCDiscoveryClusterRoleBinding removes the operator-managed binding
+// once it is no longer needed. Bindings the operator did not create are left alone.
+func deleteOIDCDiscoveryClusterRoleBinding(
+	ctx context.Context,
+	client client.Client,
+	wandb *v2.WeightsAndBiases,
+) error {
+	name := oidcDiscoveryClusterRoleBindingName(wandb)
+	existing := &v4.ClusterRoleBinding{}
+	if err := client.Get(ctx, types.NamespacedName{Name: name}, existing); err != nil {
+		if errors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to get ClusterRoleBinding: %w", err)
+	}
+	if existing.Labels["app.kubernetes.io/managed-by"] != "wandb-operator" ||
+		existing.Labels["app.kubernetes.io/instance"] != wandb.Name {
+		return nil
+	}
+	controllerruntime.LoggerFrom(ctx).Info("Deleting unneeded ClusterRoleBinding for OIDC discovery", "name", name)
+	if err := client.Delete(ctx, existing); err != nil && !errors.IsNotFound(err) {
+		return fmt.Errorf("failed to delete ClusterRoleBinding: %w", err)
+	}
 	return nil
 }
