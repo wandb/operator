@@ -63,10 +63,10 @@ func WriteInstance(ctx context.Context, cl client.Client, instance *apiv2.Bufstr
 	if failed := writeResource(ctx, cl, common.ReconciledType, ConfigMapResourceType, configMap, &corev1.ConfigMap{}); len(failed) > 0 {
 		return append(results, failed...)
 	}
-	if serviceAccount != nil {
-		if failed := writeResource(ctx, cl, common.ReconciledType, ServiceAccountResourceType, serviceAccount, &corev1.ServiceAccount{}); len(failed) > 0 {
-			return append(results, failed...)
-		}
+	if err := common.WriteInstanceServiceAccount(ctx, cl, serviceAccount); err != nil {
+		return append(results, metav1.Condition{
+			Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.ApiErrorReason, Message: err.Error(),
+		})
 	}
 	if sccRoleBinding != nil {
 		if failed := writeResource(ctx, cl, common.ReconciledType, RoleBindingResourceType, sccRoleBinding, &rbacv1.RoleBinding{}); len(failed) > 0 {

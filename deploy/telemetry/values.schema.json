@@ -107,6 +107,9 @@
         "kubeletDirect": {
           "type": "boolean"
         },
+        "kubeletInsecureSkipVerify": {
+          "type": "boolean"
+        },
         "kubeletCadvisor": {
           "type": "boolean"
         },

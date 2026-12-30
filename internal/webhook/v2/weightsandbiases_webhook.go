@@ -34,6 +34,7 @@ import (
 	"github.com/wandb/operator/internal/logx"
 	"github.com/wandb/operator/pkg/observability/supportbundle"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/fields"
@@ -215,7 +216,7 @@ func (v *WeightsAndBiasesCustomValidator) ValidateUpdate(ctx context.Context, ol
 	if specWarnings, err = v.validateSpec(ctx, newWandb, oldWandb); err != nil {
 		return specWarnings, err
 	}
-	changeWarnings, err = validateChanges(ctx, newWandb, oldWandb)
+	changeWarnings, err = v.validateChanges(ctx, newWandb, oldWandb)
 	return append(specWarnings, changeWarnings...), err
 }
 
@@ -420,6 +421,11 @@ func (v *WeightsAndBiasesCustomValidator) validateSpec(ctx context.Context, newW
 func validateSupportBundleSpec(wandb, oldWandb *appsv2.WeightsAndBiases) (field.ErrorList, admission.Warnings) {
 	var errors field.ErrorList
 	var warnings admission.Warnings
+	// A collision on a beta install must not block finalizer updates.
+	if err := reconciler.CheckSupportBundleAccount(wandb); err != nil &&
+		(oldWandb == nil || !equality.Semantic.DeepEqual(oldWandb.Spec, wandb.Spec)) {
+		errors = append(errors, field.Forbidden(field.NewPath("spec"), err.Error()))
+	}
 	if version := wandb.Spec.SupportBundle.Version; version != "" && ptr.Deref(wandb.Spec.SupportBundle.Enabled, false) && (oldWandb == nil ||
 		oldWandb.Spec.SupportBundle.Version != version || !ptr.Deref(oldWandb.Spec.SupportBundle.Enabled, false)) {
 		versionPath := field.NewPath("spec", "supportBundle", "version")
@@ -535,13 +541,14 @@ func validateReservations(next, old *appsv2.WeightsAndBiases) field.ErrorList {
 	return errs
 }
 
-func validateChanges(_ context.Context, newWandb *appsv2.WeightsAndBiases, oldWandb *appsv2.WeightsAndBiases) (admission.Warnings, error) {
+func (v *WeightsAndBiasesCustomValidator) validateChanges(ctx context.Context, newWandb *appsv2.WeightsAndBiases, oldWandb *appsv2.WeightsAndBiases) (admission.Warnings, error) {
 	var allErrors field.ErrorList
 	var warnings admission.Warnings
 
 	allErrors = append(allErrors, validateReservations(newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateRedisChanges(newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateMySQLChanges(newWandb, oldWandb)...)
+	allErrors = append(allErrors, v.validateServiceAccountChanges(ctx, newWandb, oldWandb)...)
 
 	if len(allErrors) == 0 {
 		return warnings, nil
@@ -552,6 +559,46 @@ func validateChanges(_ context.Context, newWandb *appsv2.WeightsAndBiases, oldWa
 		newWandb.Name,
 		allErrors,
 	)
+}
+
+func (v *WeightsAndBiasesCustomValidator) validateServiceAccountChanges(ctx context.Context, next, old *appsv2.WeightsAndBiases) field.ErrorList {
+	var errs field.ErrorList
+	check := func(path *field.Path, current, previous appsv2.ManagedServiceAccountSpec, name, oldName string) {
+		// Compare copies so omitted beta defaults and explicit defaults are equivalent.
+		applyManagedServiceAccountDefaults(&current, name)
+		applyManagedServiceAccountDefaults(&previous, oldName)
+		if current.ServiceAccountName != previous.ServiceAccountName {
+			errs = append(errs, field.Forbidden(path.Child("serviceAccountName"), "field is immutable"))
+		}
+		if *current.Create != *previous.Create {
+			errs = append(errs, field.Forbidden(path.Child("create"), "field is immutable"))
+		}
+	}
+	for key, ch := range next.Spec.ClickHouse {
+		m, prev := ch.ManagedClickHouse, old.Spec.ClickHouse[key].ManagedClickHouse
+		if m == nil {
+			continue
+		}
+		path := field.NewPath("spec", "clickhouse").Key(key).Child("managedClickhouse", "serviceAccount")
+		// A removed key keeps its original instance until the installation is deleted.
+		if ref := old.Status.ClickHouseStatus[key].Ref; prev == nil && ref.UID != "" {
+			live := &appsv2.ClickHouseInstance{}
+			address := client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}
+			if v.reader == nil || v.reader.Get(ctx, address, live) != nil || live.UID != ref.UID {
+				errs = append(errs, field.Forbidden(path, "cannot verify the original ClickHouse instance"))
+				continue
+			}
+			prev = live.Spec.Managed
+		}
+		if prev != nil {
+			check(path, m.ServiceAccount, prev.ServiceAccount, m.Name, prev.Name)
+		}
+	}
+	if m, prev := next.Spec.Kafka.ManagedKafka, old.Spec.Kafka.ManagedKafka; m != nil && prev != nil {
+		path := field.NewPath("spec", "kafka", "managedKafka", "serviceAccount")
+		check(path, m.ServiceAccount, prev.ServiceAccount, m.Name, prev.Name)
+	}
+	return errs
 }
 
 // validateHasDefaultInstance reports an error when a multi-instance infra type

@@ -31,6 +31,7 @@ import (
 	"github.com/wandb/operator/internal/controller/ctrlqueue"
 	"github.com/wandb/operator/internal/logx"
 	wmetrics "github.com/wandb/operator/internal/observability/metrics"
+	"github.com/wandb/operator/internal/observability/supportbundle"
 	"github.com/wandb/operator/internal/observability/telemetry"
 	serverManifest "github.com/wandb/operator/pkg/wandb/manifest"
 	"github.com/wandb/operator/pkg/wandb/manifest/registryauth"
@@ -134,6 +135,10 @@ func Reconcile(
 	}
 
 	if err := reconcileInstances(ctx, client, wandb, nil); err != nil {
+		// Registration can be waiting for the disabled collector to release its account.
+		if !supportbundle.Enabled(wandb) {
+			reconcileSupportBundle(ctx, client, wandb, telemetryConfig)
+		}
 		return ctrl.Result{}, err
 	}
 
