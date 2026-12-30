@@ -221,6 +221,9 @@ victoria-metrics-operator:
   podSecurityContext:
     seccompProfile:
       type: RuntimeDefault
+  # Its webhook isn't serving yet when Helm creates the telemetry CRs on first install
+  admissionWebhooks:
+    policy: Ignore
   crds:
     # Install Victoria CRDs through Helm's CRD phase so telemetry resources
     # in this chart can be created in the same release.
@@ -275,7 +278,12 @@ telemetry:
       runAsNonRoot: true
   scrape:
     enabled: true
+    # Requires reachable kubelets with serving certificates trusted by the service account CA.
+    kubeletDirect: false
+    # Local development only. Skips server identity checks for direct kubelet scrapes.
+    kubeletInsecureSkipVerify: false
     kubeletCadvisor: true
+    kubeletVolumeStats: true
     operators: true
     wandbApi: true
     infrastructure: true

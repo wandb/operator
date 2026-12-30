@@ -10,12 +10,10 @@ MySQL. Previously the renderer supplied a security override only for
 `moco-init`; the copy container retained upstream defaults. Both names now
 receive the same context through `podTemplate.overwriteContainers`.
 
-The pinned chart 0.26.0 (controller 0.36.0) already supports the copy-container
-override. Refresh the vendored MOCO CRD from that chart with `make
-generate-vendored`: its stale enum otherwise rejects `copy-moco-init`. The Go
-API dependency predates the named enum constant, so the renderer uses the
-upstream copy-container name with the API's string-backed type. This requires
-no chart, image, or controller upgrade.
+The MOCO CRD must allow `copy-moco-init` in the overwrite enum. Run
+`make generate-vendored` after chart upgrades to keep the test CRD in sync.
+The Go API dependency predates the named enum constant, so the renderer uses
+the upstream copy-container name with the API's string-backed type.
 
 The renderer preserves existing identity behavior and omits fixed IDs on
 OpenShift. Renderer tests are not proof of SCC compatibility: validate the

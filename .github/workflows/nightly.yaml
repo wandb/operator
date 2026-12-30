@@ -1,10 +1,10 @@
 name: Nightly WESTest
 
 # End-to-end testing of the operator via wandb/westest. Builds an operator
-# image+chart and runs local Kind scenarios, plus all seven GCP end-to-end scenarios on main.
+# image+chart and runs local Kind scenarios, plus AWS EKS scenarios on main.
 #   - schedule                    -> nightly build (2.0.0-nightly-<timestamp>)
 #   - manual (workflow_dispatch)  -> dev build (2.0.0-dev-[<tag>-]<timestamp>),
-#                                    builds the dispatched branch; set `dev_tag`
+#                                    builds main; set `dev_tag`
 #                                    to label it.
 #   - manual + `operator_version` -> skip the build and test that already-published
 #                                    chart version.
@@ -35,7 +35,7 @@ on:
         required: false
         default: ""
       operator_version:
-        description: "Test against this already-published operator chart version (e.g. 2.0.0-beta.3) instead of building. When set, the build is skipped."
+        description: "Skip the build and test this published operator chart version (e.g. 2.0.0-beta.3). Required outside main."
         type: string
         required: false
         default: ""
@@ -60,7 +60,7 @@ concurrency:
 
 env:
   # The action fixes the public WESTest repository; jobs can select only its tag.
-  WESTEST_IMAGE_TAG: "0.8.0"
+  WESTEST_IMAGE_TAG: "0.10.2"
   # Advance this reviewed baseline to a supported stable v2 release after GA.
   OPERATOR_UPGRADE_FROM_VERSION: "2.0.0-beta.8"
 
@@ -72,7 +72,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    secrets: inherit
     with:
       # schedule -> nightly; manual -> the selected channel (default dev).
       channel: ${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}
@@ -83,7 +82,7 @@ jobs:
     needs: build
     # Run when the build succeeded OR was skipped (published-version mode).
     if: ${{ always() && needs.build.result != 'failure' && needs.build.result != 'cancelled' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LIGHT || 'ubuntu-latest' }}
     permissions:
       contents: read
     outputs:
@@ -132,7 +131,7 @@ jobs:
     if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.has_local == 'true' }}
     # The full local-kind stack needs >=8 vCPU; a standard runner leaves MySQL and
     # the ClickHouse keeper Pending on Insufficient cpu.
-    runs-on: ubuntu-latest-8-cores
+    runs-on: ${{ vars.RUNNER_HEAVY || 'ubuntu-latest-8-cores' }}
     permissions:
       contents: read
     # Upgrade runs deploy and verify both the baseline and the chart under test.
@@ -158,7 +157,7 @@ jobs:
     name: ${{ matrix.scenario }}
     needs: [build, setup]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.setup.result == 'success' && needs.setup.outputs.has_cloud == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LIGHT || 'ubuntu-latest' }}
     environment: ${{ matrix.environment }}
     permissions:
       contents: read
@@ -202,7 +201,7 @@ jobs:
   report:
     needs: [build, setup, local-test, cloud-test]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LIGHT || 'ubuntu-latest' }}
     permissions:
       contents: read
     steps:

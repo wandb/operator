@@ -16,14 +16,13 @@ LOCAL_SCENARIOS = [
     "local-kind-operator-upgrade",
 ]
 CLOUD_SCENARIOS = [
-    # AWS scenarios remain disabled. Legacy GCP scaffolds have no end-to-end validators.
-    {"scenario": "gcp-gke-gcs-hmac", "provider": "gcp", "environment": "westest-gcp"},
-    {"scenario": "gcp-gke-gcs-byob", "provider": "gcp", "environment": "westest-gcp"},
-    {"scenario": "gcp-gke-provider-services", "provider": "gcp", "environment": "westest-gcp"},
-    {"scenario": "gcp-gke-gcs-letsencrypt", "provider": "gcp", "environment": "westest-gcp"},
-    {"scenario": "gcp-gke-ingress-managed-cert", "provider": "gcp", "environment": "westest-gcp"},
-    {"scenario": "gcp-gke-gateway-managed-cert-regional", "provider": "gcp", "environment": "westest-gcp"},
-    {"scenario": "gcp-gke-gateway-managed-cert-global", "provider": "gcp", "environment": "westest-gcp"},
+    # GCP awaits perimeter access. Let's Encrypt HTTP-01 requires public application access.
+    {"scenario": "aws-eks-s3-irsa", "provider": "aws", "environment": "westest-aws"},
+    {"scenario": "aws-eks-s3-pod-identity", "provider": "aws", "environment": "westest-aws"},
+    {"scenario": "aws-eks-s3-byob", "provider": "aws", "environment": "westest-aws"},
+    {"scenario": "aws-eks-provider-services", "provider": "aws", "environment": "westest-aws"},
+    {"scenario": "aws-eks-s3-ingress-nginx", "provider": "aws", "environment": "westest-aws"},
+    {"scenario": "aws-eks-alb-acm", "provider": "aws", "environment": "westest-aws"},
 ]
 
 

@@ -5,6 +5,15 @@ published from an annotated `v2.x.y` or `v2.x.y-<prerelease>` tag. A single
 workflow publishes the operator image and Helm chart from the same commit, then
 creates the matching GitHub Release.
 
+## Registry access
+
+The [GAR action](../.github/actions/setup-gar/action.yml) uses GitHub OIDC
+and the repository variable `CI_WORKLOAD_IDENTITY_PROVIDER`. Core manages
+[direct grants](https://github.com/wandb/core/tree/main/terraform/ci/global)
+for the operator. Only v2 tag releases and the [nightly build](nightly-westest-testing.md)
+called by the nightly workflow on `main` can write to `wandb-production/public`.
+The standalone internal image and chart workflows have no publishing grant.
+
 ## Tagged release
 
 1. Open a release pull request against `main`.
@@ -13,7 +22,7 @@ creates the matching GitHub Release.
    - `version` in `deploy/operator/Chart.yaml`
    - `appVersion` in `deploy/operator/Chart.yaml`
    - `wandb-operator.image.tag` in `deploy/operator/values.yaml`
-3. Set the latest WATCHTOWER_VERSION on `Makefile`
+3. Set `WATCHTOWER_VERSION` in the `Dockerfile` to the desired Watchtower release tag.
 4. Run the chart validation commands used by CI:
 
    ```bash

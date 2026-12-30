@@ -11,7 +11,7 @@ on:
 jobs:
   release:
     name: Publish development image
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_HEAVY || 'ubuntu-latest-8-cores' }}
     permissions:
       contents: read
       id-token: write
@@ -31,37 +31,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
-
-      - id: auth
-        name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      - name: Set up Artifact Registry
+        uses: ./.github/actions/setup-gar
         with:
-          create_credentials_file: 'true'
-          token_format: access_token
-          project_id: wandb-production
-          workload_identity_provider: ${{ secrets.CI_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.CI_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
-
-      - name: Authorize Docker for Artifact Registry
-        run: gcloud auth configure-docker us-docker.pkg.dev --quiet
-
-      - name: Mint a token to read wandb/watchtower releases
-        id: watchtower-token
-        # The image build downloads the Watchtower binary from that private repo;
-        # this repo's GITHUB_TOKEN can't reach it.
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          app-id: ${{ secrets.WESTEST_APP_ID }}
-          private-key: ${{ secrets.WESTEST_APP_PRIVATE_KEY }}
-          owner: wandb
-          repositories: watchtower
-
-      - name: Download the Watchtower binary
-        env:
-          GH_TOKEN: ${{ steps.watchtower-token.outputs.token }}
-        run: make download-watchtower
+          provider: ${{ vars.CI_WORKLOAD_IDENTITY_PROVIDER }}
 
       - name: Download Grafana plugins
         run: make download-grafana-plugins

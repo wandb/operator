@@ -47,6 +47,8 @@ pre-built dashboards for the deployment.
 The operator and its component dependencies are distributed as a Helm chart
 ([`deploy/operator`](deploy/operator)), published as an OCI artifact.
 
+The bundled MOCO chart is enabled by default and requires Kubernetes 1.30 or newer.
+
 ```bash
 helm install wandb-operator \
   oci://us-docker.pkg.dev/wandb-production/public/wandb/charts/operator \
@@ -274,7 +276,8 @@ The default Tilt setup follows the normal operator install path:
 - rewrites non-loopback W&B hostnames through cluster CoreDNS so workloads can
   call the same URL through the local gateway or ingress
 - uses the published server manifest repository by default
-- keeps telemetry off unless `observabilityMode="full"` is set
+- keeps telemetry off by default. Set `"observability": {"mode": "full"}` in
+  `tilt-settings.star` to enable the [local telemetry stack](docs/monitoring.md#tilt-usage)
 
 Common W&B CR settings are scalar values such as `wandbHostname`,
 `wandbVersion`, `size`, `retentionPolicy`, `licenseFile`, `manifestSource`,

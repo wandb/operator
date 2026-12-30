@@ -33,14 +33,14 @@ class ApplicationReleaseTests(unittest.TestCase):
         return json.dumps({"tags": tags}).encode(), headers
 
     def test_selects_highest_stable_server_version_not_tag_order(self):
-        tags = ["0.9.9", "0.85.1", "0.86.0-rc.1", "0.86.0-beta.1", "0.86.0-daily.123",
-                "0.86.0-pre.123", "latest", "buildcache", "v10.0.0", "0.85.0", "00.99.0"]
+        tags = ["0.9.9", "0.85.1", "0.86.3-rc.1", "0.86.3-beta.1", "0.86.3-daily.123",
+                "0.86.3-pre.123", "latest", "buildcache", "v10.0.0", "0.85.0", "00.99.0"]
         self.assertEqual(app_release.select_version(tags), "0.85.1")
         self.assertEqual(app_release.select_version(tags, "0.85.0"), "0.85.0")
 
     def test_manual_override_must_be_a_published_stable_release(self):
-        for version in ["0.85.2", "0.86.0-rc.1", "0.86.0-beta.1", "0.86.0-daily.1",
-                        "0.86.0-pre.1", "latest", "v0.85.1", "0.85.1+build", "00.85.1", "0.85.1\n"]:
+        for version in ["0.85.2", "0.86.3-rc.1", "0.86.3-beta.1", "0.86.3-daily.1",
+                        "0.86.3-pre.1", "latest", "v0.85.1", "0.85.1+build", "00.85.1", "0.85.1\n"]:
             with self.subTest(version=version), self.assertRaisesRegex(ValueError, "stable"):
                 app_release.select_version(["0.85.1"], version)
 
@@ -54,7 +54,7 @@ class ApplicationReleaseTests(unittest.TestCase):
         digest = "sha256:" + hashlib.sha256(body).hexdigest()
         next_page = f"{app_release.REGISTRY_API}/tags/list?n=1000&last=0.85.0"
         responses = [self.tag_page(["0.85.0"], Link=f'<{next_page}>; rel="next"'),
-                     self.tag_page(["0.85.1", "0.9.9", "0.86.0-rc.1"]),
+                     self.tag_page(["0.85.1", "0.9.9", "0.86.3-rc.1"]),
                      (body, {"Docker-Content-Digest": digest})]
         with patch.object(app_release, "fetch", side_effect=responses) as fetch:
             self.assertEqual(app_release.resolve(), {
@@ -119,7 +119,15 @@ class MatrixTests(unittest.TestCase):
         "local-kind-proxy-tls",
         "local-kind-operator-upgrade",
     ]
-    gcp_scenarios = [
+    aws_scenarios = [
+        "aws-eks-s3-irsa",
+        "aws-eks-s3-pod-identity",
+        "aws-eks-s3-byob",
+        "aws-eks-provider-services",
+        "aws-eks-s3-ingress-nginx",
+        "aws-eks-alb-acm",
+    ]
+    disabled_gcp_scenarios = [
         "gcp-gke-gcs-hmac",
         "gcp-gke-gcs-byob",
         "gcp-gke-provider-services",
@@ -129,12 +137,12 @@ class MatrixTests(unittest.TestCase):
         "gcp-gke-gateway-managed-cert-global",
     ]
 
-    def test_main_runs_nine_local_and_all_seven_gcp_scenarios(self):
+    def test_main_runs_local_and_aws_scenarios(self):
         result = matrix.select_scenarios("refs/heads/main")
         self.assertEqual(json.loads(result["local_matrix"]), {"scenario": self.local_scenarios})
         self.assertEqual(json.loads(result["cloud_matrix"])["include"], [
-            {"scenario": scenario, "provider": "gcp", "environment": "westest-gcp"}
-            for scenario in self.gcp_scenarios
+            {"scenario": scenario, "provider": "aws", "environment": "westest-aws"}
+            for scenario in self.aws_scenarios
         ])
         self.assertEqual(result["has_local"], "true")
         self.assertEqual(result["has_cloud"], "true")
@@ -144,20 +152,21 @@ class MatrixTests(unittest.TestCase):
             with self.subTest(ref=ref):
                 result = matrix.select_scenarios(ref)
                 self.assertEqual(result["has_cloud"], "false")
+                self.assertEqual(json.loads(result["cloud_matrix"]), {"include": []})
                 self.assertEqual(json.loads(result["local_matrix"]), {"scenario": self.local_scenarios})
-                for scenario in self.gcp_scenarios:
+                for scenario in self.aws_scenarios:
                     with self.subTest(scenario=scenario), self.assertRaisesRegex(ValueError, "only run"):
                         matrix.select_scenarios(ref, scenario)
 
     def test_single_scenarios_skip_the_unused_job(self):
-        for scenario in self.gcp_scenarios:
+        for scenario in self.aws_scenarios:
             with self.subTest(scenario=scenario):
                 result = matrix.select_scenarios("refs/heads/main", scenario)
                 self.assertEqual(result["has_local"], "false")
                 self.assertEqual(result["has_cloud"], "true")
                 self.assertEqual(json.loads(result["local_matrix"]), {"scenario": []})
                 self.assertEqual(json.loads(result["cloud_matrix"]), {"include": [
-                    {"scenario": scenario, "provider": "gcp", "environment": "westest-gcp"},
+                    {"scenario": scenario, "provider": "aws", "environment": "westest-aws"},
                 ]})
         for ref in ["refs/heads/main", "refs/heads/feature"]:
             for scenario in self.local_scenarios:
@@ -169,8 +178,14 @@ class MatrixTests(unittest.TestCase):
                     self.assertEqual(json.loads(result["cloud_matrix"]), {"include": []})
 
     def test_disabled_scenarios_are_rejected(self):
-        for scenario in ["local-kind-app-test-data", "aws-eks-s3-irsa", "gcp-gke-ingress-in-cluster-services",
-                         "gcp-gke-gateway-in-cluster-services"]:
+        for scenario in [
+            *self.disabled_gcp_scenarios,
+            "gcp-gke-ingress-in-cluster-services",
+            "gcp-gke-gateway-in-cluster-services",
+            "aws-eks-s3-letsencrypt",
+            "aws-eks-benchmark-small",
+            "local-kind-app-test-data",
+        ]:
             with self.subTest(scenario=scenario), self.assertRaisesRegex(ValueError, "Unsupported"):
                 matrix.select_scenarios("refs/heads/main", scenario)
 
@@ -371,18 +386,59 @@ class RunnerTests(unittest.TestCase):
             command.assert_not_called()
         self.assertFalse((self.root / "westest-local-kind-ingress").exists())
 
-    def test_aws_uses_private_profile_with_session_token_and_boundary(self):
+    def test_aws_uses_private_profile_with_session_token_and_boundaries(self):
+        self.env["SCENARIO"] = "aws-eks-s3-byob"
         args = runner.docker_args(self.root, "aws", self.env)
         credentials = self.root / "auth/aws/credentials"
         self.assertIn("[Sandbox]", credentials.read_text())
         self.assertIn("aws_session_token = test-session-token", credentials.read_text())
         self.assertEqual(credentials.stat().st_mode & 0o777, 0o600)
         self.assertIn("WESTEST_AWS_IAM_PATH=/westest/", args)
-        self.assertTrue(any("WestestWorkloadBoundary" in arg for arg in args))
+        self.assertIn("WESTEST_AWS_ROLE_PERMISSIONS_BOUNDARY_ARN="
+                      "arn:aws:iam::770934259321:policy/WestestWorkloadBoundary", args)
+        self.assertIn("WESTEST_AWS_USER_PERMISSIONS_BOUNDARY_ARN="
+                      "arn:aws:iam::770934259321:policy/WestestTestUserBoundary", args)
+        self.assertIn("WESTEST_CLOUD_OPT_IN=1", args)
+        self.assertIn("WESTEST_AWS_PROFILE=Sandbox", args)
+        self.assertIn("WESTEST_AWS_REGION=us-west-2", args)
+        self.assertIn(f"type=bind,src={self.root / 'auth/aws'},dst=/root/.aws,readonly", args)
         for secret in ["test-id", "test-secret", "test-session-token"]:
             self.assertNotIn(secret, " ".join(args))
         self.assertNotIn("docker.sock", " ".join(args))
         self.assertNotIn("--network", args)
+
+    def test_aws_keeps_allowlists_and_only_supplies_route53_for_alb(self):
+        for entry in matrix.CLOUD_SCENARIOS:
+            if entry["provider"] != "aws":
+                continue
+            scenario = entry["scenario"]
+            with self.subTest(scenario=scenario):
+                args = runner.docker_args(self.root, "aws", dict(self.env, SCENARIO=scenario))
+                settings = dict(value.split("=", 1) for flag, value in zip(args, args[1:]) if flag == "--env")
+                for key in ["WESTEST_APP_LB_ALLOWLIST_ENABLED", "WESTEST_CONTROL_PLANE_ALLOWLIST_ENABLED"]:
+                    self.assertEqual(settings.get(key, "true"), "true")
+                zone = {k: v for k, v in settings.items() if k.startswith("WESTEST_AWS_ROUTE53_")}
+                if scenario == "aws-eks-alb-acm":
+                    self.assertEqual(zone, {
+                        "WESTEST_AWS_ROUTE53_ZONE_ID": "Z0082116229WXJHRHPQGM",
+                        "WESTEST_AWS_ROUTE53_ZONE_NAME": "westest-aws.wandb.ml",
+                    })
+                else:
+                    self.assertFalse(zone)
+
+    def test_parallel_aws_scenarios_use_distinct_sandbox_cluster_names(self):
+        names = set()
+        for entry in matrix.CLOUD_SCENARIOS:
+            if entry["provider"] != "aws":
+                continue
+            self.env["SCENARIO"] = entry["scenario"]
+            args = runner.docker_args(self.root, "aws", self.env)
+            name, = [arg.split("=", 1)[1] for arg in args if arg.startswith("WESTEST_CLUSTER_NAME=")]
+            self.assertTrue(name.startswith("westest-"))
+            self.assertNotIn(name, names)
+            if entry["scenario"] == "aws-eks-provider-services":
+                self.assertLessEqual(len(f"{name}-20260101t000000z-12345-redis"), 40)
+            names.add(name)
 
     def test_gcp_preserves_refreshable_adc_and_remaps_both_clients(self):
         source = self.root / "gha-creds-test.json"
@@ -466,8 +522,8 @@ class RunnerTests(unittest.TestCase):
                 self.assertIn(self.env["APP_MANIFEST_DIGEST"], step_summary.read_text())
 
     def test_runner_rejects_prerelease_apps_and_missing_release_metadata_before_docker(self):
-        for key, value in [("APP_VERSION", ""), ("APP_VERSION", "0.86.0-rc.1"),
-                           ("APP_VERSION", "0.86.0-beta.1"), ("APP_VERSION", "0.86.0-daily.1"),
+        for key, value in [("APP_VERSION", ""), ("APP_VERSION", "0.86.3-rc.1"),
+                           ("APP_VERSION", "0.86.3-beta.1"), ("APP_VERSION", "0.86.3-daily.1"),
                            ("APP_MANIFEST_DIGEST", "")]:
             with self.subTest(key=key, value=value):
                 env = dict(self.env, **{key: value})

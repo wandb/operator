@@ -3,6 +3,7 @@ package reconciler
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	apiv2 "github.com/wandb/operator/api/v2"
@@ -70,9 +71,10 @@ func applySupportBundle(
 	telemetryConfig telemetry.TelemetryRuntimeConfig,
 ) (ctrl.Result, error) {
 	status := &apiv2.SupportBundleStatusSummary{
-		CronJob: supportbundle.CronJobName(wandb),
-		Version: supportbundle.Version(wandb),
-		Image:   supportbundle.Image(wandb),
+		CronJob:       supportbundle.CronJobName(wandb),
+		Version:       supportbundle.Version(wandb),
+		Image:         supportbundle.Image(wandb),
+		BlockedReason: supportbundle.BlockedReason(wandb),
 	}
 	wandb.Status.SupportBundle = status
 
@@ -88,17 +90,6 @@ func applySupportBundle(
 		return ctrl.Result{RequeueAfter: defaultRequeueDuration}, nil
 	}
 
-	configMap, err := supportbundle.ConfigMap(wandb, telemetryConfig)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	currentConfigMap := &corev1.ConfigMap{ObjectMeta: objectKeyMeta(configMap)}
-	if err := upsertSupportBundleObject(ctx, c, wandb, currentConfigMap, configMap, true, func() {
-		currentConfigMap.Data = configMap.Data
-	}); err != nil {
-		return ctrl.Result{}, err
-	}
-
 	serviceAccount := supportbundle.ServiceAccount(wandb)
 	currentServiceAccount := &corev1.ServiceAccount{ObjectMeta: objectKeyMeta(serviceAccount)}
 	if err := upsertSupportBundleObject(ctx, c, wandb, currentServiceAccount, serviceAccount, true, func() {
@@ -107,7 +98,10 @@ func applySupportBundle(
 		return ctrl.Result{}, err
 	}
 
-	if err := applySupportBundleRBAC(ctx, c, wandb, telemetryConfig); err != nil {
+	if status.Running, err = supportBundleJobRunning(ctx, c, wandb); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := applySupportBundleRBAC(ctx, c, wandb, telemetryConfig, status.Running); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -122,30 +116,43 @@ func applySupportBundle(
 		return ctrl.Result{}, err
 	}
 
-	current, err := supportBundleCronJobCurrent(ctx, c, currentApplication, application.Spec.CronJobs[0])
+	current, err := supportBundleCronJobCurrent(ctx, c, currentApplication, application.Spec.CronJobs, status.CronJob)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if status.Running, err = supportBundleJobRunning(ctx, c, wandb); err != nil {
-		return ctrl.Result{}, err
-	}
-	if run, ok := currentApplication.Status.CronJobStatuses[supportbundle.CronJobName(wandb)]; ok {
+	if run, ok := currentApplication.Status.CronJobStatuses[status.CronJob]; ok {
 		status.LastSuccessfulTime = run.LastSuccessfulTime
 	}
 	status.Ready = currentApplication.Status.Ready && current
 	if !status.Ready {
 		return ctrl.Result{RequeueAfter: defaultRequeueDuration}, nil
 	}
+	if status.Running {
+		// Role changes wait for the run to finish
+		return ctrl.Result{RequeueAfter: supportBundleActiveJobRequeue}, nil
+	}
 	return ctrl.Result{}, nil
 }
 
 // supportBundleCronJobCurrent reports whether the Application controller has rolled the template into the CronJob
-func supportBundleCronJobCurrent(ctx context.Context, c ctrlClient.Client, app *apiv2.Application, desired batchv1.CronJob) (bool, error) {
-	cronJob := &batchv1.CronJob{}
-	if err := c.Get(ctx, ctrlClient.ObjectKey{Namespace: app.Namespace, Name: desired.Name}, cronJob); err != nil {
-		return false, ctrlClient.IgnoreNotFound(err)
+func supportBundleCronJobCurrent(
+	ctx context.Context,
+	c ctrlClient.Client,
+	app *apiv2.Application,
+	desiredCronJobs []batchv1.CronJob,
+	name string,
+) (bool, error) {
+	for _, desired := range desiredCronJobs {
+		if desired.Name != name {
+			continue
+		}
+		cronJob := &batchv1.CronJob{}
+		if err := c.Get(ctx, ctrlClient.ObjectKey{Namespace: app.Namespace, Name: name}, cronJob); err != nil {
+			return false, ctrlClient.IgnoreNotFound(err)
+		}
+		return metav1.IsControlledBy(cronJob, app) && apiequality.Semantic.DeepDerivative(desired.Spec, cronJob.Spec), nil
 	}
-	return metav1.IsControlledBy(cronJob, app) && apiequality.Semantic.DeepDerivative(desired.Spec, cronJob.Spec), nil
+	return false, fmt.Errorf("desired CronJob template %q not found in support-bundle Application %s/%s", name, app.Namespace, app.Name)
 }
 
 func applySupportBundlePodPolicy(ctx context.Context, c ctrlClient.Client, wandb *apiv2.WeightsAndBiases) error {
@@ -170,6 +177,16 @@ func applySupportBundlePodPolicy(ctx context.Context, c ctrlClient.Client, wandb
 
 	jobPolicy := supportbundle.WatchtowerJobPolicy(wandb, watchtowerServiceAccountName(wandb))
 	currentJobPolicy := &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: objectKeyMeta(jobPolicy)}
+	if err := c.Get(ctx, ctrlClient.ObjectKeyFromObject(jobPolicy), currentJobPolicy); err == nil &&
+		!apiequality.Semantic.DeepEqual(jobPolicy.Spec, currentJobPolicy.Spec) {
+		saved := wandb.DeepCopy()
+		if err := c.Status().Update(ctx, saved); err != nil {
+			return err
+		}
+		wandb.ResourceVersion = saved.ResourceVersion
+	} else if ctrlClient.IgnoreNotFound(err) != nil {
+		return err
+	}
 	if err := upsertSupportBundleObject(ctx, c, wandb, currentJobPolicy, jobPolicy, false, func() {
 		if !apiequality.Semantic.DeepEqual(jobPolicy.Spec, currentJobPolicy.Spec) {
 			currentJobPolicy.Spec = jobPolicy.Spec
@@ -191,30 +208,9 @@ func applySupportBundleRBAC(
 	c ctrlClient.Client,
 	wandb *apiv2.WeightsAndBiases,
 	telemetryConfig telemetry.TelemetryRuntimeConfig,
+	running bool,
 ) error {
-	desiredRoles := map[ctrlClient.ObjectKey]bool{}
-	for _, role := range supportbundle.Roles(wandb, telemetryConfig) {
-		// Owner references cannot cross namespaces, so a Role elsewhere is tracked by labels.
-		controlled := role.Namespace == wandb.Namespace
-		desiredRoles[ctrlClient.ObjectKeyFromObject(role)] = true
-
-		currentRole := &rbacv1.Role{ObjectMeta: objectKeyMeta(role)}
-		if err := upsertSupportBundleObject(ctx, c, wandb, currentRole, role, controlled, func() {
-			currentRole.Rules = role.Rules
-		}); err != nil {
-			return err
-		}
-
-		binding := supportbundle.RoleBinding(wandb, role)
-		currentBinding := &rbacv1.RoleBinding{ObjectMeta: objectKeyMeta(binding)}
-		if err := upsertSupportBundleObject(ctx, c, wandb, currentBinding, binding, controlled, func() {
-			currentBinding.RoleRef = binding.RoleRef
-			currentBinding.Subjects = binding.Subjects
-		}); err != nil {
-			return err
-		}
-	}
-	if err := deleteSupportBundleRoles(ctx, c, wandb, desiredRoles); err != nil {
+	if err := applySupportBundleRoles(ctx, c, wandb, telemetryConfig, running); err != nil {
 		return err
 	}
 
@@ -232,6 +228,55 @@ func applySupportBundleRBAC(
 		currentClusterBinding.RoleRef = clusterBinding.RoleRef
 		currentClusterBinding.Subjects = clusterBinding.Subjects
 	})
+}
+
+func applySupportBundleRoles(
+	ctx context.Context,
+	c ctrlClient.Client,
+	wandb *apiv2.WeightsAndBiases,
+	telemetryConfig telemetry.TelemetryRuntimeConfig,
+	running bool,
+) error {
+	desiredRoles := map[ctrlClient.ObjectKey]bool{}
+	for _, role := range supportbundle.Roles(wandb, telemetryConfig) {
+		// Owner references cannot cross namespaces, so a Role elsewhere is tracked by labels.
+		controlled := role.Namespace == wandb.Namespace
+		desiredRoles[ctrlClient.ObjectKeyFromObject(role)] = true
+
+		currentRole := &rbacv1.Role{ObjectMeta: objectKeyMeta(role)}
+		if err := upsertSupportBundleObject(ctx, c, wandb, currentRole, role, controlled, func() {
+			currentRole.Rules = desiredRoleRules(currentRole.Rules, role.Rules, running)
+		}); err != nil {
+			return err
+		}
+
+		binding := supportbundle.RoleBinding(wandb, role)
+		currentBinding := &rbacv1.RoleBinding{ObjectMeta: objectKeyMeta(binding)}
+		if err := upsertSupportBundleObject(ctx, c, wandb, currentBinding, binding, controlled, func() {
+			currentBinding.RoleRef = binding.RoleRef
+			currentBinding.Subjects = binding.Subjects
+		}); err != nil {
+			return err
+		}
+	}
+	if running {
+		return nil
+	}
+	return deleteSupportBundleRoles(ctx, c, wandb, desiredRoles)
+}
+
+// desiredRoleRules keeps the current rules alongside the desired ones while a collection runs
+func desiredRoleRules(current, desired []rbacv1.PolicyRule, running bool) []rbacv1.PolicyRule {
+	if !running {
+		return desired
+	}
+	rules := slices.Clone(desired)
+	for _, rule := range current {
+		if !slices.ContainsFunc(rules, func(r rbacv1.PolicyRule) bool { return apiequality.Semantic.DeepEqual(r, rule) }) {
+			rules = append(rules, rule)
+		}
+	}
+	return rules
 }
 
 // deleteSupportBundle waits for running collections when disabling, but stops them on install deletion so the finalizer cannot hang.
@@ -257,7 +302,6 @@ func deleteSupportBundle(ctx context.Context, c ctrlClient.Client, wandb *apiv2.
 	name := supportbundle.Name(wandb)
 	namespaced := []ctrlClient.Object{
 		&apiv2.Application{Name: name, Namespace: wandb.Namespace},
-		&corev1.ConfigMap{Name: name, Namespace: wandb.Namespace},
 		&corev1.ServiceAccount{Name: name, Namespace: wandb.Namespace},
 	}
 	for _, obj := range namespaced {

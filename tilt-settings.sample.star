@@ -19,8 +19,7 @@ SETTINGS = {
     "retentionPolicy": "detach",
     "licenseFile": "",
 
-    # Download Watchtower and enable Console v2 at /console. Uses gh auth token;
-    # authenticate gh with read access to wandb/watchtower.
+    # Download Watchtower and enable Console v2 at /console.
     "adminConsoleEnabled": False,
 
     # Install the suspended support-bundle CronJob template
@@ -48,7 +47,14 @@ SETTINGS = {
 
     # off, full, or forward. "full" enables VictoriaMetrics/Grafana operators
     # and exposes local telemetry endpoint resources.
-    "observabilityMode": "off",
+    "observability": {
+        "mode": "off",
+        "scrape": {
+            "kubeletDirect": False,
+            # Local development only, for direct scrapes of self-signed kubelets.
+            "kubeletInsecureSkipVerify": False,
+        },
+    },
 
     "logFormat": "pretty",
 

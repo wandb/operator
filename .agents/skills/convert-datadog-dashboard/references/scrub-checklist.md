@@ -16,15 +16,15 @@ These appear in `note`/`text` widget content, panel descriptions, and link targe
 Do not carry DD `template_variables[].defaults` into the Grafana JSON. Specifically:
 
 - `template_variables[].defaults` may list real customer namespace names — never preserve these in any form (not as a comment, not as a default filter, not as a panel description)
-- The `excluded-customer-ns` variable in the example DD source lists names like `wandb-annirudh`, `wandb-zalando`, `wb-sdd-4020c451`, `wandb-fe-crew`, `wandb-mademoiselle`, `wandb-gcpdaniel`, and various `wandb-*-perf-*` tenants. These are sensitive — they identify specific customers and internal tenants. They must NOT appear anywhere in the output.
+- The `excluded-customer-ns` variable in the example DD source lists names shaped like these (illustrative, not real): `wandb-acme`, `wandb-examplecorp`, `wb-abc-12345678`, `wandb-team-blue`, `wandb-<username>`, and various `wandb-*-perf-*` tenants. These are sensitive — they identify specific customers and internal tenants. They must NOT appear anywhere in the output.
 
-Since the converted dashboard uses no templating, the right behavior is to drop the entire `template_variables` array — but the literal customer names may still appear inline in `widget.definition.requests[].queries[].query` strings (e.g. as part of `customer-ns:wandb-foo` filter tokens). Those need fail-loudly handling (next section).
+Since the converted dashboard carries over no DD variables (its only variable is the house `namespace` one), the right behavior is to drop the entire `template_variables` array — but the literal customer names may still appear inline in `widget.definition.requests[].queries[].query` strings (e.g. as part of `customer-ns:wandb-foo` filter tokens). Those need fail-loudly handling (next section).
 
 ## Fail-loudly patterns (stop the conversion)
 
 If any of these survive substitution and would appear in the final JSON, stop and report the offending value. Do not write the file.
 
-- Any hardcoded customer namespace literal in a query filter, alias, title, or formula. Detect with: regex match against the names listed above, plus any string matching `(wandb|wb)-[a-z0-9]+` that ALSO appears in the DD source's `template_variables` defaults (this catches customer-ns names you might not have seen before — if a name appears in a defaults list AND inline in a query, that's a customer identifier).
+- Any hardcoded customer namespace literal in a query filter, alias, title, or formula. Detect with: any `customer-ns:` / `excluded-customer-ns:` filter token with a literal value, plus any string matching `(wandb|wb)-[a-z0-9]+` that ALSO appears in the DD source's `template_variables` defaults (this catches customer-ns names you might not have seen before — if a name appears in a defaults list AND inline in a query, that's a customer identifier).
 - Internal corporate hostnames matching `*.internal`, `*.corp.*`, or `*.private.*`
 - Any IP address in private ranges (`10.*`, `172.16-31.*`, `192.168.*`) hardcoded in a query or note
 - Any string matching `(eks|gke|aks)_cluster.name:[^,}]+` with a non-empty cluster name — cluster names often double as tenant identifiers
@@ -33,8 +33,8 @@ If any of these survive substitution and would appear in the final JSON, stop an
 When you fail loudly, surface the panel title, the field that contains the offending value, and a snippet of the surrounding text. Example output:
 
 ```
-SCRUB CHECK FAILED: panel "DB CPU Utilization" target A expression contains "customer-ns:wandb-annirudh".
-Source DataDog query: max:gcp.cloudsql.database.cpu.utilization{...,customer-ns:wandb-annirudh}
+SCRUB CHECK FAILED: panel "DB CPU Utilization" target A expression contains "customer-ns:wandb-acme".
+Source DataDog query: max:gcp.cloudsql.database.cpu.utilization{...,customer-ns:wandb-acme}
 This is a customer-identifying namespace literal and cannot be written to the dashboard JSON.
 Resolution: edit the DD source to remove the hardcoded customer-ns filter, or confirm explicitly that this customer name is safe to publish.
 ```
@@ -68,7 +68,7 @@ Replacement `text` panel:
 After all transformations, run these checks against the in-memory JSON:
 
 1. `grep -i "datadoghq" <json>` → no matches
-2. `grep -iE "(wandb|wb)-[a-z0-9-]+" <json> | grep -v '"wandb-<component>"' | grep -v '"wandb"'` → no matches (the dashboard's own UID and the `wandb` tag are allowed)
-3. `grep -E "\\$[a-z][a-z_-]+" <json>` → no matches outside `${DS_VICTORIAMETRICS}`, `${DS_VICTORIALOGS}`, `${DS_VICTORIATRACES}`, `$__rate_interval`, `$__interval` (these are Grafana built-ins and are fine)
+2. `grep -iE "(wandb|wb)-[a-z0-9-]+" <json> | grep -v '"wandb-<component>"' | grep -v '"wandb"' | grep -v 'wandb-operators\$' | grep -v '/d/wandb-' | grep -v 'wandb-operator\\"'` → no matches (allowed: the dashboard's own UID, the `wandb` tag, the copied `namespace` variable regex, `/d/wandb-*` links to sibling boards, and the operator `job` filter)
+3. `grep -E "\\$[a-z][a-z_-]+" <json>` → no matches outside `${DS_VICTORIAMETRICS}`, `${DS_VICTORIALOGS}`, `${DS_VICTORIATRACES}`, `$namespace`, `$__rate_interval`, `$__interval` (`$namespace` is the house variable; the rest are Grafana built-ins)
 
 If any check fails, stop and surface the matching line.

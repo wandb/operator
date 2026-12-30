@@ -123,8 +123,26 @@ func TestWriteState_MinioNoRegion(t *testing.T) {
 	require.NotNil(t, conn)
 
 	data := connectionData(written)
-	require.Equal(t, "s3://minio:minio123@minio.local:9000/my-bucket", data["url"])
+	require.Equal(t, "s3://minio:minio123@minio.local:9000/my-bucket?forcePathStyle=true", data["url"])
 	require.NotContains(t, data, "Region")
+}
+
+func TestWriteState_S3URLTLSEnabled(t *testing.T) {
+	_, written, conditions, _ := writeStateFixture(t,
+		map[string]string{"Host": "minio.local", "Port": "9000", "Bucket": "my-bucket", "TlsEnabled": "true"},
+		map[string]bool{"Host": true, "Port": true, "Bucket": true, "TlsEnabled": true},
+	)
+	require.Nil(t, conditions)
+	require.Equal(t, "s3://minio.local:9000/my-bucket?forcePathStyle=true&tls=true", connectionData(written)["url"])
+}
+
+func TestWriteState_S3URLExplicitFalse(t *testing.T) {
+	_, written, conditions, _ := writeStateFixture(t,
+		map[string]string{"Host": "minio.local", "Bucket": "my-bucket", "TlsEnabled": "false", "ForcePathStyle": "false"},
+		map[string]bool{"Host": true, "Bucket": true, "TlsEnabled": true, "ForcePathStyle": true},
+	)
+	require.Nil(t, conditions)
+	require.Equal(t, "s3://minio.local/my-bucket?forcePathStyle=false&tls=false", connectionData(written)["url"])
 }
 
 func TestWriteState_AwsIamNoHostNoKeys(t *testing.T) {
@@ -157,7 +175,7 @@ func TestWriteState_HostNoPortNoKeys(t *testing.T) {
 	require.Nil(t, conditions)
 
 	data := connectionData(written)
-	require.Equal(t, "s3://minio.local/my-bucket", data["url"], "host without port or creds")
+	require.Equal(t, "s3://minio.local/my-bucket?forcePathStyle=true", data["url"], "host without port or creds")
 }
 
 func TestWriteState_FullConfig(t *testing.T) {
@@ -176,7 +194,7 @@ func TestWriteState_FullConfig(t *testing.T) {
 	require.NotNil(t, conn)
 
 	data := connectionData(written)
-	require.Equal(t, "s3://access:secret@s3.example.com:443/my-bucket", data["url"])
+	require.Equal(t, "s3://access:secret@s3.example.com:443/my-bucket?forcePathStyle=true", data["url"])
 	require.Equal(t, "us-west-2", data["Region"])
 
 	// Optional flags: only url and Bucket are required.
@@ -229,7 +247,7 @@ func TestWriteState_LiteralValues(t *testing.T) {
 	data := connectionData(written)
 	require.Equal(t, "us-west-2", data["Region"])
 	require.Equal(t, "my-wandb-bucket", data["Bucket"])
-	require.Equal(t, "s3://access:secret@s3.us-west-2.amazonaws.com:443/my-wandb-bucket", data["url"])
+	require.Equal(t, "s3://access:secret@s3.us-west-2.amazonaws.com:443/my-wandb-bucket?forcePathStyle=true", data["url"])
 }
 
 func TestWriteState_PathPrefix(t *testing.T) {
@@ -247,7 +265,7 @@ func TestWriteState_PathPrefix(t *testing.T) {
 	)
 	require.Nil(t, conditions)
 	data := connectionData(written)
-	require.Equal(t, "s3://minio:minio123@minio.local:9000/my-bucket/team/prefix", data["url"])
+	require.Equal(t, "s3://minio:minio123@minio.local:9000/my-bucket/team/prefix?forcePathStyle=true", data["url"])
 	require.Equal(t, "team/prefix", data["Path"])
 	require.Equal(t, "Path", conn.Path.SecretKeyRef().Key)
 	require.NotNil(t, conn.Path.SecretKeyRef().Optional)

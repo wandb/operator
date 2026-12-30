@@ -181,6 +181,7 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 					ClickHouse:  map[string]apiv2.ClickHouseSpec{apiv2.DefaultInstanceName: {ManagedClickHouse: &apiv2.ManagedClickHouseSpec{}}},
 				},
 			}
+			wandb.Spec.Global.ImagePullSecrets = []v1.LocalObjectReference{{Name: "private-registry"}}
 			Expect(k8sClient.Create(ctx, wandb)).Should(Succeed())
 
 			By("Setting infra to ready")
@@ -251,7 +252,33 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 				return k8sClient.Get(ctx, types.NamespacedName{Name: wandbName + "-mysql-moco-init", Namespace: WandbNamespace}, job)
 			}, timeout, interval).Should(Succeed())
 
-			Expect(job.Spec.Template.Spec.Containers[0].Name).To(Equal("moco-init"))
+			pod := job.Spec.Template.Spec
+			Expect(pod.ServiceAccountName).To(Equal(job.Name))
+			sa := &v1.ServiceAccount{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(job), sa)).To(Succeed())
+			Expect(metav1.IsControlledBy(sa, wandb)).To(BeTrue())
+			Expect(sa.AutomountServiceAccountToken).To(HaveValue(BeFalse()))
+			Expect(pod.AutomountServiceAccountToken).To(HaveValue(BeFalse()))
+			Expect(pod.ImagePullSecrets).To(Equal(wandb.Spec.Global.ImagePullSecrets))
+			Expect(pod.SecurityContext.RunAsNonRoot).To(HaveValue(BeTrue()))
+			Expect(pod.SecurityContext.SeccompProfile.Type).To(Equal(v1.SeccompProfileTypeRuntimeDefault))
+			Expect(pod.Volumes).To(HaveLen(1))
+			credentials := pod.Volumes[0].Secret
+			Expect(credentials.SecretName).To(Equal(wandbName + "-mysql-connection"))
+			Expect(credentials.DefaultMode).To(HaveValue(Equal(int32(0440))))
+			Expect(credentials.Items).To(HaveLen(5))
+			for _, key := range []string{"Host", "Port", "Username", "Password", "Database"} {
+				Expect(credentials.Items).To(ContainElement(v1.KeyToPath{Key: key, Path: key}))
+			}
+			container := pod.Containers[0]
+			Expect(container.Name).To(Equal("moco-init"))
+			Expect(container.SecurityContext.AllowPrivilegeEscalation).To(HaveValue(BeFalse()))
+			Expect(container.SecurityContext.Capabilities.Drop).To(ConsistOf(v1.Capability("ALL")))
+			Expect(container.Env).To(BeEmpty())
+			Expect(container.VolumeMounts).To(ConsistOf(v1.VolumeMount{
+				Name: pod.Volumes[0].Name, MountPath: "/etc/mysql-connection", ReadOnly: true,
+			}))
+			Expect(container.Command[2]).To(ContainSubstring("mysql --defaults-file="))
 		})
 
 		It("Should create application components when infrastructure is ready", func() {
