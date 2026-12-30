@@ -166,7 +166,7 @@ func syncClickHouse(ctx context.Context, c *serviceClient, obj *v2.ClickHouseIns
 	if !obj.Status.Ready {
 		return 5 * time.Second, nil
 	}
-	return time.Minute, c.retireInfraAccounts(ctx)
+	return time.Minute, nil
 }
 
 // Keeper can finish an in-flight reconcile after its CR is gone, briefly

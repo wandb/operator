@@ -7,6 +7,9 @@ import (
 	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/observability/supportbundle"
 	"github.com/wandb/operator/internal/observability/telemetry"
+	redis "github.com/wandb/operator/pkg/vendored/redis-operator/redis/v1beta2"
+	replication "github.com/wandb/operator/pkg/vendored/redis-operator/redisreplication/v1beta2"
+	sentinel "github.com/wandb/operator/pkg/vendored/redis-operator/redissentinel/v1beta2"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,6 +40,28 @@ func TestBetaSupportBundleAccountCannotBeAdopted(t *testing.T) {
 	require.ErrorContains(t, err, "cannot verify existing")
 	require.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(sa), sa)))
 	require.NoError(t, reconcileInstances(ctx, c, w, nil))
+}
+
+func TestSupportBundleReservationBeforeRegistration(t *testing.T) {
+	for _, create := range []bool{true, false} {
+		for _, kind := range []string{"redis", "seaweedfs", "keeper"} {
+			ctx := t.Context()
+			c, w := serviceFixture(t)
+			w.Spec.SupportBundle.Enabled = ptr.To(true)
+			account := v2.ManagedServiceAccountSpec{ServiceAccountName: supportbundle.Name(w), Create: ptr.To(create)}
+			switch kind {
+			case "redis":
+				w.Spec.Redis = map[string]v2.RedisSpec{"default": {ManagedRedis: &v2.ManagedRedisSpec{Name: "cache", Namespace: w.Namespace, ServiceAccount: account}}}
+			case "seaweedfs":
+				w.Spec.ObjectStore["default"].ManagedObjectStore.ServiceAccount = account
+			case "keeper":
+				w.Spec.ClickHouse["default"].ManagedClickHouse.Keeper.ServiceAccount = account
+			}
+			require.NoError(t, c.Update(ctx, w))
+			require.ErrorContains(t, reconcileInstances(ctx, c, w, nil), "support bundle", kind, create)
+			require.Empty(t, registeredInstances(w))
+		}
+	}
 }
 
 func TestSupportBundleLeavesBetaInfrastructureAccountAlone(t *testing.T) {
@@ -76,6 +101,11 @@ func TestRetiredClickHouseKeepsServiceAccount(t *testing.T) {
 func TestReattachChecksServiceAccountsBeforeTransfer(t *testing.T) {
 	ctx := t.Context()
 	c, w := serviceFixture(t)
+	require.NoError(t, redis.AddToScheme(c.Scheme()))
+	require.NoError(t, replication.AddToScheme(c.Scheme()))
+	require.NoError(t, sentinel.AddToScheme(c.Scheme()))
+	w.Spec.Redis = map[string]v2.RedisSpec{"default": {ManagedRedis: &v2.ManagedRedisSpec{Name: "cache", Namespace: w.Namespace}}}
+	require.NoError(t, c.Update(ctx, w))
 	require.NoError(t, reconcileInstances(ctx, c, w, &manifest.Manifest{}))
 	require.NoError(t, CheckInstanceDeletion(ctx, c, w))
 	require.NoError(t, c.Delete(ctx, w))
@@ -90,13 +120,16 @@ func TestReattachChecksServiceAccountsBeforeTransfer(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, done)
 	next := recreateInstallation(t, c, w)
-	for _, sa := range []*v2.ManagedServiceAccountSpec{
-		&next.Spec.ClickHouse["default"].ManagedClickHouse.ServiceAccount,
-		&next.Spec.Kafka.ManagedKafka.ServiceAccount,
+	for name, sa := range map[string]*v2.ManagedServiceAccountSpec{
+		"cache":                  &next.Spec.Redis["default"].ManagedRedis.ServiceAccount,
+		"store":                  &next.Spec.ObjectStore["default"].ManagedObjectStore.ServiceAccount,
+		"example-clickhouse-chk": &next.Spec.ClickHouse["default"].ManagedClickHouse.Keeper.ServiceAccount,
+		"example-clickhouse":     &next.Spec.ClickHouse["default"].ManagedClickHouse.ServiceAccount,
+		"broker":                 &next.Spec.Kafka.ManagedKafka.ServiceAccount,
 	} {
 		sa.ServiceAccountName = "other"
 		require.ErrorContains(t, CheckReattachment(ctx, c, c.Scheme(), next), "cannot change serviceAccountName")
-		sa.ServiceAccountName = ""
+		sa.ServiceAccountName = name
 		sa.Create = ptr.To(false)
 		require.ErrorContains(t, reconcileInstances(ctx, c, next, nil), "cannot change serviceAccountName or create")
 		require.Empty(t, registeredInstances(next))

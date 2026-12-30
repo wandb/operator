@@ -159,9 +159,6 @@ func (c *serviceClient) allow(inventory serviceInventory) error {
 }
 
 func (c *serviceClient) discover(ctx context.Context, w *v2.WeightsAndBiases, inventory serviceInventory, purging bool) ([]serviceTarget, error) {
-	if purging {
-		inventory.includeRecordedAccounts(c.state)
-	}
 	if err := c.allow(inventory); err != nil {
 		return nil, err
 	}

@@ -6,9 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/pkg/wandb/manifest"
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -126,6 +124,11 @@ func TestInfraAccountLifecycle(t *testing.T) {
 	sa.Annotations["example.com/injected"] = "preserve"
 	sa.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "pull"}}
 	require.NoError(t, cl.Update(ctx, sa))
+	spec.Annotations["example.com/role"] = "updated"
+	require.NoError(t, reconcile())
+	require.NoError(t, cl.Get(ctx, key, sa))
+	require.Equal(t, "updated", sa.Annotations["example.com/role"])
+	require.Equal(t, "preserve", sa.Annotations["example.com/injected"])
 	spec.Annotations = nil
 	require.NoError(t, reconcile())
 	require.NoError(t, cl.Get(ctx, key, sa))
@@ -134,20 +137,7 @@ func TestInfraAccountLifecycle(t *testing.T) {
 	spec.Create = ptr.To(false)
 	require.ErrorContains(t, reconcile(), "instance-owned")
 	spec.Create = nil
-	spec.ServiceAccountName = "replacement"
-	require.NoError(t, reconcile())
-	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "rolling", Namespace: key.Namespace}}
-	sts.Spec.Template.Spec.ServiceAccountName = key.Name
-	require.NoError(t, cl.Create(ctx, sts))
-	require.NoError(t, c.retireInfraAccounts(ctx))
-	require.NoError(t, cl.Get(ctx, key, sa))
 	require.NoError(t, verifyRetainedResources(ctx, cl, cl.Scheme(), InstanceFor(obj)))
-	require.NoError(t, cl.Delete(ctx, sts))
-	require.NoError(t, c.retireInfraAccounts(ctx))
-	require.True(t, apierrors.IsNotFound(cl.Get(ctx, key, sa)))
-	require.NotContains(t, c.state.Resources, "ServiceAccount/store")
-	key.Name = spec.ServiceAccountName
-	require.NoError(t, cl.Get(ctx, key, sa))
 	require.NoError(t, cl.Delete(ctx, sa))
 	sa.ResourceVersion = ""
 	require.NoError(t, cl.Create(ctx, sa))

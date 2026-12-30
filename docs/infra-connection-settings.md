@@ -167,10 +167,12 @@ instance, W&B applications, migrations, MySQL init Jobs and Watchtower,
 including when you supply the accounts. The operator removes annotations
 you previously configured when you remove their keys from the spec.
 
-To switch to a supplied account, set `create: false` and choose a different
-name from the operator-owned account. During a rename the instance keeps the
-old account until it is ready and pods, StatefulSets and Deployments have
-stopped referencing that account.
+Choose `serviceAccountName` and `create` when you first configure the instance.
+Their effective values are immutable, including when you restore a removed
+key or reattach a detached instance. You can make an omitted default explicit
+and edit annotations. ClickHouse server and Keeper accounts are checked
+separately. When the support bundle is enabled, its ServiceAccount name is
+reserved in the W&B namespace for both created and supplied accounts.
 
 ### Checking detach and recovery
 

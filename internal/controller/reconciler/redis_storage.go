@@ -183,13 +183,8 @@ func (s *redisService) deleteResources(ctx context.Context) (time.Duration, erro
 			}
 		}
 	}
-	for _, kind := range []string{"Secret", "InputSecret"} {
-		if secret := s.live[kind]; secret != nil {
-			return 2 * time.Second, deleteRedisObject(ctx, s.Client, secret)
-		}
-	}
-	for _, obj := range s.live {
-		if _, ok := obj.(*corev1.ServiceAccount); ok {
+	for _, kind := range []string{"Secret", "InputSecret", "ServiceAccount"} {
+		if obj := s.live[kind]; obj != nil {
 			return 2 * time.Second, deleteRedisObject(ctx, s.Client, obj)
 		}
 	}

@@ -183,18 +183,14 @@ func (s *redisService) sync(ctx context.Context, storage client.Reader, recorder
 	if !i.Status.Ready {
 		return 5 * time.Second, nil
 	}
-	return time.Minute, resources.retireInfraAccounts(ctx)
+	return time.Minute, nil
 }
 
 // Only transfer and purge need all possible roots. Active reconciles read the
 // selected topology once and reuse those objects for resize and provisioning.
 func (s *redisService) load(ctx context.Context, topology string, legacy *v2.WeightsAndBiases) error {
 	i := s.instance
-	inventory := redisInventory(i)
-	if i.Spec.Phase == v2.InstancePurge {
-		inventory.includeRecordedAccounts(&i.Status.InstanceStatus)
-	}
-	for _, target := range inventory.targets {
+	for _, target := range redisInventory(i).targets {
 		if target.instanceOnly && topology != "" {
 			continue
 		}
@@ -277,9 +273,6 @@ func (s *redisService) lookup(ctx context.Context, kind string, obj client.Objec
 	}
 	if kind == "Secret" && key.Name == inputSecretName(i) {
 		kind = "InputSecret"
-	}
-	if kind == "ServiceAccount" {
-		kind = id
 	}
 	s.live[kind] = obj
 	i.Status.Resources[id] = obj.GetUID()

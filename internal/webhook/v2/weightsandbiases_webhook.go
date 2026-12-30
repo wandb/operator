@@ -574,24 +574,65 @@ func (v *WeightsAndBiasesCustomValidator) validateServiceAccountChanges(ctx cont
 			errs = append(errs, field.Forbidden(path.Child("create"), "field is immutable"))
 		}
 	}
-	for key, ch := range next.Spec.ClickHouse {
-		m, prev := ch.ManagedClickHouse, old.Spec.ClickHouse[key].ManagedClickHouse
+	// A removed key keeps its original instance until the installation is deleted.
+	original := func(ref appsv2.InstanceReference, live client.Object, path *field.Path) bool {
+		address := client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}
+		if v.reader == nil || v.reader.Get(ctx, address, live) != nil || live.GetUID() != ref.UID {
+			errs = append(errs, field.Forbidden(path, "cannot verify the original infrastructure instance"))
+			return false
+		}
+		return true
+	}
+	for key, redis := range next.Spec.Redis {
+		m, prev := redis.ManagedRedis, old.Spec.Redis[key].ManagedRedis
 		if m == nil {
 			continue
 		}
-		path := field.NewPath("spec", "clickhouse").Key(key).Child("managedClickhouse", "serviceAccount")
-		// A removed key keeps its original instance until the installation is deleted.
-		if ref := old.Status.ClickHouseStatus[key].Ref; prev == nil && ref.UID != "" {
-			live := &appsv2.ClickHouseInstance{}
-			address := client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}
-			if v.reader == nil || v.reader.Get(ctx, address, live) != nil || live.UID != ref.UID {
-				errs = append(errs, field.Forbidden(path, "cannot verify the original ClickHouse instance"))
+		path := field.NewPath("spec", "redis").Key(key).Child("managedRedis", "serviceAccount")
+		if ref := old.Status.RedisStatus[key].Ref; prev == nil && ref.UID != "" {
+			live := &appsv2.RedisInstance{}
+			if !original(ref, live, path) {
 				continue
 			}
 			prev = live.Spec.Managed
 		}
 		if prev != nil {
 			check(path, m.ServiceAccount, prev.ServiceAccount, m.Name, prev.Name)
+		}
+	}
+	for key, store := range next.Spec.ObjectStore {
+		m, prev := store.ManagedObjectStore, old.Spec.ObjectStore[key].ManagedObjectStore
+		if m == nil {
+			continue
+		}
+		path := field.NewPath("spec", "objectStore").Key(key).Child("managedObjectStore", "serviceAccount")
+		if ref := old.Status.ObjectStoreStatus[key].Ref; prev == nil && ref.UID != "" {
+			live := &appsv2.ObjectStoreInstance{}
+			if !original(ref, live, path) {
+				continue
+			}
+			prev = live.Spec.Managed
+		}
+		if prev != nil {
+			check(path, m.ServiceAccount, prev.ServiceAccount, m.Name, prev.Name)
+		}
+	}
+	for key, ch := range next.Spec.ClickHouse {
+		m, prev := ch.ManagedClickHouse, old.Spec.ClickHouse[key].ManagedClickHouse
+		if m == nil {
+			continue
+		}
+		path := field.NewPath("spec", "clickhouse").Key(key).Child("managedClickhouse")
+		if ref := old.Status.ClickHouseStatus[key].Ref; prev == nil && ref.UID != "" {
+			live := &appsv2.ClickHouseInstance{}
+			if !original(ref, live, path) {
+				continue
+			}
+			prev = live.Spec.Managed
+		}
+		if prev != nil {
+			check(path.Child("serviceAccount"), m.ServiceAccount, prev.ServiceAccount, m.Name, prev.Name)
+			check(path.Child("keeper", "serviceAccount"), m.Keeper.ServiceAccount, prev.Keeper.ServiceAccount, altinity.KeeperNsName(m).Name, altinity.KeeperNsName(prev).Name)
 		}
 	}
 	if m, prev := next.Spec.Kafka.ManagedKafka, old.Spec.Kafka.ManagedKafka; m != nil && prev != nil {

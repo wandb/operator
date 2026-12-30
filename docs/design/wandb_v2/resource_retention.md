@@ -83,10 +83,11 @@ intact. Supplied Secrets, accounts, databases, buckets and Gateways stay
 outside purge. The storage system's reclaim policy determines PV disposal.
 The W&B copy of a cross-namespace connection is disposable.
 
-For ClickHouse servers and Bufstream, choose `serviceAccountName` and
-`create` when you first configure the instance. Both settings are immutable,
-including when you reattach the instance. They default to the managed
-instance name and `true`. You can add, change or remove annotations on
+For Redis, SeaweedFS, ClickHouse servers, Keeper and Bufstream, choose
+`serviceAccountName` and `create` when you first configure the instance.
+Their effective values are immutable, including when you restore a removed key
+or reattach the instance. They default to the managed instance name and
+`true`. Keeper uses its own installation name. You can edit annotations on
 operator-created accounts. With `create: false`, manage annotations on the
 supplied account directly. When the support bundle is enabled, its
 ServiceAccount name is reserved in the W&B namespace.
@@ -387,9 +388,8 @@ blocks parent deletion and changes to the request or infrastructure settings.
 The operator confirms DELETE protection before restoring each same-namespace
 owner reference. Cross-namespace instances regain their explicit binding
 and Argo CD tracking. The provider resources retain their existing owners.
-Recovery verifies the UID and instance owner of every recorded ServiceAccount,
-including accounts retained during an unfinished rename. Customer-supplied
-accounts remain outside the instance inventory.
+Recovery verifies the UID and instance owner of every recorded ServiceAccount.
+Customer-supplied accounts remain outside the instance inventory.
 
 If interrupted, reconciliation resumes from the recorded UIDs. It clears
 the release acknowledgment only after persisting the new owner and

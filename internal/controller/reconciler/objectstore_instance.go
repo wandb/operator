@@ -122,5 +122,5 @@ func syncObjectStore(ctx context.Context, c *serviceClient, store *v2.ObjectStor
 	if !store.Status.Ready {
 		return 5 * time.Second, nil
 	}
-	return time.Minute, c.retireInfraAccounts(ctx)
+	return time.Minute, nil
 }
