@@ -48,6 +48,7 @@ SETTINGS = {
     # off, full, or forward. "full" enables VictoriaMetrics/Grafana operators
     # and exposes local telemetry endpoint resources.
     "observabilityMode": "off",
+    "observabilityKubeletDirect": False,
 
     "logFormat": "pretty",
 

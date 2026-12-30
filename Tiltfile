@@ -53,6 +53,7 @@ settings = {
 
     # off, full, forward.
     "observabilityMode": "off",
+    "observabilityKubeletDirect": False,
 
     "logFormat": "pretty",  # pretty, text, json
 
@@ -376,6 +377,9 @@ def build_operator_values(telemetry_namespace):
         },
         "telemetry": {
             "mode": settings.get("observabilityMode"),
+            "scrape": {
+                "kubeletDirect": as_bool(settings.get("observabilityKubeletDirect")),
+            },
             "crds": {
                 "victoriaMetrics": telemetry_enabled,
                 "grafana": grafana_enabled,
