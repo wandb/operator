@@ -21,7 +21,7 @@ func TestInfraAccountReservations(t *testing.T) {
 	w.Spec.Redis = map[string]v2.RedisSpec{"default": {ManagedRedis: &v2.ManagedRedisSpec{Name: "cache"}}, "other": {ManagedRedis: &v2.ManagedRedisSpec{Name: "other"}}}
 	s := w.Spec.Redis["other"].ManagedRedis
 	s.ServiceAccount.Create = ptr.To(false)
-	for _, name := range []string{"apps", "example-watchtower", "cache", "store", "broker", "example-clickhouse", "example-clickhouse-chk"} {
+	for _, name := range []string{"apps", "example-watchtower", "db-moco-init", "cache", "store", "broker", "example-clickhouse", "example-clickhouse-chk"} {
 		s.ServiceAccount.ServiceAccountName = name
 		require.ErrorContains(t, ValidateInfraServiceAccounts(w, nil), name)
 		s.Namespace = "isolated"
@@ -32,6 +32,22 @@ func TestInfraAccountReservations(t *testing.T) {
 	require.NoError(t, ValidateInfraServiceAccounts(w, nil))
 	m := &manifest.Manifest{Migrations: map[string]manifest.MigrationJob{"db": {ServiceAccount: &manifest.MigrationServiceAccount{Name: "migration"}}}}
 	require.ErrorContains(t, ValidateInfraServiceAccounts(w, m), "migration/db")
+}
+
+func TestMySQLInitAccountReservations(t *testing.T) {
+	c, w := serviceFixture(t)
+	w.Spec.MySQL["reports"] = v2.MySQLSpec{ManagedMysql: &v2.ManagedMysqlSpec{Name: "analytics", Namespace: "data"}}
+	account := &w.Spec.ObjectStore["default"].ManagedObjectStore.ServiceAccount
+	account.ServiceAccountName = "analytics-moco-init"
+	require.ErrorContains(t, reconcileInstances(t.Context(), c, w, nil), "MySQL init/reports")
+	require.Empty(t, registeredInstances(w))
+
+	w.Spec.ObjectStore["default"].ManagedObjectStore.Namespace = "data"
+	require.NoError(t, ValidateInfraServiceAccounts(w, nil))
+	m := &manifest.Manifest{Migrations: map[string]manifest.MigrationJob{"db": {ServiceAccount: &manifest.MigrationServiceAccount{Name: account.ServiceAccountName}}}}
+	require.ErrorContains(t, ValidateInfraServiceAccounts(w, m), "migration/db")
+	w.Spec.MySQL["reports"] = v2.MySQLSpec{ExternalMysql: &v2.MysqlConnection{}}
+	require.NoError(t, ValidateInfraServiceAccounts(w, m))
 }
 
 func TestInfraAccountLifecycle(t *testing.T) {

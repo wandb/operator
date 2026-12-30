@@ -318,6 +318,8 @@ func TestManagedProviderCreation(t *testing.T) {
 	require.True(t, w.Status.ObjectStoreStatus["default"].Ready)
 	require.Equal(t, "store-objectstore-connection", w.Status.ObjectStoreStatus["default"].ConnectionSecretRef.Name)
 	require.NoError(t, CheckInstanceDeletion(ctx, c, w))
+	_, err = runMysqlInitJob(ctx, c, w, manifest.Manifest{})
+	require.NoError(t, err)
 	original := registeredInstances(w)
 	accounts := map[string]types.UID{}
 	for id, s := range original {
@@ -355,6 +357,11 @@ func TestManagedProviderCreation(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, done)
 	verifyAccounts()
+	// Envtest has no garbage collector. Verify the temporary account stays with the deleting installation.
+	initAccount := &corev1.ServiceAccount{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: "db-moco-init"}, initAccount))
+	require.True(t, soleOwner(initAccount, w.UID))
+	require.True(t, metav1.IsControlledBy(initAccount, w))
 	next := recreateInstallation(t, c, w)
 	require.NoError(t, CheckReattachment(ctx, c, c.Scheme(), next))
 	require.NoError(t, reconcileInstances(ctx, c, next, nil))

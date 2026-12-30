@@ -47,11 +47,9 @@ func managedMysqlWriteState(ctx context.Context, c client.Client, db *apiv2.MySQ
 	return moco.WriteState(ctx, c, db, desired, confMap)
 }
 
-func managedMysqlSpecNamespacedName(spec *apiv2.ManagedMysqlSpec) types.NamespacedName {
-	return types.NamespacedName{
-		Namespace: spec.Namespace,
-		Name:      spec.Name,
-	}
+// The init Job and its account belong to W&B even when MySQL runs in another namespace.
+func mysqlInitJobKey(w *apiv2.WeightsAndBiases, spec *apiv2.ManagedMysqlSpec) types.NamespacedName {
+	return types.NamespacedName{Namespace: w.Namespace, Name: spec.Name + "-moco-init"}
 }
 
 // allMysqlInitSucceeded reports whether every managed MySQL instance has a
@@ -135,11 +133,10 @@ func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *a
 
 	logger := ctrl.LoggerFrom(ctx).WithName("mysqlInit").WithValues("instance", key)
 
-	specNamespacedName := managedMysqlSpecNamespacedName(spec)
-	jobName := fmt.Sprintf("%s-moco-init", specNamespacedName.Name)
-	logger.Info("Checking for MySQL init job", "job", jobName)
+	jobKey := mysqlInitJobKey(wandb, spec)
+	logger.Info("Checking for MySQL init job", "job", jobKey.Name)
 	job := &v1.Job{}
-	err := client.Get(ctx, types.NamespacedName{Name: jobName, Namespace: wandb.Namespace}, job)
+	err := client.Get(ctx, jobKey, job)
 
 	if err != nil && !errors.IsNotFound(err) {
 		return ctrl.Result{}, err
@@ -148,14 +145,14 @@ func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *a
 	if errors.IsNotFound(err) {
 		logger.Info("Creating MySQL init job")
 
-		connSecretName := fmt.Sprintf("%s-connection", specNamespacedName.Name)
+		connSecretName := fmt.Sprintf("%s-connection", spec.Name)
 
 		labels := map[string]string{
 			"app.kubernetes.io/managed-by": "wandb-operator",
 			"app.kubernetes.io/instance":   wandb.Name,
 			"app.kubernetes.io/component":  "moco-init",
 		}
-		sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: wandb.Namespace}}
+		sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: jobKey.Name, Namespace: jobKey.Namespace}}
 		if _, err := ctrl.CreateOrUpdate(ctx, client, sa, func() error {
 			sa.Labels = utils.MergeMapsStringString(sa.Labels, labels)
 			sa.AutomountServiceAccountToken = ptr.To(false)
@@ -169,7 +166,7 @@ func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *a
 			security.FSGroup = ptr.To(int64(mococonstants.ContainerGID))
 		}
 		job = &v1.Job{
-			ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: wandb.Namespace, Labels: labels},
+			ObjectMeta: metav1.ObjectMeta{Name: jobKey.Name, Namespace: jobKey.Namespace, Labels: labels},
 			Spec: v1.JobSpec{
 				Template: corev1.PodTemplateSpec{
 					Spec: corev1.PodSpec{
@@ -204,7 +201,7 @@ func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *a
 		}
 
 		wandb.Status.Wandb.MySQLInit[key] = apiv2.MigrationJobStatus{
-			Name:   jobName,
+			Name:   jobKey.Name,
 			Phase:  migrationPhaseRunning,
 			Reason: "JobCreated",
 		}
@@ -218,7 +215,7 @@ func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *a
 	if job.Status.Succeeded > 0 {
 		logger.Info("MySQL init job succeeded")
 		wandb.Status.Wandb.MySQLInit[key] = apiv2.MigrationJobStatus{
-			Name:      jobName,
+			Name:      jobKey.Name,
 			Succeeded: true,
 			Phase:     migrationPhaseSucceeded,
 			Reason:    "JobSucceeded",
@@ -232,7 +229,7 @@ func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *a
 	if job.Status.Failed > 0 {
 		logger.Info("MySQL init job failed")
 		wandb.Status.Wandb.MySQLInit[key] = apiv2.MigrationJobStatus{
-			Name:   jobName,
+			Name:   jobKey.Name,
 			Failed: true,
 			Phase:  migrationPhaseFailed,
 			Reason: "JobFailed",

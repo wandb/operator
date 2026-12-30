@@ -160,8 +160,8 @@ pull secrets from the namespace's default account, configure
 
 The account lives in the instance namespace, including when that differs from
 the W&B namespace. Within a namespace, use distinct account names for each
-instance, W&B applications, migrations and Watchtower, including when you
-supply the accounts. The operator removes annotations
+instance, W&B applications, migrations, MySQL init Jobs and Watchtower,
+including when you supply the accounts. The operator removes annotations
 you previously configured when you remove their keys from the spec.
 
 To switch to a supplied account, set `create: false` and choose a different
@@ -189,7 +189,10 @@ kubectl -n wandb get redisinstances,objectstoreinstances,clickhouseinstances,buf
 
 Run the inventory command again after deletion. Check for `detach` on each
 retained instance, an empty installation owner, and unchanged account UIDs
-and instance owners. Application accounts have a separate lifetime.
+and instance owners. For each managed MySQL instance, the init Job uses
+`<managed-mysql-name>-moco-init` in the W&B namespace, even when the
+database runs elsewhere. W&B owns this temporary account. Check that
+Kubernetes garbage-collects it after deletion and before recreating W&B.
 
 Follow the [recovery procedure](design/wandb_v2/resource_retention.md#recovery-after-detach)
 using the original manifest with the annotation

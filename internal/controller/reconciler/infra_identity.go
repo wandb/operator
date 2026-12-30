@@ -35,6 +35,12 @@ func ValidateInfraServiceAccounts(w *v2.WeightsAndBiases, m *manifest.Manifest) 
 		}
 		reserved[key] = workload
 	}
+	for key, db := range w.Spec.MySQL {
+		if s := db.ManagedMysql; s != nil {
+			job := mysqlInitJobKey(w, s)
+			reserve(job.Namespace, job.Name, "MySQL init/"+key)
+		}
+	}
 	for key, r := range w.Spec.Redis {
 		if s := r.ManagedRedis; s != nil {
 			reserve(s.Namespace, cmp.Or(s.ServiceAccount.ServiceAccountName, s.Name), "redis/"+key)
