@@ -30,6 +30,7 @@ import (
 	"github.com/wandb/operator/internal/controller/infra/managed/mysql/moco"
 	"github.com/wandb/operator/internal/controller/infra/managed/objectstore/seaweedfs"
 	"github.com/wandb/operator/internal/controller/infra/managed/redis/opstree"
+	"github.com/wandb/operator/internal/controller/reconciler"
 	"github.com/wandb/operator/internal/logx"
 	"github.com/wandb/operator/pkg/observability/supportbundle"
 	corev1 "k8s.io/api/core/v1"
@@ -284,6 +285,7 @@ func applyRedisDefaults(wandb *appsv2.WeightsAndBiases, previous map[string]apps
 		} else {
 			spec.ManagedRedis.Sentinel.Enabled = true
 		}
+		applyManagedServiceAccountDefaults(&spec.ManagedRedis.ServiceAccount, spec.ManagedRedis.Name)
 		wandb.Spec.Redis[key] = spec
 	}
 }
@@ -334,6 +336,7 @@ func applyObjectStoreDefaults(wandb *appsv2.WeightsAndBiases) {
 		if managed.Config.AccessKey == "" {
 			managed.Config.AccessKey = "admin"
 		}
+		applyManagedServiceAccountDefaults(&managed.ServiceAccount, managed.Name)
 		wandb.Spec.ObjectStore[key] = spec
 	}
 }
@@ -360,6 +363,7 @@ func applyClickHouseDefaults(wandb *appsv2.WeightsAndBiases) {
 			spec.ManagedClickHouse.Namespace = wandb.Namespace
 		}
 		applyManagedServiceAccountDefaults(&spec.ManagedClickHouse.ServiceAccount, spec.ManagedClickHouse.Name)
+		applyManagedServiceAccountDefaults(&spec.ManagedClickHouse.Keeper.ServiceAccount, altinity.KeeperNsName(spec.ManagedClickHouse).Name)
 		wandb.Spec.ClickHouse[key] = spec
 	}
 }
@@ -379,6 +383,9 @@ func (v *WeightsAndBiasesCustomValidator) validateSpec(ctx context.Context, newW
 	var allErrors field.ErrorList
 	var warnings admission.Warnings
 
+	if err := reconciler.ValidateInfraServiceAccounts(newWandb, nil); err != nil {
+		allErrors = append(allErrors, field.Forbidden(field.NewPath("spec"), err.Error()))
+	}
 	allErrors = append(allErrors, validateWandbSpec(newWandb)...)
 	allErrors = append(allErrors, validateMySQLSpec(newWandb)...)
 	allErrors = append(allErrors, validateRedisSpec(newWandb)...)

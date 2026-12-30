@@ -51,6 +51,7 @@ func (r *RedisInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 	b := ctrl.NewControllerManagedBy(mgr).For(&v2.RedisInstance{}).
+		Owns(&corev1.ServiceAccount{}, builder.MatchEveryOwner).
 		Owns(&corev1.Secret{}, builder.MatchEveryOwner).
 		Watches(&appsv1.StatefulSet{}, handler.EnqueueRequestsFromMapFunc(inputRequests(mgr.GetCache(), "RedisInstance"))).
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(redisClaimRequests))

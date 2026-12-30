@@ -99,6 +99,7 @@ func clickHouseInventory(obj *v2.ClickHouseInstance) serviceInventory {
 	inv.root(k, altinity.KeeperNsName(obj.Spec.Managed).Name).beforeDelete = func(ctx context.Context, c client.Client) (bool, error) {
 		return stopKeeper(ctx, c, obj, k)
 	}
+	inv.addInfraAccount(obj.Spec.Managed.Keeper.ServiceAccount, altinity.KeeperNsName(obj.Spec.Managed).Name)
 	sa := obj.Spec.Managed.ServiceAccount
 	if sa.Create == nil || *sa.Create {
 		inv.add(&corev1.ServiceAccount{}, cmp.Or(sa.ServiceAccountName, obj.Name))
@@ -136,6 +137,9 @@ func syncClickHouse(ctx context.Context, c *serviceClient, obj *v2.ClickHouseIns
 		if err != nil {
 			return 0, err
 		}
+		if err := c.reconcileInfraAccount(ctx, obj.Spec.Managed.Keeper.ServiceAccount, altinity.KeeperNsName(obj.Spec.Managed).Name); err != nil {
+			return 0, err
+		}
 		cond := managedClickHouseWriteState(ctx, c, obj, connection, store.Spec.Managed != nil)
 		if meta.IsStatusConditionFalse(cond, common.ReconciledType) {
 			// Invalid names fail before observation. Old readiness would produce a spurious connection warning.
@@ -162,7 +166,7 @@ func syncClickHouse(ctx context.Context, c *serviceClient, obj *v2.ClickHouseIns
 	if !obj.Status.Ready {
 		return 5 * time.Second, nil
 	}
-	return time.Minute, nil
+	return time.Minute, c.retireInfraAccounts(ctx)
 }
 
 // Keeper can finish an in-flight reconcile after its CR is gone, briefly

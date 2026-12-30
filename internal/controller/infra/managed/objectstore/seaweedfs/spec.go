@@ -1,6 +1,7 @@
 package seaweedfs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -112,6 +113,7 @@ func ToObjectStoreVendorSpec(ctx context.Context, store *apiv2.ObjectStoreInstan
 	}
 
 	specName := infraSpec.Name
+	accountName := cmp.Or(infraSpec.ServiceAccount.ServiceAccountName, specName)
 
 	storageQuantity, err := resource.ParseQuantity(infraSpec.StorageSize)
 	if err != nil {
@@ -158,6 +160,7 @@ func ToObjectStoreVendorSpec(ctx context.Context, store *apiv2.ObjectStoreInstan
 				VolumeSizeLimitMB:  &volumeSizeLimitMB,
 				MetricsPort:        ptr.To(seaweedMasterMetricsPort),
 				ComponentSpec: seaweedv1.ComponentSpec{
+					ServiceAccountName:       ptr.To(accountName),
 					PodSecurityContext:       seaweedPodSecurityContext(),
 					ContainerSecurityContext: seaweedContainerSecurityContext(),
 					Volumes:                  seaweedWritableVolumes(),
@@ -171,6 +174,7 @@ func ToObjectStoreVendorSpec(ctx context.Context, store *apiv2.ObjectStoreInstan
 					MetricsPort:     ptr.To(seaweedVolumeMetricsPort),
 					MaxVolumeCounts: ptr.To(maxVolumeCount),
 					ComponentSpec: seaweedv1.ComponentSpec{
+						ServiceAccountName:       ptr.To(accountName),
 						PodSecurityContext:       seaweedPodSecurityContext(),
 						ContainerSecurityContext: seaweedContainerSecurityContext(),
 						Volumes:                  seaweedWritableVolumes(),
@@ -189,6 +193,7 @@ func ToObjectStoreVendorSpec(ctx context.Context, store *apiv2.ObjectStoreInstan
 			},
 			S3: &seaweedv1.S3GatewaySpec{
 				ComponentSpec: seaweedv1.ComponentSpec{
+					ServiceAccountName:       ptr.To(accountName),
 					PodSecurityContext:       seaweedPodSecurityContext(),
 					ContainerSecurityContext: seaweedContainerSecurityContext(),
 					Affinity:                 infraSpec.Affinity,
@@ -220,6 +225,7 @@ func ToObjectStoreVendorSpec(ctx context.Context, store *apiv2.ObjectStoreInstan
 				MetricsPort: ptr.To(seaweedFilerMetricsPort),
 				Config:      ptr.To("[leveldb2]\nenabled = true\ndir = \"" + seaweedFilerDataMountPath + "\""),
 				ComponentSpec: seaweedv1.ComponentSpec{
+					ServiceAccountName:       ptr.To(accountName),
 					PodSecurityContext:       seaweedPodSecurityContext(),
 					ContainerSecurityContext: seaweedContainerSecurityContext(),
 					Volumes:                  seaweedWritableVolumes(),

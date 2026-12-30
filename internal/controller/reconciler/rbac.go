@@ -55,6 +55,9 @@ func createOrUpdateServiceAccount(
 		return fmt.Errorf("failed to get existing ServiceAccount: %w", err)
 	}
 
+	if owner := v3.GetControllerOf(existingServiceAccount); owner != nil && owner.APIVersion == v2.GroupVersion.String() && NewInstance(owner.Kind) != nil {
+		return fmt.Errorf("service account %s is owned by %s %s", serviceAccountName, owner.Kind, owner.Name)
+	}
 	existingServiceAccount.Annotations = serviceAccount.Annotations
 	existingServiceAccount.Labels = serviceAccount.Labels
 	existingServiceAccount.OwnerReferences = serviceAccount.OwnerReferences

@@ -150,6 +150,15 @@ func verifyRetainedResources(ctx context.Context, c client.Reader, scheme *runti
 		}
 	}
 	for id, uid := range i.State.Resources {
+		if name, ok := strings.CutPrefix(id, "ServiceAccount/"); ok {
+			sa := &corev1.ServiceAccount{}
+			if err := verify(sa, name, uid); err != nil {
+				return err
+			}
+			if !soleOwner(sa, i.GetUID()) {
+				return fmt.Errorf("unexpected owner of %s", id)
+			}
+		}
 		if name, ok := strings.CutPrefix(id, "PersistentVolumeClaim/"); ok {
 			if err := verify(&corev1.PersistentVolumeClaim{}, name, uid); err != nil {
 				return err

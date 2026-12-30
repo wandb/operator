@@ -188,6 +188,11 @@ func (s *redisService) deleteResources(ctx context.Context) (time.Duration, erro
 			return 2 * time.Second, deleteRedisObject(ctx, s.Client, secret)
 		}
 	}
+	for _, obj := range s.live {
+		if _, ok := obj.(*corev1.ServiceAccount); ok {
+			return 2 * time.Second, deleteRedisObject(ctx, s.Client, obj)
+		}
+	}
 	pending := false
 	for id, uid := range i.Status.Resources {
 		name, ok := strings.CutPrefix(id, "PersistentVolumeClaim/")

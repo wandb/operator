@@ -82,6 +82,7 @@ func objectStoreInventory(obj *v2.ObjectStoreInstance) serviceInventory {
 	}
 	n := seaweedfs.CreateNsNameBuilder(client.ObjectKeyFromObject(obj))
 	inv.root(&seaweed.Seaweed{}, obj.Name)
+	inv.addInfraAccount(obj.Spec.Managed.ServiceAccount, obj.Name)
 	inv.add(&corev1.Secret{}, n.ConfigName()).parent = "Seaweed/" + obj.Name
 	inv.add(&corev1.Secret{}, n.ConnectionName())
 	return inv
@@ -102,6 +103,9 @@ func syncObjectStore(ctx context.Context, c *serviceClient, store *v2.ObjectStor
 		}
 		externalStatus(&store.Status, store.Generation, cond, store.Status.ConnectionSecretRef != nil)
 	} else {
+		if err := c.reconcileInfraAccount(ctx, store.Spec.Managed.ServiceAccount, store.Name); err != nil {
+			return 0, err
+		}
 		cond, conn := managedObjectStoreWriteState(ctx, c, store)
 		cond = append(cond, seaweedfs.ReadState(ctx, c, client.ObjectKeyFromObject(store))...)
 		status, events, _ := seaweedfs.ComputeStatus(ctx, true, store.Status.Conditions, cond, store.Generation)
@@ -118,5 +122,5 @@ func syncObjectStore(ctx context.Context, c *serviceClient, store *v2.ObjectStor
 	if !store.Status.Ready {
 		return 5 * time.Second, nil
 	}
-	return time.Minute, nil
+	return time.Minute, c.retireInfraAccounts(ctx)
 }

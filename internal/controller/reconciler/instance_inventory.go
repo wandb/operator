@@ -28,6 +28,7 @@ type serviceTarget struct {
 	id           string
 	parent       string
 	root         bool
+	instanceOnly bool
 	verifyOrphan func() error
 	beforeDelete func(context.Context, client.Client) (bool, error)
 }
@@ -157,6 +158,9 @@ func (c *serviceClient) allow(inventory serviceInventory) error {
 }
 
 func (c *serviceClient) discover(ctx context.Context, w *v2.WeightsAndBiases, inventory serviceInventory, purging bool) ([]serviceTarget, error) {
+	if purging {
+		inventory.includeRecordedAccounts(c.state)
+	}
 	if err := c.allow(inventory); err != nil {
 		return nil, err
 	}
@@ -189,7 +193,7 @@ func (c *serviceClient) discover(ctx context.Context, w *v2.WeightsAndBiases, in
 				return nil, fmt.Errorf("unverified provider object %s", id)
 			}
 		case soleOwner(obj, c.owner.GetUID()):
-		case !purging && !c.state.Adopted && legacyInstallationOwner(obj, w):
+		case !t.instanceOnly && !purging && !c.state.Adopted && legacyInstallationOwner(obj, w):
 			transfer = append(transfer, obj)
 		case !purging && !c.state.Adopted && t.verifyOrphan != nil && len(obj.GetOwnerReferences()) == 0:
 			if err := t.verifyOrphan(); err != nil {
