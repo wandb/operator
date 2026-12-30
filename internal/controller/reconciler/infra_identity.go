@@ -11,6 +11,7 @@ import (
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity"
+	"github.com/wandb/operator/internal/observability/supportbundle"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,7 +34,12 @@ func validateInfraServiceAccounts(w *apiv2.WeightsAndBiases, mfst manifest.Manif
 			identities = append(identities, cmp.Or(m.ServiceAccount.ServiceAccountName, m.Name))
 		}
 	}
-	names := []string{w.Spec.Wandb.ServiceAccount.ServiceAccountName}
+	// Reserved even when disabled, because cleanup deletes these accounts by name.
+	names := []string{
+		w.Spec.Wandb.ServiceAccount.ServiceAccountName,
+		watchtowerServiceAccountName(w),
+		supportbundle.Name(w),
+	}
 	for _, ch := range w.Spec.ClickHouse {
 		if m := ch.ManagedClickHouse; m != nil {
 			identities = append(identities, cmp.Or(m.Keeper.ServiceAccount.ServiceAccountName, altinity.KeeperNsName(m).Name))
