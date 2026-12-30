@@ -334,6 +334,7 @@ func startTelemetryWatchTestManager(t *testing.T, ctx context.Context, operatorC
 	require.NoError(t, err)
 	reconciler := &WeightsAndBiasesReconciler{
 		Client:             mgr.GetClient(),
+		APIReader:          mgr.GetAPIReader(),
 		Scheme:             scheme,
 		Recorder:           mgr.GetEventRecorderFor("weightsandbiases"),
 		TelemetryConfigRef: configRef,

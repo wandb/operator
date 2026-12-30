@@ -324,6 +324,7 @@ func main() {
 			mgr.GetClient(),
 			controller.WeightsAndBiasesFieldManager,
 		),
+		APIReader:          mgr.GetAPIReader(),
 		Scheme:             mgr.GetScheme(),
 		DeployerClient:     &deployer.DeployerClient{DeployerAPI: deployerAPI},
 		Debug:              debug,

@@ -57,6 +57,7 @@ import (
 // WeightsAndBiasesReconciler reconciles a WeightsAndBiases object
 type WeightsAndBiasesReconciler struct {
 	client.Client
+	APIReader          client.Reader
 	IsAirgapped        bool
 	DeployerClient     deployer.DeployerInterface
 	Scheme             *runtime.Scheme
@@ -139,7 +140,7 @@ func (r *WeightsAndBiasesReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		log.Error(err, "failed to load telemetry configuration", "configMap", r.TelemetryConfigRef)
 		return ctrl.Result{}, err
 	}
-	return v2.Reconcile(ctx, r.Client, r.Recorder, wandb, telemetryConfig)
+	return v2.Reconcile(ctx, r.Client, r.APIReader, r.Recorder, wandb, telemetryConfig)
 }
 
 // Delete was taken from original v1 reconciler

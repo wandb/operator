@@ -38,10 +38,27 @@ type DetachTarget struct {
 	MarkAccount bool
 }
 
+type liveGetClient struct {
+	client.Client
+	reader client.Reader
+}
+
+func (c liveGetClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	return c.reader.Get(ctx, key, obj, opts...)
+}
+
+// WithLiveGets returns a client whose Gets use reader instead of the informer cache.
+// Informers for different types advance independently, so a cached workload can
+// reference an account that the ServiceAccount cache has not observed yet.
+func WithLiveGets(c client.Client, reader client.Reader) client.Client {
+	return liveGetClient{Client: c, reader: reader}
+}
+
 // DetachResources retries each dependency independently. A previous finalizer
 // attempt may have already detached the parent or some of its dependencies.
+// Gets on cl must be live; see WithLiveGets.
 func DetachResources(ctx context.Context, cl client.Client, owner client.Object, targets ...DetachTarget) error {
-	// Several components can share an account and cached reads can lag writes.
+	// Several components can share an account.
 	seen := map[client.ObjectKey]string{}
 	for _, target := range targets {
 		obj := target.Object

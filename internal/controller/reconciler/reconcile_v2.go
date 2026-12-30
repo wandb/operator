@@ -78,6 +78,7 @@ func runRetentionFinalizer(
 func Reconcile(
 	ctx context.Context,
 	client ctrlClient.Client,
+	apiReader ctrlClient.Reader,
 	recorder record.EventRecorder,
 	wandb *apiv2.WeightsAndBiases,
 	telemetryConfig telemetry.TelemetryRuntimeConfig,
@@ -110,31 +111,34 @@ func Reconcile(
 				return ctrl.Result{}, err
 			}
 
+			// A cached miss here would release a workload without its dependencies.
+			retentionClient := common.WithLiveGets(client, apiReader)
+
 			// Multi-instance infra: the per-type retention dispatcher applies the
 			// configured policy to each managed or external instance.
 			for key, spec := range wandb.Spec.ObjectStore {
-				if err = runObjectStoreRetentionFinalizer(ctx, client, wandb, key, spec); err != nil {
+				if err = runObjectStoreRetentionFinalizer(ctx, retentionClient, wandb, key, spec); err != nil {
 					return ctrl.Result{}, err
 				}
 			}
 			for key, spec := range wandb.Spec.MySQL {
-				if err = runMysqlRetentionFinalizer(ctx, client, wandb, key, spec); err != nil {
+				if err = runMysqlRetentionFinalizer(ctx, retentionClient, wandb, key, spec); err != nil {
 					return ctrl.Result{}, err
 				}
 			}
 			for key, spec := range wandb.Spec.Redis {
-				if err = runRedisRetentionFinalizer(ctx, client, wandb, key, spec); err != nil {
+				if err = runRedisRetentionFinalizer(ctx, retentionClient, wandb, key, spec); err != nil {
 					return ctrl.Result{}, err
 				}
 			}
 			for key, spec := range wandb.Spec.ClickHouse {
-				if err = runClickHouseRetentionFinalizer(ctx, client, wandb, key, spec); err != nil {
+				if err = runClickHouseRetentionFinalizer(ctx, retentionClient, wandb, key, spec); err != nil {
 					return ctrl.Result{}, err
 				}
 			}
 			// Kafka remains single-instance.
 			if wandb.Spec.Kafka.ManagedKafka != nil {
-				if err = runRetentionFinalizer(ctx, client, wandb, wandb.Spec.Kafka.ManagedKafka.ManagedInfraSpec, kafkaPurgeFinalizer, kafkaDetachFinalizer); err != nil {
+				if err = runRetentionFinalizer(ctx, retentionClient, wandb, wandb.Spec.Kafka.ManagedKafka.ManagedInfraSpec, kafkaPurgeFinalizer, kafkaDetachFinalizer); err != nil {
 					return ctrl.Result{}, err
 				}
 			}

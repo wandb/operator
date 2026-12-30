@@ -136,10 +136,11 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 
 			By("Running the reconciler")
 			reconciler := &WeightsAndBiasesReconciler{
-				Client:   k8sClient,
-				Scheme:   scheme.Scheme,
-				Recorder: record.NewFakeRecorder(10),
-				EnableV2: true,
+				Client:    k8sClient,
+				APIReader: k8sClient,
+				Scheme:    scheme.Scheme,
+				Recorder:  record.NewFakeRecorder(10),
+				EnableV2:  true,
 			}
 
 			Expect(k8sClient.Get(ctx, wandbLookupKey, wandb)).Should(Succeed())
@@ -210,10 +211,11 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 
 			By("Running the reconciler")
 			reconciler := &WeightsAndBiasesReconciler{
-				Client:   k8sClient,
-				Scheme:   scheme.Scheme,
-				Recorder: record.NewFakeRecorder(10),
-				EnableV2: true,
+				Client:    k8sClient,
+				APIReader: k8sClient,
+				Scheme:    scheme.Scheme,
+				Recorder:  record.NewFakeRecorder(10),
+				EnableV2:  true,
 			}
 
 			_, err := reconciler.Reconcile(ctx, ctrl.Request{
@@ -321,10 +323,11 @@ var _ = Describe("WeightsAndBiases Controller V2", func() {
 
 			By("Running the reconciler")
 			reconciler := &WeightsAndBiasesReconciler{
-				Client:   k8sClient,
-				Scheme:   scheme.Scheme,
-				Recorder: record.NewFakeRecorder(10),
-				EnableV2: true,
+				Client:    k8sClient,
+				APIReader: k8sClient,
+				Scheme:    scheme.Scheme,
+				Recorder:  record.NewFakeRecorder(10),
+				EnableV2:  true,
 			}
 
 			_, err := reconciler.Reconcile(ctx, ctrl.Request{

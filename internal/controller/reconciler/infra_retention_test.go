@@ -16,6 +16,7 @@ import (
 	"github.com/wandb/operator/internal/controller/infra/managed/objectstore/seaweedfs"
 	"github.com/wandb/operator/internal/controller/infra/managed/redis/opstree"
 	"github.com/wandb/operator/internal/controller/infra/objectstore"
+	"github.com/wandb/operator/internal/observability/telemetry"
 	chkv1 "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse-keeper.altinity.com/v1"
 	chiv1 "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
 	redis "github.com/wandb/operator/pkg/vendored/redis-operator/redis/v1beta2"
@@ -23,14 +24,20 @@ import (
 	sentinel "github.com/wandb/operator/pkg/vendored/redis-operator/redissentinel/v1beta2"
 	seaweed "github.com/wandb/operator/pkg/vendored/seaweedfs-operator/seaweed.seaweedfs.com/v1"
 	"github.com/wandb/operator/pkg/wandb/manifest"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 // The fake client has no garbage collector. Verify the owner references that
@@ -212,6 +219,46 @@ func TestRedisRetentionRetryAndInstanceOverride(t *testing.T) {
 	require.Equal(t, []metav1.OwnerReference{other}, sa.OwnerReferences)
 	require.NoError(t, c.Get(ctx, key, workload))
 	require.True(t, common.IsDetached(workload, w.UID))
+}
+
+func TestDetachReadsPastStaleServiceAccountCache(t *testing.T) {
+	ctx := t.Context()
+	c, w := manifestSecretTestClient(t)
+	for _, add := range []func(*runtime.Scheme) error{
+		admissionv1.AddToScheme, appsv1.AddToScheme, batchv1.AddToScheme, networkingv1.AddToScheme, rbacv1.AddToScheme, gatewayv1.Install,
+		redis.AddToScheme, replication.AddToScheme, sentinel.AddToScheme,
+	} {
+		require.NoError(t, add(c.Scheme()))
+	}
+	cache := &apiv2.ManagedRedisSpec{
+		Name: "cache", Namespace: w.Namespace, StorageSize: "1Gi",
+		ServiceAccount: apiv2.ManagedServiceAccountSpec{ServiceAccountName: "cache-new"},
+	}
+	w.Finalizers = []string{CleanupFinalizer}
+	w.Spec.RetentionPolicy.OnDelete = apiv2.DetachOnDelete
+	w.Spec.Redis = map[string]apiv2.RedisSpec{"cache": {ManagedRedis: cache}}
+	require.NoError(t, c.Update(ctx, w))
+	workload, err := opstree.ToRedisStandaloneVendorSpec(ctx, w, cache, c.Scheme(), manifest.Manifest{})
+	require.NoError(t, err)
+	require.NoError(t, c.Create(ctx, workload))
+	require.Empty(t, reconcileInfraServiceAccount(ctx, c, w, opstree.RedisModuleName, cache.Name, cache.ServiceAccount))
+	require.NoError(t, c.Delete(ctx, w))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(w), w))
+
+	stale := interceptor.NewClient(c, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.ServiceAccount); ok {
+			return apierrors.NewNotFound(corev1.Resource("serviceaccounts"), key.Name)
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+	_, err = Reconcile(ctx, stale, c, record.NewFakeRecorder(10), w, telemetry.TelemetryRuntimeConfig{})
+	require.NoError(t, err)
+
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(workload), workload))
+	require.True(t, common.IsDetached(workload, w.UID))
+	sa := &corev1.ServiceAccount{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: "cache-new"}, sa))
+	require.True(t, common.IsDetached(sa, w.UID), "retained workload must keep its account")
 }
 
 func TestRetainedKafkaWithExistingAccount(t *testing.T) {
