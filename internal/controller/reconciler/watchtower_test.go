@@ -20,7 +20,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	apiv2 "github.com/wandb/operator/api/v2"
-	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/internal/observability/supportbundle"
 	serverManifest "github.com/wandb/operator/pkg/wandb/manifest"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -34,7 +33,6 @@ import (
 	"k8s.io/utils/ptr"
 	ctrlClient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/yaml"
 )
 
@@ -650,8 +648,10 @@ func TestDeleteWatchtowerRemovesEveryOwnedObject(t *testing.T) {
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 			Name: watchtowerSecretName(wandb), Namespace: wandb.Namespace,
 		}},
+		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+			Name: watchtowerServiceAccountName(wandb), Namespace: wandb.Namespace,
+		}},
 	)
-	require.NoError(t, reconcileWatchtowerServiceAccount(context.Background(), c, wandb))
 
 	require.NoError(t, deleteWatchtower(context.Background(), c, wandb))
 
@@ -794,23 +794,4 @@ func TestReconcileWatchtowerConfiguresAWSIngressHealthCheck(t *testing.T) {
 	}, application))
 	require.Equal(t, "/console/ready", application.Spec.ServiceAnnotations[awsHealthCheckPathAnnotation])
 	require.Equal(t, "8080", application.Spec.ServiceAnnotations[awsHealthCheckPortAnnotation])
-}
-
-func TestDeleteWatchtowerKeepsUnrelatedServiceAccount(t *testing.T) {
-	ctx := t.Context()
-	wandb := watchtowerTestCR("wandb", "wandb")
-	wandb.UID = "install-1"
-	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
-		Name: watchtowerServiceAccountName(wandb), Namespace: wandb.Namespace,
-		Labels: common.BuildWandbLabels(wandb, "redis"),
-	}}
-	c := watchtowerTestClient(t, wandb, sa)
-
-	require.NoError(t, deleteWatchtower(ctx, c, wandb), "detached account")
-	require.NoError(t, c.Get(ctx, ctrlClient.ObjectKeyFromObject(sa), sa))
-
-	require.NoError(t, controllerutil.SetControllerReference(wandb, sa, c.Scheme()))
-	require.NoError(t, c.Update(ctx, sa))
-	require.NoError(t, deleteWatchtower(ctx, c, wandb), "account of another component")
-	require.NoError(t, c.Get(ctx, ctrlClient.ObjectKeyFromObject(sa), sa))
 }

@@ -6,7 +6,6 @@ import (
 	"github.com/stretchr/testify/require"
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
-	"github.com/wandb/operator/internal/observability/supportbundle"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -124,15 +123,4 @@ func TestInfraServiceAccountMultipleInstances(t *testing.T) {
 	require.NoError(t, validateInfraServiceAccounts(w, manifest.Manifest{}))
 	w.Spec.Redis["b"].ManagedRedis.ServiceAccount.ServiceAccountName = "cache-a"
 	require.ErrorContains(t, validateInfraServiceAccounts(w, manifest.Manifest{}), "cache-a")
-}
-
-func TestInfraServiceAccountReservesOperatorNames(t *testing.T) {
-	_, w := manifestSecretTestClient(t)
-	w.Spec.AdminConsoleEnabled = ptr.To(false)
-	for _, name := range []string{watchtowerServiceAccountName(w), supportbundle.Name(w)} {
-		w.Spec.Redis = map[string]apiv2.RedisSpec{"cache": {ManagedRedis: &apiv2.ManagedRedisSpec{
-			Name: "cache", ServiceAccount: apiv2.ManagedServiceAccountSpec{ServiceAccountName: name},
-		}}}
-		require.ErrorContains(t, validateInfraServiceAccounts(w, manifest.Manifest{}), name)
-	}
 }

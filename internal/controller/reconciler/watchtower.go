@@ -167,16 +167,12 @@ func deleteWatchtower(ctx context.Context, c ctrlClient.Client, wandb *apiv2.Wei
 		}
 	}
 
-	sa := &corev1.ServiceAccount{}
-	saKey := ctrlClient.ObjectKey{Name: watchtowerServiceAccountName(wandb), Namespace: wandb.Namespace}
-	if err := c.Get(ctx, saKey, sa); ctrlClient.IgnoreNotFound(err) != nil {
-		return fmt.Errorf("failed to get Watchtower ServiceAccount: %w", err)
-	}
-	// Retained infrastructure or a user may hold an account with this name.
-	if metav1.IsControlledBy(sa, wandb) && sa.Labels[common.WandbComponentLabel] == watchtowerComponent {
-		if err := c.Delete(ctx, sa); err != nil && !apiErrors.IsNotFound(err) {
-			return fmt.Errorf("failed to delete Watchtower ServiceAccount: %w", err)
-		}
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+		Name:      watchtowerServiceAccountName(wandb),
+		Namespace: wandb.Namespace,
+	}}
+	if err := c.Delete(ctx, sa); err != nil && !apiErrors.IsNotFound(err) {
+		return fmt.Errorf("failed to delete Watchtower ServiceAccount: %w", err)
 	}
 
 	wandb.Status.WatchtowerStatus = nil
