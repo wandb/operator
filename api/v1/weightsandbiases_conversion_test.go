@@ -2102,3 +2102,26 @@ func TestConvertTo_ClickHouseOnlyNonConnectionKeys(t *testing.T) {
 		"only non-connection keys must not assert an external clickhouse")
 	require.NotContains(t, dst.Annotations, ClickHousePendingAnnotation)
 }
+
+func TestManagedAccountRoundTrip(t *testing.T) {
+	create := false
+	account := appsv2.ManagedServiceAccountSpec{Create: &create, ServiceAccountName: "cache-reader", Annotations: map[string]string{"example.com/team": "infra"}}
+	original := &appsv2.WeightsAndBiases{}
+	original.Spec.Redis = map[string]appsv2.RedisSpec{"cache": {ManagedRedis: &appsv2.ManagedRedisSpec{Name: "cache", ServiceAccount: account}}}
+	original.Spec.ObjectStore = map[string]appsv2.ObjectStoreSpec{"archive": {ManagedObjectStore: &appsv2.ManagedObjectStoreSpec{ServiceAccount: appsv2.ManagedServiceAccountSpec{ServiceAccountName: "archive"}}}}
+	original.Spec.ClickHouse = map[string]appsv2.ClickHouseSpec{"db": {ManagedClickHouse: &appsv2.ManagedClickHouseSpec{ServiceAccount: appsv2.ManagedServiceAccountSpec{ServiceAccountName: "server"}, Keeper: appsv2.ClickHouseKeeperSpec{ServiceAccount: appsv2.ManagedServiceAccountSpec{ServiceAccountName: "keeper"}}}}}
+	spoke := &WeightsAndBiases{}
+	require.NoError(t, spoke.ConvertFrom(original))
+	require.Empty(t, original.Annotations)
+	require.Contains(t, spoke.Annotations, infraAccountsAnnotation)
+	wire, err := json.Marshal(spoke)
+	require.NoError(t, err)
+	spoke = &WeightsAndBiases{}
+	require.NoError(t, json.Unmarshal(wire, spoke))
+	restored := &appsv2.WeightsAndBiases{}
+	require.NoError(t, spoke.ConvertTo(restored))
+	require.NotContains(t, restored.Annotations, infraAccountsAnnotation)
+	require.Equal(t, original.Spec.Redis, restored.Spec.Redis)
+	require.Equal(t, original.Spec.ObjectStore, restored.Spec.ObjectStore)
+	require.Equal(t, original.Spec.ClickHouse, restored.Spec.ClickHouse)
+}

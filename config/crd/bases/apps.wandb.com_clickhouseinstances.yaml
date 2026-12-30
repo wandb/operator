@@ -594,6 +594,17 @@ spec:
                       replicas:
                         format: int32
                         type: integer
+                      serviceAccount:
+                        properties:
+                          annotations:
+                            additionalProperties:
+                              type: string
+                            type: object
+                          create:
+                            type: boolean
+                          serviceAccountName:
+                            type: string
+                        type: object
                       storageSize:
                         type: string
                     type: object
