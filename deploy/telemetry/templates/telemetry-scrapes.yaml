@@ -1,4 +1,5 @@
 {{- if and (eq (include "telemetry.stackEnabled" .) "true") .Values.scrape.enabled }}
+{{- $skipKubeletVerify := and .Values.scrape.kubeletDirect .Values.scrape.kubeletInsecureSkipVerify }}
 {{- if .Values.scrape.kubeletCadvisor }}
 ---
 apiVersion: operator.victoriametrics.com/v1beta1
@@ -12,7 +13,11 @@ metadata:
 spec:
   scheme: https
   tlsConfig:
+    {{- if $skipKubeletVerify }}
+    insecureSkipVerify: true
+    {{- else }}
     caFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    {{- end }}
   bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
   relabelConfigs:
     - action: labelmap
@@ -42,7 +47,11 @@ metadata:
 spec:
   scheme: https
   tlsConfig:
+    {{- if $skipKubeletVerify }}
+    insecureSkipVerify: true
+    {{- else }}
     caFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    {{- end }}
   bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
   relabelConfigs:
     - action: labelmap

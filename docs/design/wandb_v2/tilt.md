@@ -10,7 +10,7 @@ Conditional resources:
 - `WandB-Namespace` appears when Tilt needs a W&B namespace for the CR or telemetry resources.
 - `gateway-api-crds` and `nginx-gateway-fabric` appear when `networkMode="gateway"`.
 - `ingress-nginx-*` appears when `networkMode="ingress"`.
-- `Telemetry-Endpoint-*` appears only when `observabilityMode="full"`.
+- `Telemetry-Endpoint-*` appears only when `observability.mode="full"`.
 
 Tilt generates the W&B CR through `go run ./hack/tilt/wandbcr`, then reads the
 typed YAML back for the resource name, namespace, networking mode, and endpoint

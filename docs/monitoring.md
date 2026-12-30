@@ -184,8 +184,23 @@ telemetry:
 
 ## Tilt Usage
 
-Telemetry is off by default in Tilt. Set `"observabilityMode": "full"` in
-`tilt-settings.star` for the local full stack.
+Telemetry is off by default in Tilt. Set `"observability": {"mode": "full"}`
+in the `SETTINGS` dictionary in `tilt-settings.star` for the local full stack.
+To test direct scrapes on stock Kind, use this entry instead.
+
+```python
+"observability": {
+    "mode": "full",
+    "scrape": {
+        "kubeletDirect": True,
+        "kubeletInsecureSkipVerify": True,
+    },
+},
+```
+
+Both scrape settings default to `False`. The older `observabilityMode` and
+`observabilityKubeletDirect` keys still work when their nested equivalents
+are omitted.
 
 Tilt renders the operator chart with `telemetry.mode=full`, enables the
 VictoriaMetrics and Grafana operator dependencies, and lets the controller read
