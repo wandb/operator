@@ -152,8 +152,7 @@ func mocoContainerSecurityContext() *corev1ac.SecurityContextApplyConfiguration 
 	return securityContext
 }
 
-// The pinned MOCO chart 0.26.0/controller 0.36.0 supports the copy init
-// container override. Our Go API dependency predates its named constant.
+// Our Go API dependency predates the named overwrite constant for copy-moco-init.
 const mocoCopyInitContainerName mocov1beta2.OverwriteableContainerName = mococonstants.CopyInitContainerName
 
 func mocoOverwriteContainers() []mocov1beta2.OverwriteContainer {

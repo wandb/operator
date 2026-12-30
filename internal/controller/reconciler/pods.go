@@ -36,6 +36,10 @@ func resolvePodSecurityContext(profile v2.WorkloadSecurityProfile) *v1.PodSecuri
 	return securityContext
 }
 
+func nonRootPodSecurityContext() *v1.PodSecurityContext {
+	return resolvePodSecurityContext(v2.WorkloadSecurityProfile{RunAsNonRoot: ptr.To(true)})
+}
+
 func resolveContainerSecurityContext(profile v2.WorkloadSecurityProfile) *v1.SecurityContext {
 	securityContext := &v1.SecurityContext{
 		AllowPrivilegeEscalation: new(false),
@@ -447,6 +451,18 @@ func resolveEnvvars(ctx context.Context, client ctrlClient.Client, wandb *v2.Wei
 							wandb.Namespace,
 							wandb.Spec.Wandb.ServiceAccount.ServiceAccountName,
 							issuer,
+						),
+					)
+				}
+			case "jwt-allowed-subjects":
+				if wandb.Spec.Wandb.InternalServiceAuth.Enabled != nil &&
+					*wandb.Spec.Wandb.InternalServiceAuth.Enabled {
+					components = append(
+						components,
+						fmt.Sprintf(
+							"system:serviceaccount:%s:%s",
+							wandb.Namespace,
+							wandb.Spec.Wandb.ServiceAccount.ServiceAccountName,
 						),
 					)
 				}

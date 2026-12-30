@@ -48,6 +48,8 @@ upgrade](docs/migrating-v1-to-v2.md). The v1 endpoint is disabled cluster-wide.
 The operator and its component dependencies are distributed as a Helm chart
 ([`deploy/operator`](deploy/operator)), published as an OCI artifact.
 
+The bundled MOCO chart is enabled by default and requires Kubernetes 1.30 or newer.
+
 ```bash
 helm install wandb-operator \
   oci://us-docker.pkg.dev/wandb-production/public/wandb/charts/operator \

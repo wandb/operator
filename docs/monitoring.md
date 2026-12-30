@@ -63,6 +63,40 @@ Notes:
 - When rendering YAML manually, use `helm template <release> ./deploy/operator --include-crds ...` so the VictoriaMetrics and Grafana CRDs are present before apply.
 - Use `helm rollback` to restore gateway configuration because Helm removes superseded gateway ConfigMaps during upgrades.
 
+## Scraping kubelets without node proxy access
+
+Set `telemetry.scrape.kubeletDirect=true` in the operator chart or
+`scrape.kubeletDirect=true` in the standalone telemetry chart. VMagent then
+uses its service account token and the existing `nodes/metrics` permission
+to scrape each node's HTTPS endpoint. The chart omits the extra
+`nodes/proxy` ClusterRole and binding. The default remains the API server
+proxy for clusters where VMagent cannot contact or verify kubelets directly.
+
+Before enabling direct access, check that VMagent can reach every node's
+kubelet port (usually 10250), that kubelets accept service account tokens
+and use webhook authorization, and that their serving certificates cover
+the discovered node addresses and chain to the CA mounted with the service
+account. Stock Kind's self-signed kubelet certificates do not meet this last
+requirement.
+
+On a test cluster, check both targets in VMagent's `/targets` view. Compare
+`container_cpu_usage_seconds_total` and `container_memory_working_set_bytes`
+by node, namespace, pod and container before and after the change. On nodes
+with mounted PVCs that report volume stats, also compare
+`kubelet_volume_stats_available_bytes`, `kubelet_volume_stats_capacity_bytes`
+and `kubelet_volume_stats_used_bytes` by namespace and claim. If a target
+fails or series disappear, restore `kubeletDirect=false` while investigating.
+
+## Private registry pull secrets
+
+The OTLP gateway, log agent and MySQL init job run under their own service
+accounts, not the namespace's `default` account. They no longer inherit image
+pull secrets attached to `default`. Configure pull secrets explicitly: the
+telemetry pods render them through the chart's `telemetry.imagePullSecrets`
+helper, and the MySQL init job uses `spec.global.imagePullSecrets` from the
+W&B resource. If your registry credentials exist only on the `default`
+service account, add them to this configuration before upgrading.
+
 ## Upgrading Grafana in full mode
 
 Upgrade the W&B Helm chart and its matching W&B operator image together. The

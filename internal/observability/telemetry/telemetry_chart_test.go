@@ -16,6 +16,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 )
 
@@ -102,6 +103,35 @@ func TestTelemetryChartForwardModeSkipsGrafanaButAddsForwarding(t *testing.T) {
 	mustNotContain(t, output, "kind: Grafana")
 }
 
+func TestTelemetryServiceSecurity(t *testing.T) {
+	output := runHelmTemplate(t, "--values", filepath.Join(operatorChartPath, "profiles", "telemetry-full.yaml"),
+		"--show-only", "templates/telemetry-grafana.yaml",
+		"--show-only", "charts/telemetry/templates/telemetry-victoria-core.yaml")
+	var kinds []string
+	for _, doc := range strings.Split(output, "\n---\n") {
+		var resource struct {
+			Kind string
+			Spec struct {
+				UseStrictSecurity                   bool
+				DisableAutomountServiceAccountToken bool
+				Deployment                          struct{ Spec appsv1.DeploymentSpec }
+			}
+		}
+		require.NoError(t, yaml.Unmarshal([]byte(doc), &resource))
+		switch resource.Kind {
+		case "Grafana":
+			require.Equal(t, ptr.To(false), resource.Spec.Deployment.Spec.Template.Spec.AutomountServiceAccountToken)
+		case "VMSingle", "VLSingle", "VTSingle", "VMAgent":
+			require.True(t, resource.Spec.UseStrictSecurity, resource.Kind)
+			require.Equal(t, resource.Kind != "VMAgent", resource.Spec.DisableAutomountServiceAccountToken, resource.Kind)
+		default:
+			continue
+		}
+		kinds = append(kinds, resource.Kind)
+	}
+	require.ElementsMatch(t, []string{"Grafana", "VMSingle", "VLSingle", "VTSingle", "VMAgent"}, kinds)
+}
+
 func TestTelemetryChartGatewayConfigRollout(t *testing.T) {
 	const external = "otlphttp/external"
 	const configMapPrefix = "victoria-otlp-gateway-config-"
@@ -124,6 +154,7 @@ func TestTelemetryChartGatewayConfigRollout(t *testing.T) {
 		var deployment appsv1.Deployment
 		var configMap corev1.ConfigMap
 		var logAgent appsv1.DaemonSet
+		accounts := map[string]*corev1.ServiceAccount{}
 		for _, doc := range strings.Split(output, "\n---\n") {
 			var metadata metav1.PartialObjectMetadata
 			if err := yaml.Unmarshal([]byte(doc), &metadata); err != nil {
@@ -131,6 +162,9 @@ func TestTelemetryChartGatewayConfigRollout(t *testing.T) {
 			}
 			var resource any
 			switch {
+			case metadata.Kind == "ServiceAccount":
+				accounts[metadata.Name] = &corev1.ServiceAccount{}
+				resource = accounts[metadata.Name]
 			case metadata.Kind == "Deployment" && metadata.Name == "victoria-otlp-gateway":
 				resource = &deployment
 			case metadata.Kind == "ConfigMap" && strings.HasPrefix(metadata.Name, configMapPrefix):
@@ -147,6 +181,17 @@ func TestTelemetryChartGatewayConfigRollout(t *testing.T) {
 		if deployment.Name == "" || configMap.Name == "" || logAgent.Name == "" {
 			t.Fatal("expected the gateway Deployment, gateway ConfigMap, and log-agent DaemonSet")
 		}
+		for name, spec := range map[string]corev1.PodSpec{
+			deployment.Name: deployment.Spec.Template.Spec,
+			logAgent.Name:   logAgent.Spec.Template.Spec,
+		} {
+			require.Equal(t, name, spec.ServiceAccountName)
+			require.NotNil(t, accounts[name])
+			require.Equal(t, ptr.To(false), accounts[name].AutomountServiceAccountToken)
+			require.Equal(t, ptr.To(false), spec.AutomountServiceAccountToken)
+			require.Equal(t, corev1.SeccompProfileTypeRuntimeDefault, spec.SecurityContext.SeccompProfile.Type)
+		}
+		require.Equal(t, ptr.To(int64(0)), logAgent.Spec.Template.Spec.Containers[0].SecurityContext.RunAsUser)
 		pod := deployment.Spec.Template
 		const configKey = "collector.yaml"
 		collectorConfig := configMap.Data[configKey]
@@ -517,4 +562,35 @@ func TestTelemetryChartSkipsNodesProxyRBACWhenKubeletScrapesOff(t *testing.T) {
 
 	mustNotContain(t, output, "name: kubelet-volume-stats")
 	mustNotContain(t, output, "vmagent-nodes-proxy")
+}
+
+func TestTelemetryChartDirectKubeletScrapes(t *testing.T) {
+	output := runHelmTemplate(t,
+		"--values", filepath.Join(operatorChartPath, "profiles", "telemetry-full.yaml"),
+		"--show-only", "charts/telemetry/templates/telemetry-scrapes.yaml",
+		"--set", "telemetry.scrape.kubeletDirect=true",
+	)
+	mustNotContain(t, output, "nodes/proxy")
+	mustNotContain(t, output, "vmagent-nodes-proxy")
+	mustNotContain(t, output, "/proxy/metrics")
+	mustNotContain(t, output, "kubernetes.default.svc:443")
+	mustContain(t, output, "regex: kubelet_volume_stats_(available|capacity|used)_bytes")
+	var paths []string
+	for _, doc := range strings.Split(output, "\n---\n") {
+		if !strings.Contains(doc, "kind: VMNodeScrape") {
+			continue
+		}
+		mustContain(t, doc, "scheme: https")
+		mustContain(t, doc, "caFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
+		mustContain(t, doc, "bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token")
+		mustNotContain(t, doc, "insecureSkipVerify: true")
+		mustNotContain(t, doc, "targetLabel: __address__")
+		mustContain(t, doc, "regex: __meta_kubernetes_node_label_(.+)")
+		for _, line := range strings.Split(doc, "\n") {
+			if path, ok := strings.CutPrefix(strings.TrimSpace(line), "replacement: "); ok {
+				paths = append(paths, path)
+			}
+		}
+	}
+	require.ElementsMatch(t, []string{"/metrics", "/metrics/cadvisor"}, paths)
 }

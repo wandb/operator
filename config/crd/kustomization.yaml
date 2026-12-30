@@ -4,6 +4,7 @@
 resources:
 - bases/apps.wandb.com_weightsandbiases.yaml
 - bases/apps.wandb.com_applications.yaml
+- bases/apps.wandb.com_actionruns.yaml
 - bases/apps.wandb.com_mysqlinstances.yaml
 - bases/apps.wandb.com_clickhouseinstances.yaml
 - bases/apps.wandb.com_objectstoreinstances.yaml

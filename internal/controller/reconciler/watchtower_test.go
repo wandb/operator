@@ -196,7 +196,7 @@ func TestReconcileWatchtowerSecretGeneratesAPassword(t *testing.T) {
 // database, object-store, OIDC, license and operator-managed credentials — so the
 // property worth pinning is that they are absent unless explicitly enabled.
 func TestReconcileWatchtowerRBACSecretWritesAreOptIn(t *testing.T) {
-	read := []string{"get", "list", "watch"}
+	read := []string{"get", "list"}
 	write := append(append([]string{}, read...), "create", "update", "patch", "delete")
 
 	for _, tc := range []struct {
@@ -234,7 +234,7 @@ func TestReconcileWatchtowerRBACSecretWritesAreOptIn(t *testing.T) {
 			// Nothing else is ever writable, opted in or not. configmaps shared a
 			// rule with secrets before the split, so it is the regression to catch.
 			for _, readOnly := range []string{"configmaps", "jobs", "cronjobs", "ingresses"} {
-				require.ElementsMatch(t, read, verbsFor(readOnly), "%s must stay read-only", readOnly)
+				require.ElementsMatch(t, []string{"get", "list", "watch"}, verbsFor(readOnly), "%s must stay read-only", readOnly)
 			}
 		})
 	}
@@ -564,10 +564,33 @@ func TestBuildWatchtowerApplicationPreservesSecurityBaseline(t *testing.T) {
 	pod := buildWatchtowerApplication(wandb, "api:8081", testOperatorImage).Spec.PodTemplate.Spec
 
 	assertPodSecurityBaseline(t, pod.SecurityContext)
-	assertOptionalBool(t, "runAsNonRoot", pod.SecurityContext.RunAsNonRoot, nil)
+	assertOptionalBool(t, "runAsNonRoot", pod.SecurityContext.RunAsNonRoot, ptr.To(true))
 	require.Len(t, pod.Containers, 1)
 	assertContainerSecurityBaseline(t, pod.Containers[0].SecurityContext)
 	assertOptionalBool(t, "readOnlyRootFilesystem", pod.Containers[0].SecurityContext.ReadOnlyRootFilesystem, nil)
+}
+
+func TestWatchtowerProjectsAPIIdentity(t *testing.T) {
+	wandb := watchtowerTestCR("wandb", "wandb")
+	c := watchtowerTestClient(t, wandb)
+	require.NoError(t, reconcileWatchtowerServiceAccount(t.Context(), c, wandb))
+	pod := buildWatchtowerApplication(wandb, "api:8081", testOperatorImage).Spec.PodTemplate.Spec
+	sa := &corev1.ServiceAccount{}
+	require.NoError(t, c.Get(t.Context(), types.NamespacedName{Name: pod.ServiceAccountName, Namespace: wandb.Namespace}, sa))
+	require.Equal(t, ptr.To(false), sa.AutomountServiceAccountToken)
+	require.Equal(t, ptr.To(false), pod.AutomountServiceAccountToken)
+	require.Len(t, pod.Volumes, 1)
+	require.Contains(t, pod.Containers[0].VolumeMounts, corev1.VolumeMount{
+		Name: pod.Volumes[0].Name, MountPath: "/var/run/secrets/kubernetes.io/serviceaccount", ReadOnly: true,
+	})
+	require.NotNil(t, pod.Volumes[0].Projected)
+	sources := pod.Volumes[0].Projected.Sources
+	require.Len(t, sources, 3)
+	require.Equal(t, &corev1.ServiceAccountTokenProjection{Path: "token", ExpirationSeconds: ptr.To(int64(3600))}, sources[0].ServiceAccountToken)
+	require.Equal(t, "kube-root-ca.crt", sources[1].ConfigMap.Name)
+	require.Equal(t, []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}}, sources[1].ConfigMap.Items)
+	require.Equal(t, "namespace", sources[2].DownwardAPI.Items[0].Path)
+	require.Equal(t, "metadata.namespace", sources[2].DownwardAPI.Items[0].FieldRef.FieldPath)
 }
 
 // The component label is what makes manifest-driven Application pruning skip

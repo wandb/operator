@@ -5,14 +5,17 @@ import (
 	"fmt"
 	"slices"
 
+	mococonstants "github.com/cybozu-go/moco/pkg/constants"
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/infra/managed/mysql/moco"
+	"github.com/wandb/operator/pkg/utils"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	v1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -91,6 +94,39 @@ func runMysqlInitJob(ctx context.Context, client client.Client, wandb *apiv2.Wei
 	return consolidateResults(results), nil
 }
 
+// Keep credentials out of the environment and process arguments. MOCO supplies
+// single-line values; quote option-file metacharacters and reject extra directives.
+const mysqlCmd = `set -eu
+umask 077
+client=$(mktemp)
+trap 'rm -f "$client"' EXIT
+cd /etc/mysql-connection
+option() {
+    value=$(sed 's/[\\"]/\\&/g' "$2")
+    case "$value" in *'
+'*) exit 1 ;; esac
+    printf '%s="%s"\n' "$1" "$value"
+}
+{
+    echo '[client]'
+    option host Host
+    option port Port
+    option user Username
+    option password Password
+} > "$client"
+database=$(cat Database)
+case "$database" in ''|*[!a-zA-Z0-9_]*) exit 1 ;; esac
+printf 'CREATE DATABASE IF NOT EXISTS %s;\n' "$database" | mysql --defaults-file="$client"
+`
+
+func mysqlInitVolume(secret string) corev1.Volume {
+	source := &corev1.SecretVolumeSource{SecretName: secret, DefaultMode: ptr.To(int32(0440))}
+	for _, key := range []string{"Host", "Port", "Username", "Password", "Database"} {
+		source.Items = append(source.Items, corev1.KeyToPath{Key: key, Path: key})
+	}
+	return corev1.Volume{Name: "connection", VolumeSource: corev1.VolumeSource{Secret: source}}
+}
+
 func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *apiv2.WeightsAndBiases, key string, spec *apiv2.ManagedMysqlSpec, mfst manifest.Manifest) (ctrl.Result, error) {
 	if wandb.Status.Wandb.MySQLInit[key].Succeeded {
 		return ctrl.Result{}, nil
@@ -114,53 +150,44 @@ func runMysqlInitJobInstance(ctx context.Context, client client.Client, wandb *a
 
 		connSecretName := fmt.Sprintf("%s-connection", specNamespacedName.Name)
 
-		// moco-writable has DDL/DML privileges on all non-system databases,
-		// so CREATE DATABASE works. The Oracle-era CREATE USER + GRANT steps
-		// are unnecessary — wandb connects directly as the secret's Username.
-		mysqlCmd := `mysql -h "$MYSQL_HOST" -P "$MYSQL_PORT" -u "$MYSQL_USER" -p"$MYSQL_PWD" ` +
-			`-e "CREATE DATABASE IF NOT EXISTS $MYSQL_DB;"`
-
-		envFromConn := func(name, key string) corev1.EnvVar {
-			return corev1.EnvVar{
-				Name: name,
-				ValueFrom: &corev1.EnvVarSource{
-					SecretKeyRef: &corev1.SecretKeySelector{
-						LocalObjectReference: corev1.LocalObjectReference{Name: connSecretName},
-						Key:                  key,
-					},
-				},
-			}
+		labels := map[string]string{
+			"app.kubernetes.io/managed-by": "wandb-operator",
+			"app.kubernetes.io/instance":   wandb.Name,
+			"app.kubernetes.io/component":  "moco-init",
+		}
+		sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: wandb.Namespace}}
+		if _, err := ctrl.CreateOrUpdate(ctx, client, sa, func() error {
+			sa.Labels = utils.MergeMapsStringString(sa.Labels, labels)
+			sa.AutomountServiceAccountToken = ptr.To(false)
+			return controllerutil.SetControllerReference(wandb, sa, client.Scheme())
+		}); err != nil {
+			return ctrl.Result{}, fmt.Errorf("reconcile MySQL init service account: %w", err)
 		}
 
+		security := nonRootPodSecurityContext()
+		if !utils.IsOpenShift() {
+			security.FSGroup = ptr.To(int64(mococonstants.ContainerGID))
+		}
 		job = &v1.Job{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      jobName,
-				Namespace: wandb.Namespace,
-				Labels: map[string]string{
-					"app.kubernetes.io/managed-by": "wandb-operator",
-					"app.kubernetes.io/instance":   wandb.Name,
-					"app.kubernetes.io/component":  "moco-init",
-				},
-			},
+			ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: wandb.Namespace, Labels: labels},
 			Spec: v1.JobSpec{
 				Template: corev1.PodTemplateSpec{
 					Spec: corev1.PodSpec{
-						// mysql-init runs before the W&B ServiceAccount exists, so set
-						// pull secrets on the pod directly rather than via the SA.
-						ImagePullSecrets: wandb.Spec.Global.ImagePullSecrets,
-						RestartPolicy:    corev1.RestartPolicyOnFailure,
+						ServiceAccountName:           sa.Name,
+						AutomountServiceAccountToken: ptr.To(false),
+						SecurityContext:              security,
+						Volumes:                      []corev1.Volume{mysqlInitVolume(connSecretName)},
+						ImagePullSecrets:             wandb.Spec.Global.ImagePullSecrets,
+						RestartPolicy:                corev1.RestartPolicyOnFailure,
 						Containers: []corev1.Container{
 							{
-								Name:    "moco-init",
-								Image:   moco.MocoMySQLImage(mysqlManifestConfig(mfst, key).Images["mysql"], wandb.Spec.Global.ImageRegistry),
-								Command: []string{"/bin/sh", "-c", mysqlCmd},
-								Env: []corev1.EnvVar{
-									envFromConn("MYSQL_HOST", "Host"),
-									envFromConn("MYSQL_PORT", "Port"),
-									envFromConn("MYSQL_USER", "Username"),
-									envFromConn("MYSQL_PWD", "Password"),
-									envFromConn("MYSQL_DB", "Database"),
-								},
+								Name:            "moco-init",
+								Image:           moco.MocoMySQLImage(mysqlManifestConfig(mfst, key).Images["mysql"], wandb.Spec.Global.ImageRegistry),
+								Command:         []string{"/bin/sh", "-c", mysqlCmd},
+								SecurityContext: resolveContainerSecurityContext(apiv2.WorkloadSecurityProfile{}),
+								VolumeMounts: []corev1.VolumeMount{{
+									Name: "connection", MountPath: "/etc/mysql-connection", ReadOnly: true,
+								}},
 							},
 						},
 					},

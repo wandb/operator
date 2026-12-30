@@ -153,7 +153,7 @@ anyone holding a W&B session, so turning it on is an explicit decision.
 |----------|------|-------|
 | `Application` | `wandb-watchtower` | `Kind: Deployment`, `replicas: 1`, labelled `weightsandbiases.apps.wandb.com/component=watchtower` so manifest-driven pruning skips it |
 | `Service` | `wandb-watchtower` | ClusterIP `8080`, derived from the Application by the application controller |
-| `ServiceAccount` | `wandb-watchtower` | Token automounted — unlike the W&B app pods, Watchtower calls the Kubernetes API |
+| `ServiceAccount` | `wandb-watchtower` | Automount disabled. The Watchtower pod projects a rotating API token, the cluster CA, and its namespace. |
 | `Role` / `RoleBinding` | `wandb-watchtower` | Namespaced reads: secrets, configmaps, jobs, ingresses. Secret **writes** are opt-in via `WATCHTOWER_ENABLE_SECRET_WRITES` — see the warning below |
 | `ClusterRole` / `ClusterRoleBinding` | `<namespace>-<cr-name>-watchtower` | Cluster-wide reads plus `weightsandbiases` `update/patch` |
 | Ingress path | `/watchtower` on the consolidated Ingress | Added in `reconcileConsolidatedIngress` |

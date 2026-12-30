@@ -104,6 +104,9 @@
         "enabled": {
           "type": "boolean"
         },
+        "kubeletDirect": {
+          "type": "boolean"
+        },
         "kubeletCadvisor": {
           "type": "boolean"
         },
