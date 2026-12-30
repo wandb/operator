@@ -5,33 +5,49 @@ import (
 	"fmt"
 
 	v2 "github.com/wandb/operator/api/v2"
+	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity"
 	"github.com/wandb/operator/internal/observability/supportbundle"
 	"k8s.io/utils/ptr"
 )
 
+type accountIdentity struct {
+	name   string
+	create bool
+}
+
 // Compare effective values because beta installations can predate admission defaults.
-func instanceAccount(i Instance) (string, bool) {
+func effectiveAccount(sa v2.ManagedServiceAccountSpec, fallback string) accountIdentity {
+	return accountIdentity{cmp.Or(sa.ServiceAccountName, fallback), ptr.Deref(sa.Create, true)}
+}
+
+func instanceAccounts(i Instance) (primary, keeper accountIdentity) {
 	if !i.managed {
-		return "", false
+		return
 	}
-	var sa v2.ManagedServiceAccountSpec
 	switch obj := i.Object.(type) {
+	case *v2.RedisInstance:
+		primary = effectiveAccount(obj.Spec.Managed.ServiceAccount, i.GetName())
+	case *v2.ObjectStoreInstance:
+		primary = effectiveAccount(obj.Spec.Managed.ServiceAccount, i.GetName())
 	case *v2.ClickHouseInstance:
-		sa = obj.Spec.Managed.ServiceAccount
+		m := obj.Spec.Managed
+		primary = effectiveAccount(m.ServiceAccount, i.GetName())
+		keeper = effectiveAccount(m.Keeper.ServiceAccount, altinity.KeeperNsName(m).Name)
 	case *v2.BufstreamInstance:
-		sa = obj.Spec.Managed.ServiceAccount
-	default:
-		return "", false
+		primary = effectiveAccount(obj.Spec.Managed.ServiceAccount, i.GetName())
 	}
-	return cmp.Or(sa.ServiceAccountName, i.GetName()), ptr.Deref(sa.Create, true)
+	return
 }
 
 // Retired keys and replacement installations have no previous W&B spec to compare.
 func checkInstanceAccount(live, want Instance) error {
-	name, create := instanceAccount(live)
-	nextName, nextCreate := instanceAccount(want)
-	if name != nextName || create != nextCreate {
+	primary, keeper := instanceAccounts(live)
+	nextPrimary, nextKeeper := instanceAccounts(want)
+	if primary != nextPrimary {
 		return fmt.Errorf("cannot change serviceAccountName or create for %s", live.id())
+	}
+	if keeper != nextKeeper {
+		return fmt.Errorf("cannot change serviceAccountName or create for %s Keeper", live.id())
 	}
 	return nil
 }
@@ -45,7 +61,20 @@ func CheckSupportBundleAccount(w *v2.WeightsAndBiases) error {
 	conflicts := func(ns, name string, sa v2.ManagedServiceAccountSpec) bool {
 		return cmp.Or(ns, w.Namespace) == w.Namespace && cmp.Or(sa.ServiceAccountName, name) == reserved
 	}
+	for key, redis := range w.Spec.Redis {
+		if m := redis.ManagedRedis; m != nil && conflicts(m.Namespace, m.Name, m.ServiceAccount) {
+			return fmt.Errorf("cannot use the support bundle ServiceAccount %s/%s for Redis %q", w.Namespace, reserved, key)
+		}
+	}
+	for key, store := range w.Spec.ObjectStore {
+		if m := store.ManagedObjectStore; m != nil && conflicts(m.Namespace, m.Name, m.ServiceAccount) {
+			return fmt.Errorf("cannot use the support bundle ServiceAccount %s/%s for SeaweedFS %q", w.Namespace, reserved, key)
+		}
+	}
 	for key, ch := range w.Spec.ClickHouse {
+		if m := ch.ManagedClickHouse; m != nil && conflicts(m.Namespace, altinity.KeeperNsName(m).Name, m.Keeper.ServiceAccount) {
+			return fmt.Errorf("cannot use the support bundle ServiceAccount %s/%s for Keeper %q", w.Namespace, reserved, key)
+		}
 		if m := ch.ManagedClickHouse; m != nil && conflicts(m.Namespace, m.Name, m.ServiceAccount) {
 			return fmt.Errorf("cannot use the support bundle ServiceAccount %s/%s for ClickHouse %q", w.Namespace, reserved, key)
 		}

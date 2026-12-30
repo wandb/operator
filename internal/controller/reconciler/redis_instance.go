@@ -89,6 +89,7 @@ func redisInventory(i *v2.RedisInstance) serviceInventory {
 		inv.root(&sentinel.RedisSentinel{}, n.SentinelName())
 		inv.root(&replication.RedisReplication{}, n.ReplicationName())
 		inv.root(&redis.Redis{}, n.StandaloneName())
+		inv.addInfraAccount(i.Spec.Managed.ServiceAccount, i.Name)
 	}
 	inv.add(&corev1.Secret{}, redisConnectionName(i))
 	if i.Spec.Managed == nil {
@@ -100,11 +101,11 @@ func redisInventory(i *v2.RedisInstance) serviceInventory {
 func (s *redisService) sync(ctx context.Context, storage client.Reader, recorder record.EventRecorder) (time.Duration, error) {
 	i := s.instance
 	i.Status.ConnectionSecretRef = nil
+	resources := &serviceClient{Client: s.Client, owner: i, state: &i.Status.InstanceStatus}
+	if err := resources.allow(redisInventory(i)); err != nil {
+		return 0, err
+	}
 	if i.Spec.Managed == nil {
-		resources := &serviceClient{Client: s.Client, owner: i, state: &i.Status.InstanceStatus}
-		if err := resources.allow(redisInventory(i)); err != nil {
-			return 0, err
-		}
 		i.Status.Topology = redisExternal
 		cond := externalredis.WriteState(ctx, resources, i)
 		if !meta.IsStatusConditionFalse(cond, common.ReconciledType) {
@@ -150,6 +151,9 @@ func (s *redisService) sync(ctx context.Context, storage client.Reader, recorder
 		meta.SetStatusCondition(&i.Status.Conditions, metav1.Condition{Type: opstree.RedisReportedReadyType, Status: metav1.ConditionFalse, Reason: "WaitingForReplication", Message: "Waiting for a primary and ready Sentinel pods before resizing Redis", ObservedGeneration: i.Generation})
 		return 5 * time.Second, nil
 	}
+	if err := resources.reconcileInfraAccount(ctx, i.Spec.Managed.ServiceAccount, i.Name); err != nil {
+		return 0, err
+	}
 	data, err := s.provision(ctx)
 	if err != nil {
 		return 0, err
@@ -187,6 +191,9 @@ func (s *redisService) sync(ctx context.Context, storage client.Reader, recorder
 func (s *redisService) load(ctx context.Context, topology string, legacy *v2.WeightsAndBiases) error {
 	i := s.instance
 	for _, target := range redisInventory(i).targets {
+		if target.instanceOnly && topology != "" {
+			continue
+		}
 		obj := target.obj
 		gvk, err := s.GroupVersionKindFor(obj)
 		if err != nil {
@@ -261,7 +268,7 @@ func (s *redisService) lookup(ctx context.Context, kind string, obj client.Objec
 	}
 	ref := metav1.GetControllerOf(obj)
 	owned := soleOwner(obj, i.UID) && ref != nil && ref.Name == i.Name && ref.Kind == "RedisInstance" && ref.APIVersion == v2.GroupVersion.String()
-	if !owned && (legacy == nil || !legacyInstallationOwner(obj, legacy)) {
+	if !owned && (kind == "ServiceAccount" || legacy == nil || !legacyInstallationOwner(obj, legacy)) {
 		return fmt.Errorf("unverified %s %s", kind, key)
 	}
 	if kind == "Secret" && key.Name == inputSecretName(i) {

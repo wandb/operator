@@ -968,6 +968,9 @@ type ManagedRedisSpec struct {
 	Name        string            `json:"name,omitempty"`
 	// +kubebuilder:default={enabled: true}
 	Telemetry Telemetry `json:"telemetry,omitempty"`
+
+	// ServiceAccount configures the identity used by Redis, replication and Sentinel.
+	ServiceAccount ManagedServiceAccountSpec `json:"serviceAccount,omitempty"`
 }
 
 type RedisConnection struct {
@@ -1083,6 +1086,9 @@ type ManagedObjectStoreSpec struct {
 	Name                   string                 `json:"name,omitempty"`
 	// +kubebuilder:default={enabled: true}
 	Telemetry Telemetry `json:"telemetry,omitempty"`
+
+	// ServiceAccount configures the identity used by SeaweedFS master, volume, filer and S3.
+	ServiceAccount ManagedServiceAccountSpec `json:"serviceAccount,omitempty"`
 }
 
 type SeaweedObjectStoreSpec struct {
@@ -1207,6 +1213,9 @@ type ClickHouseKeeperSpec struct {
 
 	// Config holds resource requirements for the Keeper pods.
 	Config ClickHouseConfig `json:"config,omitempty"`
+
+	// ServiceAccount configures the identity used by Keeper independently of the ClickHouse server.
+	ServiceAccount ManagedServiceAccountSpec `json:"serviceAccount,omitempty"`
 }
 
 type ClickHouseConnection struct {

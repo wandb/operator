@@ -138,7 +138,7 @@ func bindInstance(ctx context.Context, c client.Client, w *v2.WeightsAndBiases, 
 		if err != nil {
 			return err
 		}
-		if legacyInstallationOwner(t.obj, w) {
+		if !t.instanceOnly && legacyInstallationOwner(t.obj, w) {
 			err := c.Delete(ctx, w, client.DryRunAll)
 			if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), InstallationAdmissionDenied) {
 				return fmt.Errorf("cannot confirm W&B DELETE protection for beta %s (dry run returned %v)", i.id(), err)

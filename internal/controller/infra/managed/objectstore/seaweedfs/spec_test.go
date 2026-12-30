@@ -25,10 +25,12 @@ var _ = Describe("SeaweedFS vendor specs", func() {
 
 	It("gives all four components independent read-only contexts", func() {
 		wandb := seaweedWandb()
+		wandb.Spec.ObjectStore[apiv2.DefaultInstanceName].ManagedObjectStore.ServiceAccount.ServiceAccountName = "storage"
 		seaweed, err := ToObjectStoreVendorSpec(context.Background(), storeFixture(wandb, manifest.Manifest{}), seaweedScheme())
 		Expect(err).NotTo(HaveOccurred())
 		components := []*seaweedv1.ComponentSpec{&seaweed.Spec.Master.ComponentSpec, &seaweed.Spec.Volume.ComponentSpec, &seaweed.Spec.Filer.ComponentSpec, &seaweed.Spec.S3.ComponentSpec}
 		for _, component := range components {
+			Expect(component.ServiceAccountName).To(HaveValue(Equal("storage")))
 			Expect(component.PodSecurityContext.RunAsNonRoot).To(BeNil())
 			Expect(component.PodSecurityContext.RunAsUser).To(BeNil())
 			Expect(component.PodSecurityContext.RunAsGroup).To(BeNil())

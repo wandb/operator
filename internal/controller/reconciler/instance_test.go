@@ -258,7 +258,7 @@ func TestManagedProviderCreation(t *testing.T) {
 	w.ResourceVersion = ""
 	w.UID = ""
 	w.Spec.Size = v2.SizeDev
-	w.Spec.RetentionPolicy.OnDelete = v2.PurgeOnDelete
+	w.Spec.RetentionPolicy.OnDelete = v2.DetachOnDelete
 	w.Spec.Wandb.Hostname = "https://example.test"
 	w.Spec.Wandb.Features = map[string]bool{}
 	db := w.Spec.MySQL["default"].ManagedMysql
@@ -301,23 +301,78 @@ func TestManagedProviderCreation(t *testing.T) {
 	for range 2 {
 		mysql := check("MySQLInstance", "MySQLCluster/db", "ConfigMap/db-mycnf")
 		require.NotContains(t, mysql.State.Resources, "Secret/db-db-password")
-		i := check("ObjectStoreInstance", "Seaweed/store", "Secret/store-s3-config", "Secret/store-objectstore-connection")
+		i := check("ObjectStoreInstance", "ServiceAccount/store", "Seaweed/store", "Secret/store-s3-config", "Secret/store-objectstore-connection")
 		secret := &corev1.Secret{}
 		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: "store-objectstore-connection"}, secret))
 		require.True(t, metav1.IsControlledBy(secret, i.Object))
 		// There is no SeaweedFS operator in envtest to report readiness.
 		i.State.Ready = true
 		require.NoError(t, c.Status().Update(ctx, i.Object))
-		check("ClickHouseInstance", "ClickHouseInstallation/example-clickhouse", "ClickHouseKeeperInstallation/"+altinity.KeeperNsName(click).Name)
+		check("ClickHouseInstance", "ServiceAccount/"+click.Name, "ServiceAccount/"+altinity.KeeperNsName(click).Name, "ClickHouseInstallation/example-clickhouse", "ClickHouseKeeperInstallation/"+altinity.KeeperNsName(click).Name)
 		server := &chi.ClickHouseInstallation{}
 		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: click.Name}, server))
 		require.Equal(t, chi.PVCReclaimPolicyRetain, server.Spec.Templates.VolumeClaimTemplates[0].PVCReclaimPolicy)
-		check("BufstreamInstance", "Application/broker", "Application/broker-etcd", "Secret/broker-storage-credentials", "ConfigMap/broker-config")
+		check("BufstreamInstance", "ServiceAccount/"+k.Name, "Application/broker", "Application/broker-etcd", "Secret/broker-storage-credentials", "ConfigMap/broker-config")
 	}
 	require.NoError(t, reconcileInstances(ctx, c, w, &manifest.Manifest{}))
 	require.True(t, w.Status.ObjectStoreStatus["default"].Ready)
 	require.Equal(t, "store-objectstore-connection", w.Status.ObjectStoreStatus["default"].ConnectionSecretRef.Name)
 	require.NoError(t, CheckInstanceDeletion(ctx, c, w))
+	_, err = runMysqlInitJob(ctx, c, w, manifest.Manifest{})
+	require.NoError(t, err)
+	original := registeredInstances(w)
+	accounts := map[string]types.UID{}
+	for id, s := range original {
+		kind, _, _ := strings.Cut(id, "/")
+		obj := NewInstance(kind)
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: s.Ref.Namespace, Name: s.Ref.Name}, obj))
+		for resource, uid := range InstanceFor(obj).State.Resources {
+			if name, ok := strings.CutPrefix(resource, "ServiceAccount/"); ok {
+				accounts[name] = uid
+			}
+		}
+	}
+	require.Len(t, accounts, 4)
+	verifyAccounts := func() {
+		t.Helper()
+		for name, uid := range accounts {
+			sa := &corev1.ServiceAccount{}
+			require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: name}, sa))
+			require.Equal(t, uid, sa.UID)
+			require.NotNil(t, metav1.GetControllerOf(sa))
+			require.NotEqual(t, w.UID, metav1.GetControllerOf(sa).UID)
+		}
+	}
+	require.NoError(t, c.Delete(ctx, w))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(w), w))
+	_, err = releaseInstances(ctx, c, w)
+	require.NoError(t, err)
+	for id := range original {
+		i, err := runService(t, c, w, id)
+		require.NoError(t, err)
+		require.Equal(t, v2.DetachOnDelete, i.State.Released)
+		require.Empty(t, i.GetOwnerReferences())
+	}
+	done, err := releaseInstances(ctx, c, w)
+	require.NoError(t, err)
+	require.True(t, done)
+	verifyAccounts()
+	// Envtest has no garbage collector. Verify the temporary account stays with the deleting installation.
+	initAccount := &corev1.ServiceAccount{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: "db-moco-init"}, initAccount))
+	require.True(t, soleOwner(initAccount, w.UID))
+	require.True(t, metav1.IsControlledBy(initAccount, w))
+	next := recreateInstallation(t, c, w)
+	require.NoError(t, CheckReattachment(ctx, c, c.Scheme(), next))
+	require.NoError(t, reconcileInstances(ctx, c, next, nil))
+	require.NoError(t, reconcileInstances(ctx, c, next, &manifest.Manifest{}))
+	for id, s := range original {
+		require.Equal(t, s.Ref.UID, summaryFor(next, id).Ref.UID)
+		i, err := runService(t, c, next, id)
+		require.NoError(t, err)
+		require.True(t, metav1.IsControlledBy(i.Object, next))
+	}
+	verifyAccounts()
 }
 
 type instanceReadTrace struct {

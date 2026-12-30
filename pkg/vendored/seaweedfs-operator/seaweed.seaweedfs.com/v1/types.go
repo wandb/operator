@@ -266,6 +266,8 @@ type LivenessProbeOverride struct {
 type ComponentSpec struct {
 	// Supported by seaweedfs-operator chart 0.1.35 (controller 1.0.32).
 	// +optional
+	ServiceAccountName *string `json:"serviceAccountName,omitempty"`
+	// +optional
 	PodSecurityContext *corev1.PodSecurityContext `json:"podSecurityContext,omitempty"`
 	// +optional
 	ContainerSecurityContext *corev1.SecurityContext `json:"containerSecurityContext,omitempty"`

@@ -71,10 +71,10 @@ service resources.
 | Scope | Objects covered |
 | --- | --- |
 | MySQL | MOCO cluster, my.cnf ConfigMap, connection Secret, verified legacy password Secret if adopted, claims |
-| Redis | Standalone or Sentinel and Replication roots, connection Secret, claims including scaled-down replicas |
-| ClickHouse | Installation, Keeper, generated ServiceAccount, connection Secret and both sets of claims |
+| Redis | Standalone or Sentinel and Replication roots, generated ServiceAccount, connection Secret, claims including scaled-down replicas |
+| ClickHouse | Installation, Keeper, separate generated server and Keeper ServiceAccounts, connection Secret and both sets of claims |
 | Bufstream | Bufstream and etcd Applications, config, credential and connection Secrets, generated ServiceAccount and SCC RoleBinding, etcd claims |
-| Object storage | Seaweed, its S3 configuration Secret, connection Secret and verified claims |
+| Object storage | Seaweed, its generated ServiceAccount, S3 configuration Secret, connection Secret and verified claims |
 | External services | Generated connection Secrets and private input Secrets for literal values follow the global policy |
 | Cross-namespace dependencies | An instance-owned local copy of a verified store connection stays with its consumer |
 
@@ -83,10 +83,11 @@ intact. Supplied Secrets, accounts, databases, buckets and Gateways stay
 outside purge. The storage system's reclaim policy determines PV disposal.
 The W&B copy of a cross-namespace connection is disposable.
 
-For ClickHouse servers and Bufstream, choose `serviceAccountName` and
-`create` when you first configure the instance. Both settings are immutable,
-including when you reattach the instance. They default to the managed
-instance name and `true`. You can add, change or remove annotations on
+For Redis, SeaweedFS, ClickHouse servers, Keeper and Bufstream, choose
+`serviceAccountName` and `create` when you first configure the instance.
+Their effective values are immutable, including when you restore a removed key
+or reattach the instance. They default to the managed instance name and
+`true`. Keeper uses its own installation name. You can edit annotations on
 operator-created accounts. With `create: false`, manage annotations on the
 supplied account directly. When the support bundle is enabled, its
 ServiceAccount name is reserved in the W&B namespace.
@@ -221,7 +222,7 @@ interrupted detach can leave the reference already absent. The controller
 sets `status.released: detach` and `status.ready: false`. W&B checks the
 acknowledgment and absence of owner references before finishing cleanup.
 
-Detach leaves provider resources, credentials and claims untouched. A
+Detach leaves provider resources, ServiceAccounts, credentials and claims untouched. A
 released instance is inactive. It performs no health checks, drift repair
 or credential rotation. Vendor controllers can continue managing their
 own descendants. The instance retains its original binding and inventory.
@@ -387,6 +388,8 @@ blocks parent deletion and changes to the request or infrastructure settings.
 The operator confirms DELETE protection before restoring each same-namespace
 owner reference. Cross-namespace instances regain their explicit binding
 and Argo CD tracking. The provider resources retain their existing owners.
+Recovery verifies the UID and instance owner of every recorded ServiceAccount.
+Customer-supplied accounts remain outside the instance inventory.
 
 If interrupted, reconciliation resumes from the recorded UIDs. It clears
 the release acknowledgment only after persisting the new owner and

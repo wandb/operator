@@ -41,6 +41,7 @@ func (r *ObjectStoreInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error
 	r.Client = c
 	r.Recorder = mgr.GetEventRecorderFor("objectstoreinstance")
 	b := ctrl.NewControllerManagedBy(mgr).For(&v2.ObjectStoreInstance{}).
+		Owns(&corev1.ServiceAccount{}, builder.MatchEveryOwner).
 		Owns(&corev1.Secret{}, builder.MatchEveryOwner)
 	r.Storage = mgr.GetCache()
 	if err := watchInstanceInputs(mgr, b, &v2.ObjectStoreInstance{}); err != nil {

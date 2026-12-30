@@ -181,6 +181,9 @@ func registrationOrder(plan map[string]Instance) []string {
 // Reserve names before creating service instances. A restart between creation
 // and recording the UID can resume only with the original creation token.
 func reconcileInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBiases, m *manifest.Manifest) error {
+	if err := ValidateInfraServiceAccounts(w, m); err != nil {
+		return err
+	}
 	plan := instancePlan(w, m)
 	if err := CheckSupportBundleAccount(w); err != nil {
 		return err

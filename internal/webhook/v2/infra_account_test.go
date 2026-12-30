@@ -18,10 +18,21 @@ func TestInfraServiceAccountAdmission(t *testing.T) {
 	base := &v2.WeightsAndBiases{ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"}}
 	base.Spec.Wandb = v2.WandbAppSpec{Hostname: "https://wandb.example.com", Version: testPinnedVersion}
 	base.Spec.SupportBundle.Enabled = ptr.To(true)
+	base.Spec.Redis = map[string]v2.RedisSpec{"default": {}, "cache": {}}
+	base.Spec.ObjectStore = map[string]v2.ObjectStoreSpec{"default": {}, "archive": {}}
 	base.Spec.ClickHouse = map[string]v2.ClickHouseSpec{"default": {}, "analytics": {}}
 	require.NoError(t, d.Default(t.Context(), base))
 
 	for path, account := range map[string]func(*v2.WeightsAndBiases) *v2.ManagedServiceAccountSpec{
+		"spec.redis[cache].managedRedis.serviceAccount": func(w *v2.WeightsAndBiases) *v2.ManagedServiceAccountSpec {
+			return &w.Spec.Redis["cache"].ManagedRedis.ServiceAccount
+		},
+		"spec.objectStore[archive].managedObjectStore.serviceAccount": func(w *v2.WeightsAndBiases) *v2.ManagedServiceAccountSpec {
+			return &w.Spec.ObjectStore["archive"].ManagedObjectStore.ServiceAccount
+		},
+		"spec.clickhouse[analytics].managedClickhouse.keeper.serviceAccount": func(w *v2.WeightsAndBiases) *v2.ManagedServiceAccountSpec {
+			return &w.Spec.ClickHouse["analytics"].ManagedClickHouse.Keeper.ServiceAccount
+		},
 		"spec.clickhouse[analytics].managedClickhouse.serviceAccount": func(w *v2.WeightsAndBiases) *v2.ManagedServiceAccountSpec {
 			return &w.Spec.ClickHouse["analytics"].ManagedClickHouse.ServiceAccount
 		},
@@ -67,6 +78,8 @@ func TestInfraServiceAccountAdmission(t *testing.T) {
 					_, err = v.ValidateUpdate(ctx, old, next)
 					require.NoError(t, err)
 
+					_, err = v.ValidateUpdate(ctx, next, old)
+					require.NoError(t, err)
 					reserved := supportbundle.Name(old)
 					account(old).ServiceAccountName = reserved
 					_, err = v.ValidateCreate(ctx, old)
@@ -87,6 +100,8 @@ func TestInfraServiceAccountAdmission(t *testing.T) {
 
 			other := base.DeepCopy()
 			account(other).ServiceAccountName = supportbundle.Name(other)
+			other.Spec.Redis["cache"].ManagedRedis.Namespace = "data"
+			other.Spec.ObjectStore["archive"].ManagedObjectStore.Namespace = "data"
 			other.Spec.ClickHouse["analytics"].ManagedClickHouse.Namespace = "data"
 			other.Spec.Kafka.ManagedKafka.Namespace = "data"
 			_, err = v.ValidateCreate(ctx, other)
@@ -112,9 +127,42 @@ func TestServiceAccountAdmissionForReactivatedClickHouse(t *testing.T) {
 	next.Spec.ClickHouse = map[string]v2.ClickHouseSpec{"analytics": {ManagedClickHouse: m}}
 	m.ServiceAccount.Annotations = map[string]string{"example.com/role": "new"}
 	require.Empty(t, v.validateServiceAccountChanges(t.Context(), next, old))
+	m.Keeper.ServiceAccount.ServiceAccountName = "other"
+	require.ErrorContains(t, v.validateServiceAccountChanges(t.Context(), next, old).ToAggregate(), "keeper.serviceAccount.serviceAccountName")
+	m.Keeper.ServiceAccount.ServiceAccountName = "analytics-chk"
+	require.Empty(t, v.validateServiceAccountChanges(t.Context(), next, old))
 	m.ServiceAccount.Create = ptr.To(true)
 	require.ErrorContains(t, v.validateServiceAccountChanges(t.Context(), next, old).ToAggregate(), "serviceAccount.create")
 	ref.UID = "replaced"
 	old.Status.ClickHouseStatus["analytics"] = v2.InstanceSummary{Ref: ref}
 	require.ErrorContains(t, v.validateServiceAccountChanges(t.Context(), next, old).ToAggregate(), "cannot verify")
+}
+
+func TestServiceAccountAdmissionForReactivatedRedisAndStore(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v2.AddToScheme(scheme))
+	redis := &v2.RedisInstance{ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "data", UID: "redis-uid"}}
+	redis.Spec.Managed = &v2.ManagedRedisSpec{Name: redis.Name, Namespace: redis.Namespace}
+	store := &v2.ObjectStoreInstance{ObjectMeta: metav1.ObjectMeta{Name: "archive", Namespace: "data", UID: "store-uid"}}
+	store.Spec.Managed = &v2.ManagedObjectStoreSpec{Name: store.Name, Namespace: store.Namespace}
+	v := WeightsAndBiasesCustomValidator{reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(redis, store).Build()}
+	old := &v2.WeightsAndBiases{}
+	old.Status.RedisStatus = map[string]v2.InstanceSummary{"extra": {Ref: v2.InstanceReference{Name: redis.Name, Namespace: redis.Namespace, UID: redis.UID}}}
+	old.Status.ObjectStoreStatus = map[string]v2.InstanceSummary{"extra": {Ref: v2.InstanceReference{Name: store.Name, Namespace: store.Namespace, UID: store.UID}}}
+	next := old.DeepCopy()
+	next.Spec.Redis = map[string]v2.RedisSpec{"extra": {ManagedRedis: redis.Spec.Managed.DeepCopy()}}
+	next.Spec.ObjectStore = map[string]v2.ObjectStoreSpec{"extra": {ManagedObjectStore: store.Spec.Managed.DeepCopy()}}
+	cache := &next.Spec.Redis["extra"].ManagedRedis.ServiceAccount
+	archive := &next.Spec.ObjectStore["extra"].ManagedObjectStore.ServiceAccount
+	cache.ServiceAccountName = "other"
+	archive.Create = ptr.To(false)
+	changes := func() error { return v.validateServiceAccountChanges(t.Context(), next, old).ToAggregate() }
+	err := changes()
+	require.ErrorContains(t, err, "managedRedis.serviceAccount.serviceAccountName")
+	require.ErrorContains(t, err, "managedObjectStore.serviceAccount.create")
+	cache.ServiceAccountName = redis.Name
+	archive.Create = ptr.To(true)
+	require.NoError(t, changes())
+	old.Status.RedisStatus["extra"] = old.Status.ObjectStoreStatus["extra"]
+	require.ErrorContains(t, changes(), "cannot verify")
 }

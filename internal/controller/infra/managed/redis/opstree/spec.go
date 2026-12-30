@@ -1,6 +1,7 @@
 package opstree
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -230,6 +231,7 @@ func ToRedisStandaloneVendorSpec(
 			Namespace: nsnBuilder.StandaloneNamespace(),
 		},
 		Spec: redisv1beta2.RedisSpec{
+			ServiceAccountName: ptr.To(cmp.Or(spec.ServiceAccount.ServiceAccountName, spec.Name)),
 			KubernetesConfig: rediscommon.KubernetesConfig{
 				Image:                                instance.Spec.Images["standalone"],
 				PersistentVolumeClaimRetentionPolicy: ClaimRetention(),
@@ -311,7 +313,8 @@ func ToRedisSentinelVendorSpec(
 			Namespace: nsnBuilder.Namespace(),
 		},
 		Spec: redissentinelv1beta2.RedisSentinelSpec{
-			Size: ptr.To(int32(sentinelCount)),
+			ServiceAccountName: ptr.To(cmp.Or(spec.ServiceAccount.ServiceAccountName, spec.Name)),
+			Size:               ptr.To(int32(sentinelCount)),
 			KubernetesConfig: rediscommon.KubernetesConfig{
 				Image:            instance.Spec.Images["sentinel"],
 				ImagePullPolicy:  corev1.PullIfNotPresent,
@@ -390,7 +393,8 @@ func ToRedisReplicationVendorSpec(
 			Namespace: nsnBuilder.Namespace(),
 		},
 		Spec: redisreplicationv1beta2.RedisReplicationSpec{
-			Size: ptr.To(int32(replicaCount)),
+			ServiceAccountName: ptr.To(cmp.Or(spec.ServiceAccount.ServiceAccountName, spec.Name)),
+			Size:               ptr.To(int32(replicaCount)),
 			KubernetesConfig: rediscommon.KubernetesConfig{
 				Image:                                instance.Spec.Images["replication"],
 				PersistentVolumeClaimRetentionPolicy: ClaimRetention(),

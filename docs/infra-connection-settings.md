@@ -108,3 +108,110 @@ Weave-python env vars are defined in `services/weave-python/weave-public/weave/t
 | Kafka | `connectors.KafkaQueryParams` | `num_partitions` | int | 1 | Topic partition count |
 | Kafka | `weave-python env` | `KAFKA_PRODUCER_MAX_BUFFER_SIZE` | string | None | Producer buffer size limit |
 | Kafka | `weave-python env` | `KAFKA_PARTITION_BY_PROJECT_ID` | string | `false` | Partition by project ID |
+
+## Managed workload service accounts
+
+Managed Redis, SeaweedFS and ClickHouse Keeper each use a dedicated
+Kubernetes ServiceAccount by default. For a W&B resource named `wandb`,
+the default instances use these accounts.
+
+| ServiceAccount | Pods | Configuration path |
+|---|---|---|
+| `wandb-chk` | Keeper | `spec.clickhouse.default.managedClickhouse.keeper.serviceAccount` |
+| `wandb-redis` | Standalone Redis, replication and Sentinel | `spec.redis.default.managedRedis.serviceAccount` |
+| `wandb-seaweedfs` | Master, volume, filer and S3 gateway | `spec.objectStore.default.managedObjectStore.serviceAccount` |
+
+Each section accepts the same options as Kafka and ClickHouse. The operator
+defaults `create` to `true` and `serviceAccountName` to the corresponding
+infrastructure resource name. Keeper uses the Keeper installation name.
+
+```yaml
+spec:
+  redis:
+    default:
+      managedRedis:
+        serviceAccount:
+          create: false
+          serviceAccountName: existing-cache
+  objectStore:
+    default:
+      managedObjectStore:
+        serviceAccount:
+          annotations:
+            example.com/team: storage
+  clickhouse:
+    default:
+      managedClickhouse:
+        keeper:
+          serviceAccount:
+            serviceAccountName: coordination
+```
+
+The operator disables automatic API token mounting on the accounts it creates
+for these workloads and grants no additional RBAC. With `create: false`, provide
+an existing account in the W&B installation namespace. Cross-namespace supplied
+accounts are rejected because the operator does not verify whether the
+installation writer may use accounts in another namespace. The operator leaves a
+supplied account's settings and annotations untouched. Set
+`automountServiceAccountToken: false` on supplied Redis and SeaweedFS accounts
+to keep tokens out of their pods. Keeper disables automount directly on its
+pods.
+
+Existing pods keep their identities until replaced. If private images rely on
+pull secrets from the namespace's default account, configure
+`spec.global.imagePullSecrets` before upgrading.
+
+The account lives in the instance namespace, including when that differs from
+the W&B namespace. Within a namespace, use distinct account names for each
+instance, W&B applications, migrations, MySQL init Jobs and Watchtower,
+including when you supply the accounts. The operator removes annotations
+you previously configured when you remove their keys from the spec.
+
+Choose `serviceAccountName` and `create` when you first configure the instance.
+Their effective values are immutable, including when you restore a removed
+key or reattach a detached instance. You can make an omitted default explicit
+and edit annotations. ClickHouse server and Keeper accounts are checked
+separately. When the support bundle is enabled, its ServiceAccount name is
+reserved in the W&B namespace for both created and supplied accounts.
+
+### Checking detach and recovery
+
+With `spec.retentionPolicy.onDelete: detach`, deleting W&B releases the
+instances. Each instance still owns its ServiceAccounts. With `purge`, the
+instance removes its managed accounts during cleanup. Supplied accounts
+remain under their original ownership.
+
+For a test installation, save the original W&B UID **before deletion**.
+These examples assume a single installation named `wandb` in namespace
+`wandb` with all services in that namespace. Adjust both names and include
+any additional instance namespaces when comparing resources.
+
+```sh
+previous_uid=$(kubectl -n wandb get weightsandbiases wandb -o jsonpath='{.metadata.uid}')
+kubectl -n wandb get redisinstances,objectstoreinstances,clickhouseinstances,bufstreaminstances,mysqlinstances,sa \
+  -o custom-columns='KIND:.kind,NAME:.metadata.name,UID:.metadata.uid,OWNER:.metadata.ownerReferences[0].uid,RELEASED:.status.released'
+```
+
+Run the inventory command again after deletion. Check for `detach` on each
+retained instance, an empty installation owner, and unchanged account UIDs
+and instance owners. For each managed MySQL instance, the init Job uses
+`<managed-mysql-name>-moco-init` in the W&B namespace, even when the
+database runs elsewhere. W&B owns this temporary account. Check that
+Kubernetes garbage-collects it after deletion and before recreating W&B.
+
+Follow the [recovery procedure](design/wandb_v2/resource_retention.md#recovery-after-detach)
+using the original manifest with the annotation
+`weightsandbiases.apps.wandb.com/adopt-from-uid` set to the saved
+`previous_uid` value. For example, if `wandb.yaml` contains only the original
+W&B CR, this command adds the annotation locally before submitting the CR.
+
+```sh
+kubectl -n wandb annotate --local -f wandb.yaml --overwrite \
+  "weightsandbiases.apps.wandb.com/adopt-from-uid=${previous_uid:?save the previous UID first}" \
+  -o yaml | kubectl -n wandb apply -f -
+```
+
+After the replacement becomes ready, compare the
+inventory again. The W&B UID should change, while instance and managed
+account UIDs stay the same. Verify application data and the
+`spec.serviceAccountName` of the new pods.
