@@ -11,12 +11,7 @@ resources:
 - metrics_service.yaml
 
 patches:
-- path: manager_metrics_patch.yaml
-  target:
-    kind: Deployment
+- path: manager_env_patch.yaml
 - path: manager_webhook_olm_patch.yaml
-  target:
-    kind: Deployment
-- path: manager_openshift_patch.yaml
   target:
     kind: Deployment

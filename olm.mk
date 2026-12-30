@@ -17,13 +17,6 @@ else
 BUNDLE_CONTROLLER_IMG := $(IMG)
 endif
 
-# OLM installs the bundle's CRDs, so they must be the ones the manager image
-# was built with: a newer schema accepts fields that manager never reads. The
-# released image gets the CRDs of its tag; any other image, this checkout's.
-ifeq ($(BUNDLE_CONTROLLER_IMG),$(IMAGE_TAG_BASE):$(VERSION))
-BUNDLE_CRD_REF ?= v$(VERSION)
-endif
-
 BUNDLE_GEN_FLAGS ?= -q --overwrite --version $(VERSION) --package wandb-operator $(BUNDLE_METADATA_OPTS)
 
 # Floor, not a pin: OpenShift 4.19 is Kubernetes 1.32, the CSV minKubeVersion.
@@ -37,31 +30,46 @@ ifneq ($(strip $(BUNDLE_REPLACES)),)
 BUNDLE_REPLACES_OPT := --replaces $(BUNDLE_REPLACES)
 endif
 
+# The manager, RBAC, webhooks and CRDs must all come from the same revision.
+.PHONY: check-bundle-source
+check-bundle-source:
+ifdef BUNDLE_CRD_REF
+	@echo "BUNDLE_CRD_REF is obsolete. Build from the release tag and use IMAGE_TAG_BASE for a mirror." >&2
+	@exit 1
+else ifeq ($(BUNDLE_CONTROLLER_IMG),$(IMAGE_TAG_BASE):$(VERSION))
+	@release=$$(git rev-parse --verify --quiet "refs/tags/v$(VERSION)^{commit}") && \
+		test "$$release" = "$$(git rev-parse HEAD)" || { \
+		echo "Release bundles require tag v$(VERSION) at HEAD. See olm/docs/OLM_Bundle.md for historical rebuilds." >&2; \
+		echo "For local builds, set IMG to an image built from this checkout." >&2; \
+		exit 1; \
+	}
+	@changes=$$(git status --porcelain --untracked-files=normal -- config Makefile olm.mk deploy/operator/Chart.yaml hack/scripts/prepare-community-bundle.py); \
+	if [ -n "$$changes" ]; then \
+		echo "Release bundle inputs differ from v$(VERSION):" >&2; \
+		echo "$$changes" >&2; \
+		exit 1; \
+	fi
+else ifneq ($(filter $(IMAGE_TAG_BASE):2.%,$(BUNDLE_CONTROLLER_IMG)),)
+	@echo "Release image $(BUNDLE_CONTROLLER_IMG) does not match bundle version $(VERSION)." >&2
+	@exit 1
+else
+bundle: manifests
+endif
+
 .PHONY: bundle
-bundle: manifests kustomize ## Generate bundle manifests and metadata, then validate generated files.
+bundle: check-bundle-source kustomize ## Generate bundle manifests and metadata, then validate generated files.
 	@command -v operator-sdk >/dev/null 2>&1 || { \
 		echo "Error: operator-sdk is required. Install it from https://sdk.operatorframework.io/docs/installation/"; \
 		exit 1; \
 	}
-	operator-sdk generate kustomize manifests -q
+	@# Use the checked-in CSV. SDK scaffolding also advertises the unserved v1 conversion type.
 	@# ./bundle is generated output. Start clean so metadata that an earlier
 	@# bundle-community added does not carry over into a plain bundle.
 	rm -rf bundle bundle.Dockerfile
-	@# Build from a copy: setting the image and swapping the CRDs must not touch
-	@# config/, which `make deploy` also builds from.
+	@# Keep the image override local to the bundle.
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	cp -R config "$$tmp/config"; \
 	(cd "$$tmp/config/manager" && $(KUSTOMIZE) edit set image controller=$(BUNDLE_CONTROLLER_IMG)); \
-	if [ -n "$(BUNDLE_CRD_REF)" ]; then \
-		git rev-parse -q --verify "$(BUNDLE_CRD_REF)^{commit}" >/dev/null || { \
-			echo "Error: git ref $(BUNDLE_CRD_REF) not found. The bundle takes its CRDs from the source of $(BUNDLE_CONTROLLER_IMG)."; \
-			echo "Fetch it (git fetch --tags), or set IMG to an image built from this checkout."; \
-			exit 1; \
-		}; \
-		echo "Bundling the CRDs of $(BUNDLE_CRD_REF), the source of $(BUNDLE_CONTROLLER_IMG)"; \
-		rm -rf "$$tmp/config/crd/bases"; \
-		git archive "$(BUNDLE_CRD_REF)" config/crd/bases | tar -x -C "$$tmp"; \
-	fi; \
 	$(KUSTOMIZE) build "$$tmp/config/manifests" | operator-sdk generate bundle $(BUNDLE_GEN_FLAGS)
 	operator-sdk bundle validate ./bundle
 

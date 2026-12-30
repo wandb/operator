@@ -56,6 +56,9 @@ The standalone internal image and chart workflows have no publishing grant.
 9. Record the source commit, image digest, chart digest, and GitHub Release URL
    in the release record.
 
+For an OperatorHub submission, [build the OLM bundle](../olm/docs/OLM_Bundle.md#release-builds)
+from this same tag. The release workflow publishes the image and chart only.
+
 Tagged versions are immutable. Never move, delete, reuse, or overwrite a
 `v2.x.y` or `v2.x.y-<prerelease>` tag or its matching image/chart tags. If a
 release is incorrect or only partially publishes, fix it with a new version.

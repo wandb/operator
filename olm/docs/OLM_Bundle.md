@@ -12,45 +12,56 @@ generate into that directory. New versions are produced with `make bundle` /
 
 ## Generate the bundle
 
-Requires `operator-sdk`, `kustomize` (`make kustomize` installs it), and
-`python3`.
+Use `operator-sdk` and `kustomize` (`make kustomize` installs it). Staging a
+community bundle also requires `python3`.
+
+### Release builds
+
+Build from the [release tag](../../docs/releasing.md#tagged-release) in a clean
+checkout. The manager image, CRDs, RBAC, webhook registrations, deployment and
+catalog metadata must agree. For example, a manager without the instance
+retention webhook cannot answer the admission requests a newer bundle sends.
+Set `VERSION` to the published version without the leading `v`.
 
 ```bash
-# Uses deploy/operator/Chart.yaml appVersion and the public v2 image.
+git fetch --tags
+git switch --detach "v${VERSION}"
 make bundle
-
-# Optional overrides
-make bundle VERSION=2.0.0-beta.10 IMG=us-docker.pkg.dev/wandb-production/public/wandb/operator:2.0.0-beta.10
 ```
 
-This writes `./bundle` (manifests, metadata, scorecard tests) and
-`bundle.Dockerfile` at the repo root, then runs `operator-sdk bundle validate`.
-Both are regenerated from scratch on every run.
+`make bundle` reads the chart's `appVersion`, checks that `HEAD` matches tag
+`v<VERSION>` and rejects changes to the packaging inputs. It renders the
+committed manifests into `./bundle`, writes `bundle.Dockerfile` and runs
+`operator-sdk bundle validate`. For a mirrored release, set
+`IMAGE_TAG_BASE=<registry>/<repo>/operator` to keep the same checks.
 
-### CRDs follow the manager image
+### Development builds
 
-OLM installs the CRDs in the bundle, so they have to be the ones the manager
-image was built with. A newer schema would accept fields that manager never
-reads.
+Set `IMG` to an image built from the current checkout. This runs `make manifests`
+and uses the local configuration. Give a preview a distinct version when
+staging it alongside a release.
 
-- With the released image (the default, `<repo>:<VERSION>`), the CRDs are
-  taken from the git tag `v<VERSION>`, not from the checkout. The tag must be
-  present locally (`git fetch --tags`).
-- With any other `IMG`, the CRDs come from the checkout, so `IMG` must be an
-  image built from it.
-- `BUNDLE_CRD_REF` overrides the git ref, for example for a mirrored copy of
-  a released image: `IMG=<mirror>/operator:2.0.0-beta.10 BUNDLE_CRD_REF=v2.0.0-beta.10`.
+```bash
+make bundle IMG=localhost/operator:dev VERSION=2.0.0-dev.1
+```
 
-Only the CRDs are swapped. RBAC, webhooks and the manager Deployment still
-come from the checkout, so build a release bundle from a checkout close to
-its tag.
+### Rebuilding the historical beta.10 bundle
+
+The beta.10 release predates the community bundle tooling. In a separate clean
+clone, use the [original packaging revision](https://github.com/wandb/operator/pull/468).
+Its build uses the three CRDs from the beta.10 tag and the matching webhook
+configuration. Later releases use their own source tags.
+
+```bash
+git fetch --tags
+git switch --detach 846b0c7a86a4cbe17d508982a4c365eac7082621
+make bundle-community VERSION=2.0.0-beta.10
+```
 
 ## Stage a community-operators-prod directory
 
 ```bash
 make bundle-community
-# or
-make bundle-community VERSION=2.0.0-beta.10
 ```
 
 This stamps community-only metadata onto `./bundle` and copies the result to
@@ -58,7 +69,7 @@ This stamps community-only metadata onto `./bundle` and copies the result to
 
 | File | Purpose |
 | --- | --- |
-| `manifests/` | CRDs (`WeightsAndBiases` v1+v2, `Application`, `ActionRun`), CSV, RBAC, Services |
+| `manifests/` | Eight CRDs, ClusterServiceVersion (CSV), RBAC and Services |
 | `metadata/annotations.yaml` | Package `wandb-operator`, channel, `com.redhat.openshift.versions: v4.19` |
 | `metadata/dependencies.yaml` | OLM package deps (see below) |
 | `tests/scorecard/` | Scorecard config |
@@ -69,7 +80,8 @@ This stamps community-only metadata onto `./bundle` and copies the result to
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `VERSION` | chart `appVersion` | Bundle/CSV version (no leading `v`). |
-| `BUNDLE_CRD_REF` | `v<VERSION>` for the released image, else empty | Git ref the bundled CRDs are taken from; empty uses the checkout. See [CRDs follow the manager image](#crds-follow-the-manager-image). |
+| `IMAGE_TAG_BASE` | Public W&B operator repository | Repository for a release or its mirror. The tag is `VERSION`. |
+| `IMG` | Release image | Override with a development image built from the checkout. |
 | `CHANNELS` | `beta` | Channel(s) this bundle is added to. Prereleases go to `beta`. |
 | `DEFAULT_CHANNEL` | `stable` | Package default channel. Stays `stable` so 1.x installs are not auto-upgraded onto a beta. |
 | `BUNDLE_MATURITY` | `beta` | CSV `spec.maturity`. Use `stable` for GA. |
@@ -157,7 +169,7 @@ make catalog-build DEFAULT_CHANNEL=beta \
 
 Typical failures: cert-manager CRs left in manifests, missing
 `com.redhat.openshift.versions`, unresolvable `olm.package` versions,
-`alm-examples` missing an owned kind, or a `replaces` target that is not in the
+`alm-examples` missing a public kind, or a `replaces` target that is not in the
 same channel.
 
 ## Catalog dependencies
@@ -211,19 +223,26 @@ still includes Moco/SeaweedFS verbs so out-of-band installs keep working.
 
 ## Sample CRs (`alm-examples`)
 
-[`config/olm/samples/`](../../config/olm/samples/) feeds `alm-examples`; there
-must be one example per owned CRD version or the pipeline flags it. The
-`WeightsAndBiases` v2 sample must satisfy the validating webhook:
-`spec.wandb.hostname` and `spec.wandb.version` (a published W&B Server version)
-are required, and secret references use `valueFrom.secretKeyRef`.
+[`config/olm/samples/`](../../config/olm/samples/) provides creation examples
+for the three public v2 APIs, `WeightsAndBiases`, `Application` and `ActionRun`. The
+`WeightsAndBiases` v2 sample requires `spec.wandb.hostname` and
+`spec.wandb.version` (a published W&B Server version). Secret references use
+`valueFrom.secretKeyRef`.
 
-The v1 sample is converted to v2 on admission and then validated like any v2
-object. The conversion needs a server version (`values.app.image.tag`), and
-v1 defaults to an operator-managed Ingress, which v2 rejects without an
-ingress class, so the sample sets `values.ingress.install: false`.
+The CSV lists the five service instance CRDs as owned and marks them with
+`operators.operatorframework.io/internal-objects` so OpenShift hides their
+creation forms. Only the operator can create these objects. The SDK can warn
+about missing examples for those five kinds even when validation passes.
+Configuration and readiness are exposed through `WeightsAndBiases`.
 
-`TestOLMSamplesAreAdmitted` runs every sample through conversion, defaulting
-and validation. The Application sample's image must run under OpenShift's
+The conversion webhook still reads W&B objects stored as v1. Only v2 is served.
+Maintain the [CSV](../../config/manifests/bases/operator.clusterserviceversion.yaml)
+directly. Running `operator-sdk generate kustomize manifests` would advertise
+the unserved v1 API again.
+
+`TestOLMInstanceVisibility` checks the internal and owned CRDs.
+`TestOLMSamplesAreAdmitted` checks the samples and runs applicable admission
+handlers. The Application sample's image must run under OpenShift's
 `restricted-v2` SCC (arbitrary non-root UID).
 
 The ActionRun sample runs the Application sample's triage command, which must
