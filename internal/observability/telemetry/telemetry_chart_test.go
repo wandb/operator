@@ -564,6 +564,47 @@ func TestTelemetryChartSkipsNodesProxyRBACWhenKubeletScrapesOff(t *testing.T) {
 	mustNotContain(t, output, "vmagent-nodes-proxy")
 }
 
+func TestTelemetryChartKubeletInsecureSkipVerify(t *testing.T) {
+	for _, direct := range []string{"false", "true"} {
+		t.Run("direct="+direct, func(t *testing.T) {
+			output := runHelmTemplate(t,
+				"--values", filepath.Join(operatorChartPath, "profiles", "telemetry-full.yaml"),
+				"--show-only", "charts/telemetry/templates/telemetry-scrapes.yaml",
+				"--set", "telemetry.scrape.kubeletDirect="+direct,
+				"--set", "telemetry.scrape.kubeletInsecureSkipVerify=true",
+			)
+			var names []string
+			for _, doc := range strings.Split(output, "\n---\n") {
+				if !strings.Contains(doc, "kind: VMNodeScrape") {
+					continue
+				}
+				var scrape struct {
+					Metadata struct{ Name string }
+					Spec     struct {
+						Scheme          string
+						BearerTokenFile string `yaml:"bearerTokenFile"`
+						TLSConfig       struct {
+							InsecureSkipVerify bool   `yaml:"insecureSkipVerify"`
+							CAFile             string `yaml:"caFile"`
+						} `yaml:"tlsConfig"`
+					}
+				}
+				require.NoError(t, yamlv3.Unmarshal([]byte(doc), &scrape))
+				names = append(names, scrape.Metadata.Name)
+				require.Equal(t, "https", scrape.Spec.Scheme)
+				require.Equal(t, "/var/run/secrets/kubernetes.io/serviceaccount/token", scrape.Spec.BearerTokenFile)
+				require.Equal(t, direct == "true", scrape.Spec.TLSConfig.InsecureSkipVerify)
+				if direct == "true" {
+					require.Empty(t, scrape.Spec.TLSConfig.CAFile)
+				} else {
+					require.Equal(t, "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt", scrape.Spec.TLSConfig.CAFile)
+				}
+			}
+			require.ElementsMatch(t, []string{"kubelet-cadvisor", "kubelet-volume-stats"}, names)
+		})
+	}
+}
+
 func TestTelemetryChartDirectKubeletScrapes(t *testing.T) {
 	output := runHelmTemplate(t,
 		"--values", filepath.Join(operatorChartPath, "profiles", "telemetry-full.yaml"),

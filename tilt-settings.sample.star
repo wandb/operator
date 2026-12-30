@@ -47,7 +47,14 @@ SETTINGS = {
 
     # off, full, or forward. "full" enables VictoriaMetrics/Grafana operators
     # and exposes local telemetry endpoint resources.
-    "observabilityMode": "off",
+    "observability": {
+        "mode": "off",
+        "scrape": {
+            "kubeletDirect": False,
+            # Local development only, for direct scrapes of self-signed kubelets.
+            "kubeletInsecureSkipVerify": False,
+        },
+    },
 
     "logFormat": "pretty",
 
