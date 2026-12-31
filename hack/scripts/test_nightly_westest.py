@@ -125,7 +125,6 @@ class MatrixTests(unittest.TestCase):
         "aws-eks-s3-byob",
         "aws-eks-provider-services",
         "aws-eks-s3-ingress-nginx",
-        "aws-eks-alb-acm",
     ]
     disabled_gcp_scenarios = [
         "gcp-gke-gcs-hmac",
@@ -182,6 +181,7 @@ class MatrixTests(unittest.TestCase):
             *self.disabled_gcp_scenarios,
             "gcp-gke-ingress-in-cluster-services",
             "gcp-gke-gateway-in-cluster-services",
+            "aws-eks-alb-acm",
             "aws-eks-s3-letsencrypt",
             "aws-eks-benchmark-small",
             "local-kind-app-test-data",
@@ -408,10 +408,10 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn("--network", args)
 
     def test_aws_keeps_allowlists_and_only_supplies_route53_for_alb(self):
-        for entry in matrix.CLOUD_SCENARIOS:
-            if entry["provider"] != "aws":
-                continue
-            scenario = entry["scenario"]
+        scenarios = {entry["scenario"] for entry in matrix.CLOUD_SCENARIOS if entry["provider"] == "aws"}
+        # Keep testing Route 53 configuration while the ACM scenario is paused.
+        scenarios.add("aws-eks-alb-acm")
+        for scenario in sorted(scenarios):
             with self.subTest(scenario=scenario):
                 args = runner.docker_args(self.root, "aws", dict(self.env, SCENARIO=scenario))
                 settings = dict(value.split("=", 1) for flag, value in zip(args, args[1:]) if flag == "--env")
