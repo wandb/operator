@@ -9,11 +9,13 @@ import (
 	"github.com/stretchr/testify/require"
 	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
+	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity"
 	"github.com/wandb/operator/internal/observability/telemetry"
 	chk "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse-keeper.altinity.com/v1"
 	chi "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
 	seaweed "github.com/wandb/operator/pkg/vendored/seaweedfs-operator/seaweed.seaweedfs.com/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -60,6 +62,12 @@ func TestStorageRolloutDefersOnlyBoundConsumers(t *testing.T) {
 			w.Status.ObjectStoreStatus["clickhouse"] = w.Status.ObjectStoreStatus["default"]
 			if tc.dedicated != "" {
 				w.Spec.ObjectStore[tc.dedicated] = v2.ObjectStoreSpec{ExternalObjectStore: &conn}
+			} else {
+				// Both instances share the same PVC selector. Waiting to create one must never purge the other.
+				second := w.Spec.ClickHouse["default"].ManagedClickHouse.DeepCopy()
+				second.Name = "second"
+				second.RetentionPolicy = &v2.RetentionPolicy{OnDelete: v2.PurgeOnDelete}
+				w.Spec.ClickHouse["second"] = v2.ClickHouseSpec{ManagedClickHouse: second}
 			}
 			store := &seaweed.Seaweed{ObjectMeta: metav1.ObjectMeta{Name: "store", Namespace: w.Namespace, UID: "store"}}
 			broker := &v2.Application{ObjectMeta: metav1.ObjectMeta{Name: "broker", Namespace: w.Namespace}}
@@ -68,7 +76,10 @@ func TestStorageRolloutDefersOnlyBoundConsumers(t *testing.T) {
 				require.NoError(t, ctrl.SetControllerReference(w, obj, scheme))
 				obj.SetResourceVersion("1")
 			}
-			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(w, store).WithObjects(w, store, broker, analytics).
+			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+				Name: "data-analytics-0", Namespace: w.Namespace, Labels: altinity.BuildWandbClickhouseLabels(w),
+			}}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(w, store).WithObjects(w, store, broker, analytics, claim).
 				WithInterceptorFuncs(interceptor.Funcs{
 					// The fake client omits the API server's StringData conversion for connection Secrets.
 					Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
@@ -82,12 +93,27 @@ func TestStorageRolloutDefersOnlyBoundConsumers(t *testing.T) {
 						return c.Create(ctx, obj, opts...)
 					},
 				}).Build()
-			_, err := Reconcile(ctx, c, record.NewFakeRecorder(20), w, telemetry.DefaultTelemetryRuntimeConfig())
+			var liveReads []string
+			apiReader := interceptor.NewClient(c, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					liveReads = append(liveReads, key.Name)
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+			_, err := Reconcile(ctx, c, apiReader, record.NewFakeRecorder(20), w, telemetry.DefaultTelemetryRuntimeConfig())
 			require.NoError(t, err)
+			// The missing master must be detected through the same live reader as the Seaweed root.
+			require.Contains(t, liveReads, "store")
+			require.Contains(t, liveReads, "store-master")
 			require.False(t, w.Status.ObjectStoreStatus["default"].Ready)
 			require.Equal(t, common.PendingState, w.Status.ObjectStoreStatus["default"].State)
 			if tc.dedicated != "" {
 				require.True(t, w.Status.ObjectStoreStatus[tc.dedicated].Ready)
+			} else {
+				key := client.ObjectKey{Namespace: w.Namespace, Name: "second"}
+				require.True(t, apierrors.IsNotFound(c.Get(ctx, key, &chi.ClickHouseInstallation{})))
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(claim), claim))
+				require.True(t, claim.DeletionTimestamp.IsZero())
 			}
 			for _, obj := range []client.Object{store, broker, analytics} {
 				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(obj), obj))

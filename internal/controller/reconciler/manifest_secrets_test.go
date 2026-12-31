@@ -407,7 +407,7 @@ func TestManifestSecretDetachFailureKeepsCleanupFinalizer(t *testing.T) {
 		}
 		return c.Update(ctx, obj, opts...)
 	}})
-	_, err = Reconcile(ctx, failing, record.NewFakeRecorder(10), wandb, telemetry.TelemetryRuntimeConfig{})
+	_, err = Reconcile(ctx, failing, failing, record.NewFakeRecorder(10), wandb, telemetry.TelemetryRuntimeConfig{})
 	require.ErrorContains(t, err, "detach write failed", "detach must happen before looking up the unavailable manifest")
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(wandb), wandb))
 	require.Equal(t, []string{CleanupFinalizer}, wandb.Finalizers, "cleanup finalizer must remain until Secret detach succeeds")

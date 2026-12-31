@@ -260,8 +260,7 @@ func managedClickHouseReadState(
 	newConditions []metav1.Condition,
 ) ([]metav1.Condition, *apiv2.ClickHouseConnection) {
 	specNamespacedName := managedClickHouseSpecNamespacedName(spec)
-	onDeleteRule := altinity.ToClickHouseOnDeleteRule(wandb, wandb.GetRetentionPolicy(spec.ManagedInfraSpec))
-	readConditions, newInfraConn := altinity.ReadState(ctx, client, specNamespacedName, wandb, onDeleteRule)
+	readConditions, newInfraConn := altinity.ReadState(ctx, client, specNamespacedName, wandb)
 	newConditions = append(newConditions, readConditions...)
 
 	// Keeper readiness gates ClickHouse readiness (see inferInfraState).

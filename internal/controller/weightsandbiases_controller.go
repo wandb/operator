@@ -57,6 +57,7 @@ import (
 // WeightsAndBiasesReconciler reconciles a WeightsAndBiases object
 type WeightsAndBiasesReconciler struct {
 	client.Client
+	apiReader          client.Reader
 	IsAirgapped        bool
 	DeployerClient     deployer.DeployerInterface
 	Scheme             *runtime.Scheme
@@ -139,7 +140,7 @@ func (r *WeightsAndBiasesReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		log.Error(err, "failed to load telemetry configuration", "configMap", r.TelemetryConfigRef)
 		return ctrl.Result{}, err
 	}
-	return v2.Reconcile(ctx, r.Client, r.Recorder, wandb, telemetryConfig)
+	return v2.Reconcile(ctx, r.Client, r.apiReader, r.Recorder, wandb, telemetryConfig)
 }
 
 // Delete was taken from original v1 reconciler
@@ -149,6 +150,7 @@ func (r *WeightsAndBiasesReconciler) Delete(e event.DeleteEvent) bool {
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *WeightsAndBiasesReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.apiReader = mgr.GetAPIReader()
 	var b = ctrl.NewControllerManagedBy(mgr).
 		For(&apiv2.WeightsAndBiases{}).
 		// Applications carry plain (non-controller) owner refs; without

@@ -22,12 +22,10 @@ const seaweedProbeTimeout = 5 * time.Second
 
 func ReadState(
 	ctx context.Context,
-	k8sClient client.Client,
+	k8sClient client.Reader,
 	specNamespacedName types.NamespacedName,
-	onDeleteRule ctrlcommon.OnDeleteRule,
 ) []metav1.Condition {
 	ctx, _ = logx.WithSlog(ctx, logx.ObjectStore)
-	log := logx.GetSlog(ctx)
 
 	var actualResource = &seaweedv1.Seaweed{}
 	conditions := make([]metav1.Condition, 0)
@@ -46,49 +44,22 @@ func ReadState(
 		}
 	}
 	if !found {
-		actualResource = nil
-		if onDeleteRule.Policy == ctrlcommon.Purge {
-			log.Debug(
-				"Attempting to purge associated seaweedfs resources after deletion",
-				"seaweedName", SeaweedName(specNamespacedName.Name),
-			)
-			err = purgeAssociatedResources(ctx, k8sClient, specNamespacedName.Namespace, onDeleteRule.Selector)
-			if err != nil {
-				conditions = append(
-					conditions,
-					metav1.Condition{
-						Type:   SeaweedCustomResourceType,
-						Status: metav1.ConditionUnknown,
-						Reason: ctrlcommon.ApiErrorReason,
-					},
-				)
-			} else {
-				conditions = append(conditions, metav1.Condition{
-					Type:   SeaweedReportedReadyType,
-					Status: metav1.ConditionFalse,
-					Reason: ctrlcommon.PendingDeleteReason,
-				},
-				)
-			}
-		}
+		return conditions
 	}
 
-	if actualResource != nil {
-		ready, err := rolloutReady(ctx, k8sClient, actualResource)
-		if err != nil {
-			return []metav1.Condition{{Type: SeaweedReportedReadyType, Status: metav1.ConditionUnknown, Reason: ctrlcommon.ApiErrorReason, Message: err.Error()}}
-		}
-		if !ready {
-			return []metav1.Condition{{Type: SeaweedReportedReadyType, Status: metav1.ConditionUnknown, Reason: pendingRolloutReason}}
-		}
-		readyConditions := computeSeaweedReportedReadyCondition(ctx, actualResource)
-		conditions = append(conditions, readyConditions...)
-		if readyConditions[0].Status == metav1.ConditionTrue {
-			conditions = append(conditions, computeSeaweedWritableCondition(ctx, actualResource))
-			conditions = append(conditions, computeSeaweedS3ReachableCondition(ctx, actualResource))
-		}
+	ready, err := rolloutReady(ctx, k8sClient, actualResource)
+	if err != nil {
+		return []metav1.Condition{{Type: SeaweedReportedReadyType, Status: metav1.ConditionUnknown, Reason: ctrlcommon.ApiErrorReason, Message: err.Error()}}
 	}
-	log.Debug("read", "resourceExists", actualResource != nil, "rule", onDeleteRule.Policy)
+	if !ready {
+		return []metav1.Condition{{Type: SeaweedReportedReadyType, Status: metav1.ConditionUnknown, Reason: pendingRolloutReason}}
+	}
+	readyConditions := computeSeaweedReportedReadyCondition(ctx, actualResource)
+	conditions = append(conditions, readyConditions...)
+	if readyConditions[0].Status == metav1.ConditionTrue {
+		conditions = append(conditions, computeSeaweedWritableCondition(ctx, actualResource))
+		conditions = append(conditions, computeSeaweedS3ReachableCondition(ctx, actualResource))
+	}
 	return conditions
 }
 

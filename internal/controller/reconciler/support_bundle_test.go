@@ -762,7 +762,7 @@ func TestSupportBundleCleanupRunsWhenReconcileFailsEarly(t *testing.T) {
 	leftover := supportbundle.ClusterRole(wandb)
 	require.NoError(t, c.Create(ctx, leftover))
 
-	_, err := Reconcile(ctx, c, record.NewFakeRecorder(10), wandb, telemetry.DefaultTelemetryRuntimeConfig())
+	_, err := Reconcile(ctx, c, c, record.NewFakeRecorder(10), wandb, telemetry.DefaultTelemetryRuntimeConfig())
 	require.Error(t, err, "the manifest cannot be loaded")
 	err = c.Get(ctx, ctrlClient.ObjectKeyFromObject(leftover), &rbacv1.ClusterRole{})
 	require.True(t, apierrors.IsNotFound(err), "disabled cleanup must not wait for the manifest")

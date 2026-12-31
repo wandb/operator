@@ -78,6 +78,7 @@ func runRetentionFinalizer(
 func Reconcile(
 	ctx context.Context,
 	client ctrlClient.Client,
+	apiReader ctrlClient.Reader,
 	recorder record.EventRecorder,
 	wandb *apiv2.WeightsAndBiases,
 	telemetryConfig telemetry.TelemetryRuntimeConfig,
@@ -225,7 +226,7 @@ func Reconcile(
 	// Status updates reload the persisted spec, which lacks manifest-derived sizing.
 	sizedSpec := wandb.Spec
 	objectStoreConditions, objectStoreConnection := objectStoreWriteState(ctx, client, wandb, manifest)
-	objectStoreConditions = objectStoreReadState(ctx, client, wandb, objectStoreConditions)
+	objectStoreConditions = objectStoreReadState(ctx, client, apiReader, wandb, objectStoreConditions)
 	res, err := objectStoreInferStatus(ctx, client, recorder, wandb, objectStoreConditions, objectStoreConnection)
 	if err != nil {
 		return ctrl.Result{}, err
