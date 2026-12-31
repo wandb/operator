@@ -1,0 +1,10 @@
+# The IDE fills the .worktreeinclude file with a suggestion. Review each line and edit it.
+tilt-settings.star
+.worktreeinclude
+# --- IntelliJ project settings, added automatically ---
+# Local IDE project settings.
+.idea/*.xml
+.idea/runConfigurations/
+.idea/codeStyles/
+.idea/inspectionProfiles/
+.run/

@@ -4,7 +4,7 @@ dependencies:
   version: 0.11.8
 - name: moco
   repository: https://cybozu-go.github.io/moco/
-  version: 0.26.0
+  version: 0.29.0
 - name: redis-operator
   repository: https://ot-container-kit.github.io/helm-charts
   version: 0.22.2
@@ -26,5 +26,5 @@ dependencies:
 - name: telemetry
   repository: file://../telemetry
   version: 0.1.0
-digest: sha256:e393e18ff19261eb0bb774bf97cad6d41acf8539b99f7035f7ab00dc9e8863e2
-generated: "2026-12-08T17:13:49.566202-06:00"
+digest: sha256:5219ce1d6240f462c26a6497b9a7f48f01ca02c10c4ffc01bd5ad2ac5ecb3041
+generated: "2026-12-28T12:59:53.400402-06:00"

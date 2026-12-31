@@ -118,6 +118,7 @@ spec:
     spec:
       template:
         spec:
+          automountServiceAccountToken: false
           {{- with include "telemetry.imagePullSecrets" $root }}
           imagePullSecrets:
             {{- . | nindent 12 }}
