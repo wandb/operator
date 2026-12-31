@@ -20,7 +20,7 @@ import (
 // Returns (false, error) for any other error.
 func GetResource[T client.Object](
 	ctx context.Context,
-	c client.Client,
+	c client.Reader,
 	namespacedName types.NamespacedName,
 	resourceTypeName string,
 	obj T,
