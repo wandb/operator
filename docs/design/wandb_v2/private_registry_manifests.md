@@ -434,11 +434,11 @@ config-api + a private-registry/air-gap how-to; local-registry e2e fixture;
 1. ~~Ambient strategy: keychain vs bundled helper binaries.~~ **Resolved &
    implemented (keychain):** `registryauth/ambient.go` composes the go-containerregistry
    `authn` cloud keychains (ECR, ACR, GAR) into a `MultiKeychain` adapted to an
-   ORAS credential. Pure-Go; adds `go-containerregistry`, `amazon-ecr-credential-helper/ecr-login`,
-   and `docker-credential-acr-env` (+ transitive cloud SDKs) to `go.mod`. Ambient
-   is gated to non-default (private) registries so the public default never probes
-   cloud metadata. Not yet exercised against a live cloud — validate per-cloud
-   before GA.
+   ORAS credential. The operator uses `amazon-ecr-credential-helper/ecr-login`
+   for ECR and `osscontainertools/docker-credential-acr` for ACR. Each helper
+   decides which registry hosts it accepts. The public default registry skips
+   ambient authentication to avoid probing cloud metadata. Validate each
+   provider against a live registry before GA.
 2. ~~imagePullSecrets propagation target.~~ **Resolved:** explicit
    `PodSpec.ImagePullSecrets` on every operator-built pod (app, migration,
    mysql-init, and all managed infra + Keeper). The SA-admission approach was

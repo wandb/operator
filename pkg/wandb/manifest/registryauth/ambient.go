@@ -4,10 +4,10 @@ import (
 	"context"
 
 	ecr "github.com/awslabs/amazon-ecr-credential-helper/ecr-login"
-	acr "github.com/chrismellard/docker-credential-acr-env/pkg/credhelper"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/google"
+	acr "github.com/osscontainertools/docker-credential-acr/pkg/credhelper"
 	"oras.land/oras-go/v2/registry/remote/auth"
 )
 
