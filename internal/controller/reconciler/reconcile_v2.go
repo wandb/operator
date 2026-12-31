@@ -221,11 +221,21 @@ func Reconcile(
 	// Apply manifest-derived infra sizing before provisioning
 	ApplyInfraSizing(wandb, manifest)
 
-	/////////////////////////
+	// Consumers must see this pass's storage readiness, including a rollout we just started.
+	// Status updates reload the persisted spec, which lacks manifest-derived sizing.
+	sizedSpec := wandb.Spec
+	objectStoreConditions, objectStoreConnection := objectStoreWriteState(ctx, client, wandb, manifest)
+	objectStoreConditions = objectStoreReadState(ctx, client, wandb, objectStoreConditions)
+	res, err := objectStoreInferStatus(ctx, client, recorder, wandb, objectStoreConditions, objectStoreConnection)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	ctrlResults = append(ctrlResults, res)
+	wandb.Spec = sizedSpec
+
 	// Write Infra State
 	redisConditions := redisWriteState(ctx, client, wandb, manifest)
 	mysqlConditions := mysqlWriteState(ctx, client, wandb, manifest)
-	objectStoreConditions, objectStoreConnection := objectStoreWriteState(ctx, client, wandb, manifest)
 	kafkaConditions := kafkaWriteState(ctx, client, wandb, manifest)
 	clickHouseConditions := clickHouseWriteState(ctx, client, wandb, manifest)
 
@@ -234,13 +244,10 @@ func Reconcile(
 	redisConditions, redisInfraConn := redisReadState(ctx, client, wandb, redisConditions)
 	mysqlConditions, mysqlInfraConn := mysqlReadState(ctx, client, wandb, mysqlConditions)
 	kafkaConditions, kafkaInfraConn := kafkaReadState(ctx, client, wandb, kafkaConditions)
-	objectStoreConditions = objectStoreReadState(ctx, client, wandb, objectStoreConditions)
 	clickHouseConditions, clickHouseInfraConn := clickHouseReadState(ctx, client, wandb, clickHouseConditions)
 
 	/////////////////////////
 	// WandB Status Inference
-	var res ctrl.Result
-
 	if res, err = redisInferStatus(ctx, client, recorder, wandb, redisConditions, redisInfraConn); err != nil {
 		errorCount++
 	}
@@ -252,11 +259,6 @@ func Reconcile(
 	ctrlResults = append(ctrlResults, res)
 
 	if res, err = kafkaInferStatus(ctx, client, recorder, wandb, kafkaConditions, kafkaInfraConn); err != nil {
-		errorCount++
-	}
-	ctrlResults = append(ctrlResults, res)
-
-	if res, err = objectStoreInferStatus(ctx, client, recorder, wandb, objectStoreConditions, objectStoreConnection); err != nil {
 		errorCount++
 	}
 	ctrlResults = append(ctrlResults, res)

@@ -67,6 +67,12 @@ func objectStoreInferStatus(
 	if wandb.Status.ObjectStoreStatus == nil {
 		wandb.Status.ObjectStoreStatus = map[string]apiv2.ObjectStoreInfraStatus{}
 	}
+	// Removed dedicated stores must no longer shadow the default store's readiness.
+	for key := range wandb.Status.ObjectStoreStatus {
+		if _, configured := wandb.Spec.ObjectStore[key]; !configured {
+			delete(wandb.Status.ObjectStoreStatus, key)
+		}
+	}
 	var results []ctrl.Result
 	var firstErr error
 	for key, spec := range wandb.Spec.ObjectStore {

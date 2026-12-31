@@ -178,6 +178,12 @@ func managedClickHouseWriteState(
 	objStoreStatus, _ := apiv2.ResolveInstance(wandb.Status.ObjectStoreStatus, clickHouseObjectStoreInstance)
 	objStoreSpec, _ := apiv2.ResolveInstance(wandb.Spec.ObjectStore, clickHouseObjectStoreInstance)
 	waitForObjectStore := objStoreSpec.ManagedObjectStore != nil
+	if waitForObjectStore && !objStoreStatus.Ready {
+		return []metav1.Condition{
+			{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.PendingCreateReason, Message: "Waiting for managed object storage"},
+			{Type: altinity.ClickHouseCustomResourceType, Status: metav1.ConditionFalse, Reason: common.PendingCreateReason},
+		}
+	}
 
 	// Resolve the bucket connection; wait and requeue if it isn't ready yet.
 	objStorage, objStorageEndpoint, err := altinity.ResolveObjectStorage(ctx, client, spec, &objStoreStatus.Connection)
