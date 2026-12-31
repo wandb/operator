@@ -17,5 +17,12 @@ func updateWandbStatusIfChanged(
 	if apiequality.Semantic.DeepEqual(statusBefore, wandb.Status) {
 		return nil
 	}
-	return c.Status().Update(ctx, wandb)
+	statusUpdate := wandb.DeepCopy()
+	if err := c.Status().Update(ctx, statusUpdate); err != nil {
+		return err
+	}
+	// The status response contains the persisted spec, which does not include reconcile-time defaults.
+	// Keep the working spec intact while carrying forward the resource version for later writes.
+	wandb.ResourceVersion = statusUpdate.ResourceVersion
+	return nil
 }

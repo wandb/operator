@@ -1210,12 +1210,13 @@ type ClickHouseKeeperSpec struct {
 }
 
 type ClickHouseConnection struct {
-	Host     ValueOrSecret `json:"host,omitempty"`
-	TCPPort  ValueOrSecret `json:"tcpPort,omitempty"`
-	HTTPPort ValueOrSecret `json:"httpPort,omitempty"`
-	Database ValueOrSecret `json:"database,omitempty"`
-	Username ValueOrSecret `json:"username,omitempty"`
-	Password ValueOrSecret `json:"password,omitempty" masq:"secret"`
+	Host       ValueOrSecret `json:"host,omitempty"`
+	TCPPort    ValueOrSecret `json:"tcpPort,omitempty"`
+	HTTPPort   ValueOrSecret `json:"httpPort,omitempty"`
+	HTTPScheme ValueOrSecret `json:"httpScheme,omitempty"`
+	Database   ValueOrSecret `json:"database,omitempty"`
+	Username   ValueOrSecret `json:"username,omitempty"`
+	Password   ValueOrSecret `json:"password,omitempty" masq:"secret"`
 
 	// URL is the operator-assembled URL; it may embed the password.
 	URL ValueOrSecret `json:"url,omitempty" masq:"secret"`
@@ -1235,6 +1236,7 @@ func (c *ClickHouseConnection) Normalize() {
 	c.Host.Normalize()
 	c.TCPPort.Normalize()
 	c.HTTPPort.Normalize()
+	c.HTTPScheme.Normalize()
 	c.Database.Normalize()
 	c.Username.Normalize()
 	c.Password.Normalize()
@@ -1277,6 +1279,7 @@ type WeightsAndBiasesStatus struct {
 	IngressStatus    *IngressStatusSummary       `json:"ingressStatus,omitempty"`
 	WatchtowerStatus *WatchtowerStatusSummary    `json:"watchtowerStatus,omitempty"`
 	SupportBundle    *SupportBundleStatusSummary `json:"supportBundle,omitempty"`
+	PreflightStatus  map[string]PreflightStatus  `json:"preflightStatus,omitempty"`
 }
 
 type SupportBundleStatusSummary struct {
@@ -1433,4 +1436,15 @@ type TelemetryConnectionStatus struct {
 	DatadogTraceAgentURL  string `json:"datadogTraceAgentURL,omitempty"`
 	DatadogTraceAgentHost string `json:"datadogTraceAgentHost,omitempty"`
 	DatadogTraceAgentPort string `json:"datadogTraceAgentPort,omitempty"`
+}
+
+type PreflightStatus struct {
+	Outcome            string `json:"outcome"`
+	Message            string `json:"message,omitempty"`
+	ObservedGeneration int64  `json:"observedGeneration"`
+	// +optional
+	InputVersion string `json:"inputVersion,omitempty"`
+	// LastRunTime gates retries of a non-passing check so it isn't re-run on every reconcile.
+	// +optional
+	LastRunTime metav1.Time `json:"lastRunTime,omitempty"`
 }

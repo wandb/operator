@@ -4,8 +4,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apiv2 "github.com/wandb/operator/api/v2"
-	v2 "github.com/wandb/operator/internal/controller/reconciler"
 	serverManifest "github.com/wandb/operator/pkg/wandb/manifest"
+	"github.com/wandb/operator/pkg/wandb/sizing"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
@@ -24,7 +24,7 @@ var _ = Describe("Infra Sizing", func() {
 				},
 			}
 			defaultInfraConfig := infraConfigs["default"]
-			result := v2.ResolveInfraSizing(defaultInfraConfig.Sizing, "small", false)
+			result := sizing.ResolveInfraSizing(defaultInfraConfig.Sizing, "small", false)
 			Expect(result.Replicas).To(Equal(int32(1)))
 			Expect(result.VolumeSize).To(Equal("10Gi"))
 		})
@@ -50,7 +50,7 @@ var _ = Describe("Infra Sizing", func() {
 				},
 			}
 			defaultInfraConfig := infraConfigs["default"]
-			result := v2.ResolveInfraSizing(defaultInfraConfig.Sizing, "small", false)
+			result := sizing.ResolveInfraSizing(defaultInfraConfig.Sizing, "small", false)
 			Expect(result.Replicas).To(Equal(int32(3)))
 			Expect(result.VolumeSize).To(Equal("100Gi"))
 			Expect(result.Resources).NotTo(BeNil())
@@ -83,7 +83,7 @@ var _ = Describe("Infra Sizing", func() {
 				},
 			}
 			defaultInfraConfig := infraConfigs["default"]
-			result := v2.ResolveInfraSizing(defaultInfraConfig.Sizing, "small", true)
+			result := sizing.ResolveInfraSizing(defaultInfraConfig.Sizing, "small", true)
 			Expect(result).NotTo(BeNil())
 			// CPU request overridden by size-specific
 			Expect(result.Resources.Requests.Cpu().String()).To(Equal("4"))
@@ -119,7 +119,7 @@ var _ = Describe("Infra Sizing", func() {
 					},
 				},
 			}
-			v2.ApplyInfraSizing(wandb, manifest)
+			sizing.ApplyInfraSizing(wandb, manifest)
 			Expect(wandb.Spec.MySQL[apiv2.DefaultInstanceName].ManagedMysql.Replicas).To(Equal(int32(3)))
 			Expect(wandb.Spec.MySQL[apiv2.DefaultInstanceName].ManagedMysql.Config.Resources.Requests.Cpu().String()).To(Equal("2"))
 		})
@@ -150,7 +150,7 @@ var _ = Describe("Infra Sizing", func() {
 					},
 				},
 			}
-			v2.ApplyInfraSizing(wandb, manifest)
+			sizing.ApplyInfraSizing(wandb, manifest)
 			Expect(wandb.Spec.MySQL[apiv2.DefaultInstanceName].ManagedMysql.Replicas).To(Equal(int32(5)))
 			Expect(wandb.Spec.MySQL[apiv2.DefaultInstanceName].ManagedMysql.StorageSize).To(Equal("50Gi"))
 		})
@@ -174,7 +174,7 @@ var _ = Describe("Infra Sizing", func() {
 					},
 				},
 			}
-			v2.ApplyInfraSizing(wandb, manifest)
+			sizing.ApplyInfraSizing(wandb, manifest)
 			Expect(wandb.Spec.ObjectStore[apiv2.DefaultInstanceName].ManagedObjectStore.Copies).To(Equal(int32(2)))
 		})
 
@@ -196,7 +196,7 @@ var _ = Describe("Infra Sizing", func() {
 					},
 				},
 			}
-			v2.ApplyInfraSizing(wandb, manifest)
+			sizing.ApplyInfraSizing(wandb, manifest)
 			Expect(wandb.Spec.ObjectStore[apiv2.DefaultInstanceName].ManagedObjectStore.Copies).To(Equal(int32(1)))
 		})
 
@@ -224,7 +224,7 @@ var _ = Describe("Infra Sizing", func() {
 					},
 				},
 			}
-			v2.ApplyInfraSizing(wandb, manifest)
+			sizing.ApplyInfraSizing(wandb, manifest)
 			keeper := wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse.Keeper
 			Expect(keeper.Replicas).To(Equal(int32(3)))  // from manifest small tier
 			Expect(keeper.StorageSize).To(Equal("20Gi")) // user override preserved
@@ -249,7 +249,7 @@ var _ = Describe("Infra Sizing", func() {
 					},
 				},
 			}
-			result := v2.ResolveKafkaSizing(kafkaConfig.Sizing, "small", false)
+			result := sizing.ResolveKafkaSizing(kafkaConfig.Sizing, "small", false)
 			Expect(result).NotTo(BeNil())
 			Expect(result.Replicas).To(Equal(int32(3)))
 			Expect(result.VolumeSize).To(Equal("100Gi"))

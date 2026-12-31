@@ -51,6 +51,45 @@ func TestUpdateWandbStatusIfChangedPersistsChange(t *testing.T) {
 	}
 }
 
+func TestUpdateWandbStatusIfChangedPreservesReconcileTimeSpec(t *testing.T) {
+	ctx := context.Background()
+	c := supportBundleEnvtest(t)
+	wandb := &apiv2.WeightsAndBiases{
+		ObjectMeta: metav1.ObjectMeta{Name: "status-update-spec", Namespace: supportBundleTestNamespace},
+		Spec: apiv2.WeightsAndBiasesSpec{
+			Wandb: apiv2.WandbAppSpec{Features: map[string]bool{}},
+			MySQL: map[string]apiv2.MySQLSpec{
+				apiv2.DefaultInstanceName: {ManagedMysql: &apiv2.ManagedMysqlSpec{}},
+			},
+		},
+	}
+	if err := c.Create(ctx, wandb); err != nil {
+		t.Fatalf("create resource: %v", err)
+	}
+
+	statusBefore := wandb.DeepCopy().Status
+	managed := wandb.Spec.MySQL[apiv2.DefaultInstanceName].ManagedMysql
+	managed.StorageSize = "100Gi"
+	wandb.Status.Ready = true
+	if err := updateWandbStatusIfChanged(ctx, c, wandb, statusBefore); err != nil {
+		t.Fatalf("update status: %v", err)
+	}
+	if got := wandb.Spec.MySQL[apiv2.DefaultInstanceName].ManagedMysql.StorageSize; got != "100Gi" {
+		t.Fatalf("reconcile-time spec was replaced after status update: got %q", got)
+	}
+
+	actual := &apiv2.WeightsAndBiases{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(wandb), actual); err != nil {
+		t.Fatalf("get updated resource: %v", err)
+	}
+	if got := actual.Spec.MySQL[apiv2.DefaultInstanceName].ManagedMysql.StorageSize; got != "" {
+		t.Fatalf("status update persisted a reconcile-time spec default: got %q", got)
+	}
+	if !actual.Status.Ready {
+		t.Fatal("status change was not persisted")
+	}
+}
+
 func TestApplicationManagedFieldsEqual(t *testing.T) {
 	t.Parallel()
 

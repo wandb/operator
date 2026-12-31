@@ -70,6 +70,7 @@ func fullyDeclaredConnection() *apiv2.ClickHouseConnection {
 	return &apiv2.ClickHouseConnection{
 		Host:        sourceSel("Host"),
 		HTTPPort:    sourceSel("HTTPPort"),
+		HTTPScheme:  sourceSel("HTTPScheme"),
 		TCPPort:     sourceSel("TCPPort"),
 		Username:    sourceSel("User"),
 		Password:    sourceSel("Password"),
@@ -81,12 +82,13 @@ func fullyDeclaredConnection() *apiv2.ClickHouseConnection {
 
 func baseSourceData() map[string][]byte {
 	return map[string][]byte{
-		"Host":     []byte("clickhouse.example.com"),
-		"HTTPPort": []byte("8123"),
-		"TCPPort":  []byte("9000"),
-		"User":     []byte("wandb"),
-		"Password": []byte("secret"),
-		"Database": []byte("wandb"),
+		"Host":       []byte("clickhouse.example.com"),
+		"HTTPPort":   []byte("8123"),
+		"HTTPScheme": []byte("https"),
+		"TCPPort":    []byte("9000"),
+		"User":       []byte("wandb"),
+		"Password":   []byte("secret"),
+		"Database":   []byte("wandb"),
 	}
 }
 
