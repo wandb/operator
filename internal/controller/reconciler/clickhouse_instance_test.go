@@ -92,6 +92,8 @@ func TestClickHouseProvisionAndDetach(t *testing.T) {
 	require.NoError(t, controllerutil.SetControllerReference(store, output, c.Scheme()))
 	require.NoError(t, c.Create(ctx, output))
 	store.Status.Ready = true
+	_, store.Status.ObservedSeaweedSpecHash, err = desiredSeaweed(ctx, c, store)
+	require.NoError(t, err)
 	store.Status.ObservedGeneration = store.Generation
 	store.Status.Resources = map[string]types.UID{"Secret/" + output.Name: output.UID}
 	store.Status.ConnectionSecretRef = &corev1.LocalObjectReference{Name: output.Name}

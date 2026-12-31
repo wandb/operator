@@ -166,7 +166,7 @@ func storeInputName(obj client.Object) string {
 	return obj.GetName() + "-store-" + string(obj.GetUID())
 }
 func localStoreConnection(ctx context.Context, c *serviceClient, store *v2.ObjectStoreInstance) (*corev1.Secret, error) {
-	source, err := verifiedConnection(ctx, c.Client, store, &store.Status)
+	source, err := verifiedConnection(ctx, c.Client, store, &store.Status.InstanceStatus)
 	if err != nil || store.Namespace == c.owner.GetNamespace() {
 		return source, err
 	}

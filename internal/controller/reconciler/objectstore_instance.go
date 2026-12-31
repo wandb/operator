@@ -24,11 +24,13 @@ func ReconcileObjectStore(ctx context.Context, c client.Client, store *v2.Object
 	if !validInstanceBinding(store) {
 		return 0, fmt.Errorf("invalid object store binding for %s", client.ObjectKeyFromObject(store))
 	}
-	before := store.Status.DeepCopy()
+	state := &store.Status.InstanceStatus
+	before := state.DeepCopy()
+	previousHash := store.Status.ObservedSeaweedSpecHash
 	if store.Status.Resources == nil {
 		store.Status.Resources = map[string]types.UID{}
 	}
-	resources := &serviceClient{Client: c, owner: store, state: &store.Status}
+	resources := &serviceClient{Client: c, owner: store, state: state}
 	var delay time.Duration
 	var err error
 	switch store.Spec.Phase {
@@ -37,7 +39,7 @@ func ReconcileObjectStore(ctx context.Context, c client.Client, store *v2.Object
 			err = adoptInstance(ctx, resources, store, objectStoreInventory(store))
 		}
 	case v2.InstanceDetach:
-		err = detachInstance(ctx, c, store, &store.Status)
+		err = detachInstance(ctx, c, store, state)
 	case v2.InstancePurge:
 		delay, err = purgeInstance(ctx, resources, store, objectStoreInventory(store))
 	case v2.InstanceActive:
@@ -47,7 +49,10 @@ func ReconcileObjectStore(ctx context.Context, c client.Client, store *v2.Object
 	default:
 		return 0, fmt.Errorf("unknown object store phase %q", store.Spec.Phase)
 	}
-	return finishInstance(ctx, c, store, &store.Status, before, delay, err)
+	if store.Status.ObservedSeaweedSpecHash != previousHash {
+		before = nil
+	}
+	return finishInstance(ctx, c, store, state, before, delay, err)
 }
 
 func planObjectStore(w *v2.WeightsAndBiases, key string, m *manifest.Manifest) (Instance, bool) {
@@ -100,7 +105,7 @@ func syncObjectStore(ctx context.Context, c *serviceClient, store *v2.ObjectStor
 		if output != nil {
 			store.Status.ConnectionSecretRef = connectionSecretRef(output.URL)
 		}
-		externalStatus(&store.Status, store.Generation, cond, store.Status.ConnectionSecretRef != nil)
+		externalStatus(&store.Status.InstanceStatus, store.Generation, cond, store.Status.ConnectionSecretRef != nil)
 	} else {
 		cond, conn := managedObjectStoreWriteState(ctx, c, store)
 		cond = append(cond, seaweedfs.ReadState(ctx, c, client.ObjectKeyFromObject(store))...)

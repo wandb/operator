@@ -90,6 +90,8 @@ func TestBufstreamActiveAndDetach(t *testing.T) {
 	require.NoError(t, ctrl.SetControllerReference(store, source, c.Scheme()))
 	require.NoError(t, c.Create(ctx, source))
 	store.Status.Ready = true
+	_, store.Status.ObservedSeaweedSpecHash, err = desiredSeaweed(ctx, c, store)
+	require.NoError(t, err)
 	store.Status.ObservedGeneration = store.Generation
 	store.Status.Resources = map[string]types.UID{"Secret/" + source.Name: source.UID}
 	store.Status.ConnectionSecretRef = &corev1.LocalObjectReference{Name: source.Name}

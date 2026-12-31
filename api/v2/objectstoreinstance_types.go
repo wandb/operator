@@ -12,6 +12,12 @@ type ObjectStoreInstanceSpec struct {
 	ImagePullSecrets []corev1.LocalObjectReference       `json:"imagePullSecrets,omitempty"`
 }
 
+type ObjectStoreInstanceStatus struct {
+	InstanceStatus `json:",inline"`
+	// An operator upgrade can change the rendered Seaweed spec without changing the instance generation.
+	ObservedSeaweedSpecHash string `json:"observedSeaweedSpecHash,omitempty"`
+}
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=objectstoreinstances,scope=Namespaced
@@ -22,8 +28,8 @@ type ObjectStoreInstanceSpec struct {
 type ObjectStoreInstance struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
-	Spec              ObjectStoreInstanceSpec `json:"spec"`
-	Status            InstanceStatus          `json:"status,omitempty"`
+	Spec              ObjectStoreInstanceSpec   `json:"spec"`
+	Status            ObjectStoreInstanceStatus `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true

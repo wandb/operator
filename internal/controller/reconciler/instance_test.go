@@ -60,6 +60,7 @@ func serviceFixture(t *testing.T) (client.Client, *v2.WeightsAndBiases) {
 	w.Spec.ClickHouse = map[string]v2.ClickHouseSpec{"default": {ManagedClickHouse: &v2.ManagedClickHouseSpec{Name: "example-clickhouse", Namespace: w.Namespace}}}
 	w.Spec.Kafka.ManagedKafka = &v2.ManagedKafkaSpec{Name: "broker", Namespace: w.Namespace}
 	w.Spec.ObjectStore = map[string]v2.ObjectStoreSpec{"default": {ManagedObjectStore: &v2.ManagedObjectStoreSpec{Name: "store", Namespace: w.Namespace}}}
+	w.Spec.ObjectStore["default"].ManagedObjectStore.StorageSize = "10Gi"
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(w, &v2.RedisInstance{}, &v2.MySQLInstance{}, &v2.ObjectStoreInstance{}, &v2.ClickHouseInstance{}, &v2.BufstreamInstance{}).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
 			o.SetUID(types.UID(uuid.NewString()))

@@ -73,6 +73,11 @@ func WriteState(
 		return result, nil
 	}
 
+	// API defaults (e.g. filer and S3 IAM) can cause a PUT without changing the spec.
+	// Compare the generation returned by the API server before declaring a rollout.
+	if action == common.UpdateAction && actual.Generation > 0 && desiredCr.Generation == actual.Generation {
+		action = common.UnchangedAction
+	}
 	switch action {
 	case common.CreateAction:
 		result = append(result, metav1.Condition{
@@ -86,7 +91,14 @@ func WriteState(
 			Status: metav1.ConditionFalse,
 			Reason: common.PendingDeleteReason,
 		})
-	case common.UpdateAction, common.UnchangedAction:
+	case common.UpdateAction:
+		// A cached read can still return the previous generation and all of its ready pods.
+		result = append(result, metav1.Condition{
+			Type:   SeaweedCustomResourceType,
+			Status: metav1.ConditionFalse,
+			Reason: pendingRolloutReason,
+		})
+	case common.UnchangedAction:
 		result = append(result, metav1.Condition{
 			Type:   SeaweedCustomResourceType,
 			Status: metav1.ConditionTrue,

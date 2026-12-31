@@ -200,9 +200,6 @@ func configureInstance(ctx context.Context, c client.Client, w *v2.WeightsAndBia
 			return err
 		}
 	}
-	if i.GetNamespace() != w.Namespace && i.Inputs.Phase == v2.InstanceActive && i.State.Ready && i.State.ObservedGeneration == i.GetGeneration() {
-		return projectConnection(ctx, c, w, i)
-	}
 	return nil
 }
 

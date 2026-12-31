@@ -24,7 +24,7 @@ func setStoreBinding(inputs *v2.InstanceInputs, ref v2.InstanceReference) {
 }
 
 // A different instance under the same name must never supply storage credentials.
-func instanceObjectStore(ctx context.Context, c client.Reader, inputs v2.InstanceInputs) (*v2.ObjectStoreInstance, error) {
+func instanceObjectStore(ctx context.Context, c client.Client, inputs v2.InstanceInputs) (*v2.ObjectStoreInstance, error) {
 	if inputs.ObjectStoreUID == "" {
 		return nil, nil
 	}
@@ -41,6 +41,9 @@ func instanceObjectStore(ctx context.Context, c client.Reader, inputs v2.Instanc
 	}
 	if s.Phase != v2.InstanceActive || !s.Configured || !store.Status.Ready || store.Status.ObservedGeneration != store.Generation {
 		return nil, nil
+	}
+	if current, err := observedStoreSpec(ctx, c, store); err != nil || !current {
+		return nil, err
 	}
 	return store, nil
 }

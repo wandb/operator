@@ -19,6 +19,7 @@ const (
 	SeaweedReportedReadyType  = "SeaweedReportedReady"
 	SeaweedWritableType       = "SeaweedWritable"
 	SeaweedS3ReachableType    = "SeaweedS3Reachable"
+	pendingRolloutReason      = "PendingRollout"
 )
 
 func ComputeStatus(
@@ -42,7 +43,7 @@ func ComputeStatus(
 	state, events := inferInfraState(ctx, enabled, result.Conditions)
 	result.State = state
 
-	result.Ready = !lo.Contains(common.NotReadyStates, result.State)
+	result.Ready = result.State == common.HealthyState
 
 	requeueAfter := 3 * time.Minute
 	switch result.State {
@@ -186,7 +187,7 @@ func inferState_SeaweedCustomResourceType(ctx context.Context, condition metav1.
 		result = common.HealthyState
 	}
 	if condition.Status == metav1.ConditionFalse {
-		if condition.Reason == common.PendingCreateReason {
+		if condition.Reason == common.PendingCreateReason || condition.Reason == pendingRolloutReason {
 			result = common.PendingState
 		}
 		if condition.Reason == common.PendingDeleteReason {

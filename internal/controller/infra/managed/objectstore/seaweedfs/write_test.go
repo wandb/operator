@@ -84,4 +84,36 @@ var _ = Describe("SeaweedFS WriteState", func() {
 		Expect(conn).NotTo(BeNil())
 		Expect(hasCondition(conds, SeaweedConnectionInfoType, metav1.ConditionTrue)).To(BeTrue())
 	})
+
+	It("blocks a rollout even when the cache still reports healthy storage", func() {
+		old := desired.DeepCopy()
+		old.UID = "existing"
+		old.Generation = 1
+		old.Spec.Image = "old-image"
+		cl := fake.NewClientBuilder().WithScheme(writeScheme()).WithObjects(old).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					obj.SetGeneration(old.Generation + 1)
+					return c.Update(ctx, obj, opts...)
+				},
+			}).Build()
+		conds, conn := WriteState(ctx, cl, specNsn, desired, envCfg, wandb)
+		Expect(conn).NotTo(BeNil())
+		conds = append(conds,
+			metav1.Condition{Type: SeaweedReportedReadyType, Status: metav1.ConditionTrue},
+			metav1.Condition{Type: SeaweedWritableType, Status: metav1.ConditionTrue},
+			metav1.Condition{Type: SeaweedS3ReachableType, Status: metav1.ConditionTrue})
+		status, _, _ := ComputeStatus(ctx, true, nil, conds, 1)
+		Expect(status.Ready).To(BeFalse())
+		Expect(status.State).To(Equal(common.PendingState))
+	})
+
+	It("keeps a defaulted store available when the API server leaves its generation unchanged", func() {
+		old := desired.DeepCopy()
+		old.UID, old.Generation = "existing", 2
+		old.Spec.Filer.IAM, old.Spec.S3.IAM = true, true
+		cl := fake.NewClientBuilder().WithScheme(writeScheme()).WithObjects(old).Build()
+		conds, _ := WriteState(ctx, cl, specNsn, desired, envCfg, wandb)
+		Expect(hasCondition(conds, SeaweedCustomResourceType, metav1.ConditionTrue)).To(BeTrue())
+	})
 })

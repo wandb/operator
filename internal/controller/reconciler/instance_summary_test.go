@@ -52,7 +52,7 @@ func TestInstanceSummaryBetaRegistrationAndRecovery(t *testing.T) {
 	obj.State.Ready = true
 	obj.State.State = "Healthy"
 	obj.State.ConnectionSecretRef = &corev1.LocalObjectReference{Name: "db-connection"}
-	projectInstance(w, obj)
+	require.NoError(t, projectInstance(ctx, c, w, obj))
 	got := summaryFor(w, id)
 	require.True(t, got.Ready)
 	require.Equal(t, s.Ref, got.Ref)
@@ -71,7 +71,7 @@ func TestInstanceSummaryBetaRegistrationAndRecovery(t *testing.T) {
 		require.NotContains(t, string(b), `"`+field+`":`)
 	}
 	obj.SetGeneration(obj.GetGeneration() + 1)
-	projectInstance(w, obj)
+	require.NoError(t, projectInstance(ctx, c, w, obj))
 	got = summaryFor(w, id)
 	require.False(t, got.Ready)
 	require.Nil(t, got.ConnectionSecretRef)

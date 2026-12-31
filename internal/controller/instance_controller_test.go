@@ -20,8 +20,19 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
+
+func TestStorageRolloutObservationEnqueuesParent(t *testing.T) {
+	old := &v2.ObjectStoreInstance{}
+	old.Status.Ready = true
+	next := old.DeepCopy()
+	update := event.UpdateEvent{ObjectOld: old, ObjectNew: next}
+	require.False(t, instanceSummaryChanged(update))
+	next.Status.ObservedSeaweedSpecHash = "current"
+	require.True(t, instanceSummaryChanged(update))
+}
 
 // Requests contain only namespace and name. Two kinds can legitimately share
 // both, so each controller must read and update only its own kind.

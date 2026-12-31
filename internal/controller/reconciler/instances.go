@@ -37,7 +37,7 @@ func InstanceFor(o client.Object) Instance {
 	case *v2.MySQLInstance:
 		return Instance{Object: obj, Kind: "MySQLInstance", Inputs: &obj.Spec.InstanceInputs, State: &obj.Status, managed: obj.Spec.Managed != nil}
 	case *v2.ObjectStoreInstance:
-		return Instance{Object: obj, Kind: "ObjectStoreInstance", Inputs: &obj.Spec.InstanceInputs, State: &obj.Status, managed: obj.Spec.Managed != nil}
+		return Instance{Object: obj, Kind: "ObjectStoreInstance", Inputs: &obj.Spec.InstanceInputs, State: &obj.Status.InstanceStatus, managed: obj.Spec.Managed != nil}
 	case *v2.ClickHouseInstance:
 		return Instance{Object: obj, Kind: "ClickHouseInstance", Inputs: &obj.Spec.InstanceInputs, State: &obj.Status, managed: obj.Spec.Managed != nil}
 	case *v2.BufstreamInstance:
@@ -151,21 +151,34 @@ func connectionSecretRef(url v2.ValueOrSecret) *corev1.LocalObjectReference {
 
 // Refresh only the projection. Registration and release checkpoints must
 // survive every health change, including a pending generation.
-func projectInstance(w *v2.WeightsAndBiases, i Instance) bool {
+func projectInstance(ctx context.Context, c client.Client, w *v2.WeightsAndBiases, i Instance) error {
 	s := summaryFor(w, i.id())
 	s.Ready = false
 	s.State = common.PendingState
 	s.ConnectionSecretRef = nil
 	active := i.Inputs.Phase == v2.InstanceActive && i.Inputs.Configured && i.Inputs.BoundUID == i.GetUID()
-	if active && i.State.ObservedGeneration == i.GetGeneration() {
+	current := active && i.State.ObservedGeneration == i.GetGeneration()
+	if store, ok := i.Object.(*v2.ObjectStoreInstance); ok && current && i.State.Ready {
+		var err error
+		current, err = observedStoreSpec(ctx, c, store)
+		if err != nil {
+			return err
+		}
+	}
+	if current {
 		s.State = i.State.State
 		if ref := i.State.ConnectionSecretRef; ref != nil && ref.Name != "" {
 			s.ConnectionSecretRef = ref.DeepCopy()
 			s.Ready = i.State.Ready
 		}
 	}
+	if s.Ready && i.GetNamespace() != w.Namespace {
+		if err := projectConnection(ctx, c, w, i); err != nil {
+			return err
+		}
+	}
 	setSummary(w, i.id(), s)
-	return s.Ready
+	return nil
 }
 
 // Register stores before consumers so even a partially configured installation
@@ -265,7 +278,9 @@ func reconcileInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBi
 		summary.Ref.CreationID = ""
 		setSummary(w, id, summary)
 		if m != nil {
-			projectInstance(w, InstanceFor(live))
+			if err = projectInstance(ctx, c, w, InstanceFor(live)); err != nil {
+				return err
+			}
 		}
 	}
 	return updateWandbStatusIfChanged(ctx, c, w, *before)

@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 
+	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/reconciler"
 	"k8s.io/apimachinery/pkg/api/equality"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -21,6 +22,11 @@ func instanceParent(_ context.Context, obj client.Object) []ctrl.Request {
 }
 
 func instanceSummaryChanged(e event.UpdateEvent) bool {
+	old, _ := e.ObjectOld.(*v2.ObjectStoreInstance)
+	next, _ := e.ObjectNew.(*v2.ObjectStoreInstance)
+	if old != nil && next != nil && old.Status.ObservedSeaweedSpecHash != next.Status.ObservedSeaweedSpecHash {
+		return true
+	}
 	a, b := reconciler.InstanceFor(e.ObjectOld), reconciler.InstanceFor(e.ObjectNew)
 	x, y := a.State, b.State
 	return a.GetGeneration() != b.GetGeneration() || a.GetUID() != b.GetUID() ||
