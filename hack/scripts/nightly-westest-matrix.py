@@ -22,7 +22,7 @@ CLOUD_SCENARIOS = [
     {"scenario": "aws-eks-s3-byob", "provider": "aws", "environment": "westest-aws"},
     {"scenario": "aws-eks-provider-services", "provider": "aws", "environment": "westest-aws"},
     {"scenario": "aws-eks-s3-ingress-nginx", "provider": "aws", "environment": "westest-aws"},
-    {"scenario": "aws-eks-alb-acm", "provider": "aws", "environment": "westest-aws"},
+    # Re-enable aws-eks-alb-acm after Terraform applies the KMS permissions in wandb/core#70148.
 ]
 
 

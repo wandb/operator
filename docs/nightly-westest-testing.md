@@ -25,9 +25,8 @@ been validated.
 | `aws-eks-s3-byob` | `refs/heads/main` only | `westest-aws` |
 | `aws-eks-provider-services` | `refs/heads/main` only | `westest-aws` |
 | `aws-eks-s3-ingress-nginx` | `refs/heads/main` only | `westest-aws` |
-| `aws-eks-alb-acm` | `refs/heads/main` only | `westest-aws` |
 
-An empty `scenario` input selects all nine local scenarios and, on main, all six AWS
+An empty `scenario` input selects all nine local scenarios and, on main, all five AWS
 scenarios. A named scenario selects only that scenario. Unsupported names
 and attempts to select a cloud scenario on another ref fail during setup. There
 is no pull-request trigger for these provisioning tests.
@@ -160,11 +159,11 @@ before requesting credentials. The local test job has no cloud credentials.
 ### AWS
 
 The IRSA and EKS Pod Identity scenarios use workload roles for S3 access.
-The BYOB, provider services, ingress-nginx and ALB/ACM scenarios each create a
+The BYOB, provider services and ingress-nginx scenarios each create a
 dedicated IAM user and access key for their S3 bucket. WESTest removes the key,
 inline policy and user during teardown.
 
-All six scenarios keep the control plane and application IP allowlists enabled.
+All five scenarios keep the control plane and application IP allowlists enabled.
 `aws-eks-s3-letsencrypt` stays disabled because its HTTP-01 challenge requires
 public access on port 80. The benchmark scenarios are outside the nightly suite.
 Each scenario uses its own `WESTEST_CLUSTER_NAME` prefix to avoid collisions
@@ -194,8 +193,10 @@ The Sandbox exception allows access keys for tagged test users. [WESTest
 0.10.2](https://github.com/wandb/westest/releases/tag/v0.10.2) adds the `-s3`
 suffix that the CI role requires for users under `/westest/`.
 
-Only `aws-eks-alb-acm` receives `WESTEST_AWS_ROUTE53_ZONE_ID` and
-`WESTEST_AWS_ROUTE53_ZONE_NAME`. They select the existing delegated
+`aws-eks-alb-acm` is paused for both default and named runs until Terraform applies
+the [Sandbox KMS permissions](https://github.com/wandb/core/pull/70148) needed to
+attach ACM certificates. Only this scenario uses `WESTEST_AWS_ROUTE53_ZONE_ID`
+and `WESTEST_AWS_ROUTE53_ZONE_NAME`. They select the existing delegated
 `westest-aws.wandb.ml` zone for ACM validation and the ALB hostname.
 
 ### GCP (paused)
