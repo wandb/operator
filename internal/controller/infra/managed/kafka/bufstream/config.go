@@ -1,6 +1,7 @@
 package bufstream
 
 import (
+	"cmp"
 	"fmt"
 
 	"gopkg.in/yaml.v3"
@@ -92,6 +93,10 @@ func matchesStorageLocation(config, clusterName string, storage objectstore.Conn
 		}
 		_, existing := objectstore.SplitScheme(data.S3.Endpoint)
 		_, desired := objectstore.SplitScheme(storage.EndpointURL())
+		if existing == "" && desired == "" {
+			// The same bucket name can exist in different AWS partitions.
+			return cmp.Or(data.S3.Region, objectstore.DefaultRegion) == cmp.Or(storage.Region, objectstore.DefaultRegion)
+		}
 		return existing == desired
 	case apiv2.ObjectStoreProviderGCS:
 		return data.S3 == nil && data.Azure == nil && data.GCS == uri
@@ -158,14 +163,9 @@ func renderData(storage objectstore.ConnInfo, uri string) (bufstreamData, error)
 // applying the region default, endpoint, and path-style, and wiring env-var
 // credential sources only when static keys are present.
 func renderS3Storage(storage objectstore.ConnInfo, uri string) *bufstreamS3 {
-	region := storage.Region
-	if region == "" {
-		region = objectstore.DefaultRegion
-	}
-
 	s3 := &bufstreamS3{
 		URI:            uri,
-		Region:         region,
+		Region:         cmp.Or(storage.Region, objectstore.DefaultRegion),
 		Endpoint:       storage.EndpointURL(),
 		ForcePathStyle: storage.ForcePathStyle,
 	}

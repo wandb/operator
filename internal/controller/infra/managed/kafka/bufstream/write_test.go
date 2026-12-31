@@ -97,10 +97,11 @@ func TestWriteInstanceProtectsStorageBeforeRotatingCredentials(t *testing.T) {
 	scheme := testScheme(t)
 	require.NoError(t, corev1.AddToScheme(scheme))
 	n := CreateNsNameBuilder(client.ObjectKeyFromObject(instance))
-	for _, tc := range []struct{ name, config string }{
-		{"bucket changed in Secret", ""},
-		{"missing location", "data: {}"},
-		{"malformed config", "data: [sensitive"},
+	for _, tc := range []struct{ name, key, value, config string }{
+		{name: "bucket changed in Secret", key: "Bucket", value: "different"},
+		{name: "AWS partition changed in Secret", key: "Region", value: "us-gov-west-1"},
+		{name: "missing location", config: "data: {}"},
+		{name: "malformed config", config: "data: [sensitive"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).Build()
@@ -115,7 +116,7 @@ func TestWriteInstanceProtectsStorageBeforeRotatingCredentials(t *testing.T) {
 				cm.Data[ConfigFileName] = tc.config
 				require.NoError(t, c.Update(ctx, cm))
 			} else {
-				s.Data["Bucket"] = []byte("different")
+				s.Data[tc.key] = []byte(tc.value)
 			}
 			s.ResourceVersion = "2"
 			s.Data["SecretKey"] = []byte("rotated")

@@ -386,6 +386,7 @@ func (v *WeightsAndBiasesCustomValidator) validateSpec(ctx context.Context, newW
 	allErrors = append(allErrors, validateRedisSpec(newWandb)...)
 	allErrors = append(allErrors, validateObjectStoreSpec(newWandb)...)
 	allErrors = append(allErrors, validateClickHouseSpec(newWandb)...)
+	allErrors = append(allErrors, validateClickHouseStoreSetup(newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateOIDCSpec(newWandb)...)
 	allErrors = append(allErrors, validateNotificationSpec(newWandb)...)
 	allErrors = append(allErrors, validateInfraNames(newWandb, oldWandb)...)

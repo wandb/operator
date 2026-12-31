@@ -6,7 +6,13 @@ import (
 	"strings"
 
 	v2 "github.com/wandb/operator/api/v2"
+	"github.com/wandb/operator/internal/controller/infra/managed/clickhouse/altinity"
+	"github.com/wandb/operator/internal/controller/infra/managed/kafka/bufstream"
+	"github.com/wandb/operator/internal/controller/infra/objectstore"
+	chi "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -44,8 +50,79 @@ func storeLocation(kind string, c v2.ObjectStoreConnection) v2.ObjectStoreConnec
 	case v2.ObjectStoreProviderGCS:
 	default:
 		location.Endpoint, location.Port = c.Endpoint, c.Port
+		// A native S3 region selects the AWS partition. The broker checks
+		// the resolved destination when provider or endpoint comes from a Secret.
+		if c.Provider.Value == string(v2.ObjectStoreProviderS3) && c.Endpoint.IsZero() {
+			location.Region = c.Region
+			if location.Region.IsZero() {
+				location.Region = v2.LiteralValue(objectstore.DefaultRegion)
+			}
+		}
 	}
 	return location
+}
+
+// CheckStorageUnprovisioned is only used to repair missing S3 settings.
+// Status can lag creation, and a retired or adopted instance can still own data.
+func CheckStorageUnprovisioned(ctx context.Context, reader client.Reader, w *v2.WeightsAndBiases, kind string) error {
+	if reader == nil {
+		return fmt.Errorf("cannot verify existing storage for %s", kind)
+	}
+	summaries := InstanceSummaries(w, kind)
+	targets := map[string]client.ObjectKey{}
+	for key, s := range summaries {
+		if s.Ref.Name != "" || s.Ref.UID != "" {
+			targets[key] = client.ObjectKey{Namespace: s.Ref.Namespace, Name: s.Ref.Name}
+		}
+	}
+	for _, i := range instancePlan(w, nil) {
+		if i.Kind != kind || !i.managed {
+			continue
+		}
+		addr := client.ObjectKeyFromObject(i.Object)
+		if prev, ok := targets[i.Inputs.Key]; ok && prev != addr {
+			return fmt.Errorf("cannot verify original address of %s", i.id())
+		}
+		targets[i.Inputs.Key] = addr
+	}
+	for key, addr := range targets {
+		if addr.Name == "" || addr.Namespace == "" {
+			return fmt.Errorf("cannot verify original address of %s/%s", kind, key)
+		}
+		s := summaries[key]
+		obj := NewInstance(kind)
+		err := reader.Get(ctx, addr, obj)
+		if client.IgnoreNotFound(err) != nil || obj.GetUID() != s.Ref.UID {
+			return fmt.Errorf("cannot verify original %s at %s", kind, addr)
+		}
+		live := InstanceFor(obj)
+		if err == nil && !live.managed {
+			if kind == "ClickHouseInstance" && w.Spec.ClickHouse[key].ManagedClickHouse == nil {
+				continue
+			}
+			return fmt.Errorf("cannot verify managed %s at %s", kind, addr)
+		}
+		if s.Ready || live.State.Ready || live.State.Adopted || live.Inputs.Phase == v2.InstanceAdoptBeta {
+			return fmt.Errorf("cannot change storage for an existing or adopted %s at %s", kind, addr)
+		}
+		absent := func(resource string, name client.ObjectKey, target client.Object) bool {
+			return live.State.Resources[resource+"/"+name.Name] == "" && apierrors.IsNotFound(reader.Get(ctx, name, target))
+		}
+		switch kind {
+		case "ClickHouseInstance":
+			if !absent(altinity.ResourceTypeName, addr, &chi.ClickHouseInstallation{}) {
+				return fmt.Errorf("cannot confirm absence of the ClickHouse disk at %s", addr)
+			}
+		case "BufstreamInstance":
+			n := bufstream.CreateNsNameBuilder(addr)
+			if !absent("ConfigMap", n.ConfigMapNsName(), &corev1.ConfigMap{}) ||
+				!absent("Application", n.BufstreamNsName(), &v2.Application{}) ||
+				!absent("Application", n.EtcdNsName(), &v2.Application{}) {
+				return fmt.Errorf("cannot change storage for an existing Bufstream broker at %s", addr)
+			}
+		}
+	}
+	return nil
 }
 
 // HasBoundClickHouse checks live instances only on a potential store change.

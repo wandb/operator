@@ -120,6 +120,7 @@ func TestMatchesStorageLocation(t *testing.T) {
 	}{
 		{"S3 endpoint", apiv2.ObjectStoreProviderS3, func(s *objectstore.ConnInfo) { s.Endpoint = "other" }, false},
 		{"S3 port", apiv2.ObjectStoreProviderS3, func(s *objectstore.ConnInfo) { s.Port = "8443" }, false},
+		{"S3 custom endpoint region", apiv2.ObjectStoreProviderS3, func(s *objectstore.ConnInfo) { s.Region = "us-west-2" }, true},
 		{"S3 TLS", apiv2.ObjectStoreProviderS3, func(s *objectstore.ConnInfo) { s.TlsEnabled = true }, true},
 		{"S3 ambient credentials", apiv2.ObjectStoreProviderS3, func(s *objectstore.ConnInfo) { s.AccessKey, s.SecretKey = "", "" }, true},
 		{"GCS prefix", apiv2.ObjectStoreProviderGCS, func(s *objectstore.ConnInfo) { s.Path = "new-prefix" }, false},
@@ -139,4 +140,14 @@ func TestMatchesStorageLocation(t *testing.T) {
 			require.Equal(t, tc.allowed, matchesStorageLocation(current, "broker", storage))
 		})
 	}
+}
+
+func TestMatchesNativeS3Region(t *testing.T) {
+	storage := objectstore.ConnInfo{Provider: apiv2.ObjectStoreProviderS3, Bucket: "files", Region: "us-east-1"}
+	current, err := renderBufstreamConfig("broker", "broker.local", nil, storage)
+	require.NoError(t, err)
+	storage.Region = ""
+	require.True(t, matchesStorageLocation(current, "broker", storage))
+	storage.Region = "us-west-2"
+	require.False(t, matchesStorageLocation(current, "broker", storage))
 }
