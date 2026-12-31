@@ -109,7 +109,7 @@ func buildEndpoint(ci objectstore.ConnInfo, prefix string) (string, error) {
 		return fmt.Sprintf("%s/%s/%s", base, ci.Bucket, prefix), nil
 	}
 
-	if ci.Region == "" {
+	if strings.TrimSpace(ci.Region) == "" {
 		return "", fmt.Errorf("object store has no Host and no Region; cannot derive an S3 endpoint")
 	}
 	return fmt.Sprintf("https://%s.s3.%s.amazonaws.com/%s", ci.Bucket, ci.Region, prefix), nil

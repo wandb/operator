@@ -100,6 +100,7 @@ func TestWriteInstanceProtectsStorageBeforeRotatingCredentials(t *testing.T) {
 	for _, tc := range []struct{ name, key, value, config string }{
 		{name: "bucket changed in Secret", key: "Bucket", value: "different"},
 		{name: "AWS partition changed in Secret", key: "Region", value: "us-gov-west-1"},
+		{name: "AWS region removed from Secret", key: "Region"},
 		{name: "missing location", config: "data: {}"},
 		{name: "malformed config", config: "data: [sensitive"},
 	} {
@@ -107,7 +108,7 @@ func TestWriteInstanceProtectsStorageBeforeRotatingCredentials(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).Build()
 			s := &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Name: "connection", Namespace: instance.Namespace, ResourceVersion: "1"},
-				Data:       map[string][]byte{"Bucket": []byte("original"), "AccessKey": []byte("access"), "SecretKey": []byte("initial")},
+				Data:       map[string][]byte{"Bucket": []byte("original"), "Region": []byte("us-east-1"), "AccessKey": []byte("access"), "SecretKey": []byte("initial")},
 			}
 			require.False(t, meta.IsStatusConditionFalse(WriteInstance(ctx, c, instance, s), common.ReconciledType))
 			cm := &corev1.ConfigMap{}
@@ -115,6 +116,8 @@ func TestWriteInstanceProtectsStorageBeforeRotatingCredentials(t *testing.T) {
 			if tc.config != "" {
 				cm.Data[ConfigFileName] = tc.config
 				require.NoError(t, c.Update(ctx, cm))
+			} else if tc.value == "" {
+				delete(s.Data, tc.key)
 			} else {
 				s.Data[tc.key] = []byte(tc.value)
 			}
@@ -123,7 +126,11 @@ func TestWriteInstanceProtectsStorageBeforeRotatingCredentials(t *testing.T) {
 			cond := meta.FindStatusCondition(WriteInstance(ctx, c, instance, s), common.ReconciledType)
 			require.NotNil(t, cond)
 			require.Equal(t, metav1.ConditionFalse, cond.Status)
-			require.Equal(t, "the Bufstream object store location is immutable and must match the existing broker ConfigMap", cond.Message)
+			if tc.key == "Region" && tc.value == "" {
+				require.Contains(t, cond.Message, "requires a region")
+			} else {
+				require.Equal(t, "the Bufstream object store location is immutable and must match the existing broker ConfigMap", cond.Message)
+			}
 			creds, broker, config := &corev1.Secret{}, &apiv2.Application{}, &corev1.ConfigMap{}
 			require.NoError(t, c.Get(ctx, n.CredentialsNsName(), creds))
 			require.NoError(t, c.Get(ctx, n.BufstreamNsName(), broker))

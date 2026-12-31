@@ -1,8 +1,8 @@
 package bufstream
 
 import (
-	"cmp"
 	"fmt"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -95,7 +95,7 @@ func matchesStorageLocation(config, clusterName string, storage objectstore.Conn
 		_, desired := objectstore.SplitScheme(storage.EndpointURL())
 		if existing == "" && desired == "" {
 			// The same bucket name can exist in different AWS partitions.
-			return cmp.Or(data.S3.Region, objectstore.DefaultRegion) == cmp.Or(storage.Region, objectstore.DefaultRegion)
+			return storage.Region != "" && data.S3.Region == storage.Region
 		}
 		return existing == desired
 	case apiv2.ObjectStoreProviderGCS:
@@ -148,6 +148,12 @@ func renderBufstreamConfig(clusterName, advertiseHost string, etcdAddresses []st
 func renderData(storage objectstore.ConnInfo, uri string) (bufstreamData, error) {
 	switch storage.Provider {
 	case apiv2.ObjectStoreProviderS3:
+		if strings.TrimSpace(storage.Region) == "" {
+			if storage.Endpoint == "" {
+				return bufstreamData{}, fmt.Errorf("native AWS S3 storage requires a region for Bufstream")
+			}
+			storage.Region = objectstore.DefaultRegion
+		}
 		return bufstreamData{S3: renderS3Storage(storage, uri)}, nil
 	case apiv2.ObjectStoreProviderGCS:
 		// GCS authenticates via workload identity / ADC, so only the bucket URI is configured.
@@ -159,13 +165,11 @@ func renderData(storage objectstore.ConnInfo, uri string) (bufstreamData, error)
 	}
 }
 
-// renderS3Storage maps the resolved connection onto Bufstream's S3 data config,
-// applying the region default, endpoint, and path-style, and wiring env-var
-// credential sources only when static keys are present.
+// Only static credentials need environment variable sources.
 func renderS3Storage(storage objectstore.ConnInfo, uri string) *bufstreamS3 {
 	s3 := &bufstreamS3{
 		URI:            uri,
-		Region:         cmp.Or(storage.Region, objectstore.DefaultRegion),
+		Region:         storage.Region,
 		Endpoint:       storage.EndpointURL(),
 		ForcePathStyle: storage.ForcePathStyle,
 	}

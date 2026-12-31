@@ -105,13 +105,15 @@ changing a ClickHouse prefix. Reattaching retained instances requires the
 same locations. You can still resize a managed store and rotate credentials.
 External ClickHouse connections have no operator-managed disk.
 
-For AWS S3, set `externalObjectStore.region` on the store used by managed
-ClickHouse. An S3-compatible store with a custom `endpoint` does not need
-a region. Bufstream defaults to `us-east-1` on native S3 and keeps that
-effective region fixed, including when it comes from a Secret. If an older
-installation lacks both fields, you can supply the missing region or
-endpoint before ClickHouse creates a disk. An existing Bufstream broker
-using the same store must keep its original destination.
+For AWS S3, set `externalObjectStore.region` when configuring a store for
+managed ClickHouse or Bufstream. You can supply a literal or a Secret
+reference. The region is immutable from creation, even before the first
+disk or broker is provisioned. S3-compatible stores with a custom
+`endpoint` do not require a region.
+
+Bufstream brokers adopted from beta.9 or beta.10 that omitted the AWS
+region keep their original `us-east-1` destination. Specify `us-east-1`
+explicitly when reattaching those brokers to a new installation.
 
 For Azure, keep the storage account name or its Secret reference stable.
 See [Rotating Azure credentials for Bufstream](../../infra-connection-settings.md#rotating-azure-credentials-for-bufstream).

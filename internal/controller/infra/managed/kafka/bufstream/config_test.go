@@ -142,12 +142,20 @@ func TestMatchesStorageLocation(t *testing.T) {
 	}
 }
 
-func TestMatchesNativeS3Region(t *testing.T) {
+func TestNativeS3Region(t *testing.T) {
 	storage := objectstore.ConnInfo{Provider: apiv2.ObjectStoreProviderS3, Bucket: "files", Region: "us-east-1"}
 	current, err := renderBufstreamConfig("broker", "broker.local", nil, storage)
 	require.NoError(t, err)
-	storage.Region = ""
 	require.True(t, matchesStorageLocation(current, "broker", storage))
 	storage.Region = "us-west-2"
 	require.False(t, matchesStorageLocation(current, "broker", storage))
+	storage.Region = ""
+	require.False(t, matchesStorageLocation(current, "broker", storage))
+	_, err = renderBufstreamConfig("broker", "broker.local", nil, storage)
+	require.ErrorContains(t, err, "requires a region")
+
+	storage.Endpoint = "store.local"
+	custom, err := renderBufstreamConfig("broker", "broker.local", nil, storage)
+	require.NoError(t, err)
+	require.Contains(t, custom, "region: "+objectstore.DefaultRegion)
 }

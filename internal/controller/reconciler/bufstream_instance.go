@@ -10,6 +10,7 @@ import (
 	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/internal/controller/infra/managed/kafka/bufstream"
+	"github.com/wandb/operator/internal/controller/infra/objectstore"
 	"github.com/wandb/operator/pkg/utils"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	appsv1 "k8s.io/api/apps/v1"
@@ -114,6 +115,13 @@ func syncBufstream(ctx context.Context, c *serviceClient, obj *v2.BufstreamInsta
 	connection, err := localStoreConnection(ctx, c, store)
 	if err != nil {
 		return 0, err
+	}
+	// Beta brokers used us-east-1 when the spec omitted the region. Never
+	// mask an empty value from an explicitly configured Secret.
+	if _, configured := store.Spec.External["Region"]; obj.Status.Adopted && !configured &&
+		string(connection.Data["Provider"]) == string(v2.ObjectStoreProviderS3) && len(connection.Data["Host"]) == 0 && len(connection.Data["Region"]) == 0 {
+		connection = connection.DeepCopy()
+		connection.Data["Region"] = []byte(objectstore.DefaultRegion)
 	}
 	cond := bufstream.WriteInstance(ctx, c, obj, connection)
 	if meta.IsStatusConditionFalse(cond, common.ReconciledType) {

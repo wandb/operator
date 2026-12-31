@@ -56,6 +56,37 @@ func TestBufstreamInstanceRejectsForeignAndReplacedObjects(t *testing.T) {
 	require.Empty(t, replacement.OwnerReferences)
 }
 
+func TestBufstreamAdoptsBetaDefaultRegion(t *testing.T) {
+	ctx := t.Context()
+	c, w := serviceFixture(t)
+	w.Spec.ObjectStore["bufstream"] = v2.ObjectStoreSpec{ExternalObjectStore: &v2.ObjectStoreConnection{Bucket: v2.LiteralValue("files")}}
+	require.NoError(t, c.Update(ctx, w))
+	config := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "broker-config", Namespace: w.Namespace},
+		Data:       map[string]string{"bufstream.yaml": "data:\n  s3:\n    uri: s3://files/broker\n    region: us-east-1\n"},
+	}
+	require.NoError(t, ctrl.SetControllerReference(w, config, c.Scheme()))
+	require.NoError(t, c.Create(ctx, config))
+	require.NoError(t, reconcileInstances(ctx, c, w, nil))
+	broker, err := runService(t, c, w, "BufstreamInstance/default")
+	require.NoError(t, err)
+	require.True(t, broker.State.Adopted)
+	require.NoError(t, reconcileInstances(ctx, c, w, &manifest.Manifest{}))
+	store, err := runService(t, c, w, "ObjectStoreInstance/bufstream")
+	require.NoError(t, err)
+	require.True(t, store.State.Ready)
+	// The fake client does not convert Secret stringData to data.
+	source := &corev1.Secret{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: store.State.ConnectionSecretRef.Name}, source))
+	source.Data = map[string][]byte{"Provider": []byte("s3"), "Bucket": []byte("files")}
+	require.NoError(t, c.Update(ctx, source))
+	broker, err = runService(t, c, w, "BufstreamInstance/default")
+	require.NoError(t, err)
+	require.NotNil(t, broker.State.ConnectionSecretRef, "%v", broker.State.Conditions)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(config), config))
+	require.Contains(t, config.Data["bufstream.yaml"], "region: us-east-1")
+}
+
 func TestBufstreamActiveAndDetach(t *testing.T) {
 	ctx := t.Context()
 	c, w := serviceFixture(t)
@@ -85,7 +116,7 @@ func TestBufstreamActiveAndDetach(t *testing.T) {
 	store := &v2.ObjectStoreInstance{}
 	require.NoError(t, c.Get(ctx, client.ObjectKey{Name: "store", Namespace: "data"}, store))
 	source := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: store.Namespace, Name: connectionName(store)}, Data: map[string][]byte{
-		"Bucket": []byte("files"), "AccessKey": []byte("access"), "SecretKey": []byte("secret"),
+		"Bucket": []byte("files"), "Host": []byte("store.data.svc"), "AccessKey": []byte("access"), "SecretKey": []byte("secret"),
 	}}
 	require.NoError(t, ctrl.SetControllerReference(store, source, c.Scheme()))
 	require.NoError(t, c.Create(ctx, source))

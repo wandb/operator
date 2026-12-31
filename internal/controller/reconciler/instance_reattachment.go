@@ -7,6 +7,7 @@ import (
 
 	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
+	"github.com/wandb/operator/internal/controller/infra/objectstore"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -134,6 +135,11 @@ func checkRetainedStoreLocation(ctx context.Context, reader client.Reader, consu
 	old := v2.ObjectStoreConnection{
 		Provider: field("Provider"), Bucket: field("Bucket"), Path: field("Path"),
 		Endpoint: field("Host"), Port: field("Port"), Region: field("Region"), AccessKey: field("AccessKey"),
+	}
+	// A replacement CR must spell out the region used by older brokers.
+	if consumer.Kind == "BufstreamInstance" && old.Endpoint.IsZero() && old.Region.IsZero() &&
+		(old.Provider.IsZero() || old.Provider.Value == string(v2.ObjectStoreProviderS3)) {
+		old.Region = v2.LiteralValue(objectstore.DefaultRegion)
 	}
 	if next == nil || !SameStoreLocation(consumer.Kind, old, *next) {
 		return fmt.Errorf("cannot change the object store location of retained %s", consumer.id())

@@ -384,9 +384,8 @@ func (v *WeightsAndBiasesCustomValidator) validateSpec(ctx context.Context, newW
 	allErrors = append(allErrors, validateWandbSpec(newWandb)...)
 	allErrors = append(allErrors, validateMySQLSpec(newWandb)...)
 	allErrors = append(allErrors, validateRedisSpec(newWandb)...)
-	allErrors = append(allErrors, validateObjectStoreSpec(newWandb)...)
+	allErrors = append(allErrors, validateObjectStoreSpec(newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateClickHouseSpec(newWandb)...)
-	allErrors = append(allErrors, validateClickHouseStoreSetup(newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateOIDCSpec(newWandb)...)
 	allErrors = append(allErrors, validateNotificationSpec(newWandb)...)
 	allErrors = append(allErrors, validateInfraNames(newWandb, oldWandb)...)
@@ -915,7 +914,7 @@ func validateObjectStoreConnection(ext *appsv2.ObjectStoreConnection, path *fiel
 	return errors
 }
 
-func validateObjectStoreSpec(wandb *appsv2.WeightsAndBiases) field.ErrorList {
+func validateObjectStoreSpec(wandb, old *appsv2.WeightsAndBiases) field.ErrorList {
 	var errors field.ErrorList
 	objectStorePath := field.NewPath("spec").Child("objectStore")
 
@@ -971,6 +970,10 @@ func validateObjectStoreSpec(wandb *appsv2.WeightsAndBiases) field.ErrorList {
 					extPath.Child("bucket"),
 					"externalObjectStore requires a bucket value or secret reference",
 				))
+			}
+			// Legacy CRs must still accept finalizer and metadata updates.
+			if !ext.Bucket.IsZero() && missingAWSRegion(wandb, key) && !missingAWSRegion(old, key) {
+				errors = append(errors, field.Required(extPath.Child("region"), "managed ClickHouse and Bufstream require a region for AWS S3"))
 			}
 			errors = append(errors, validateObjectStoreConnection(ext, extPath)...)
 		}
