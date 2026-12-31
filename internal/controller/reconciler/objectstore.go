@@ -39,6 +39,7 @@ func objectStoreWriteState(
 func objectStoreReadState(
 	ctx context.Context,
 	client client.Client,
+	apiReader client.Reader,
 	wandb *apiv2.WeightsAndBiases,
 	conditions map[string][]metav1.Condition,
 ) map[string][]metav1.Condition {
@@ -46,7 +47,7 @@ func objectStoreReadState(
 	for key, spec := range wandb.Spec.ObjectStore {
 		switch {
 		case spec.ManagedObjectStore != nil:
-			out[key] = managedObjectStoreReadState(ctx, client, wandb, spec.ManagedObjectStore, conditions[key])
+			out[key] = managedObjectStoreReadState(ctx, apiReader, spec.ManagedObjectStore, conditions[key])
 		case spec.ExternalObjectStore != nil:
 			out[key] = externalobjectstore.ReadState(ctx, client, wandb, key, conditions[key])
 		default:
@@ -66,6 +67,12 @@ func objectStoreInferStatus(
 ) (ctrl.Result, error) {
 	if wandb.Status.ObjectStoreStatus == nil {
 		wandb.Status.ObjectStoreStatus = map[string]apiv2.ObjectStoreInfraStatus{}
+	}
+	// Removed dedicated stores must no longer shadow the default store's readiness.
+	for key := range wandb.Status.ObjectStoreStatus {
+		if _, configured := wandb.Spec.ObjectStore[key]; !configured {
+			delete(wandb.Status.ObjectStoreStatus, key)
+		}
 	}
 	var results []ctrl.Result
 	var firstErr error
@@ -210,19 +217,13 @@ func managedObjectStoreWriteState(
 
 func managedObjectStoreReadState(
 	ctx context.Context,
-	client client.Client,
-	wandb *apiv2.WeightsAndBiases,
+	apiReader client.Reader,
 	spec *apiv2.ManagedObjectStoreSpec,
 	newConditions []metav1.Condition,
 ) []metav1.Condition {
 	specNamespacedName := managedObjectStoreSpecNamespacedName(spec)
-	retentionPolicy := wandb.GetRetentionPolicy(spec.ManagedInfraSpec)
-	readConditions := seaweedfs.ReadState(
-		ctx,
-		client,
-		specNamespacedName,
-		seaweedfs.ToObjectStoreOnDeleteRule(wandb, retentionPolicy),
-	)
+	// Separate informer caches can pair an acknowledged Seaweed generation with old, healthy workloads.
+	readConditions := seaweedfs.ReadState(ctx, apiReader, specNamespacedName)
 	newConditions = append(newConditions, readConditions...)
 	return newConditions
 }

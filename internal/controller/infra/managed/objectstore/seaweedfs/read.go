@@ -22,12 +22,10 @@ const seaweedProbeTimeout = 5 * time.Second
 
 func ReadState(
 	ctx context.Context,
-	k8sClient client.Client,
+	k8sClient client.Reader,
 	specNamespacedName types.NamespacedName,
-	onDeleteRule ctrlcommon.OnDeleteRule,
 ) []metav1.Condition {
 	ctx, _ = logx.WithSlog(ctx, logx.ObjectStore)
-	log := logx.GetSlog(ctx)
 
 	var actualResource = &seaweedv1.Seaweed{}
 	conditions := make([]metav1.Condition, 0)
@@ -46,42 +44,22 @@ func ReadState(
 		}
 	}
 	if !found {
-		actualResource = nil
-		if onDeleteRule.Policy == ctrlcommon.Purge {
-			log.Debug(
-				"Attempting to purge associated seaweedfs resources after deletion",
-				"seaweedName", SeaweedName(specNamespacedName.Name),
-			)
-			err = purgeAssociatedResources(ctx, k8sClient, specNamespacedName.Namespace, onDeleteRule.Selector)
-			if err != nil {
-				conditions = append(
-					conditions,
-					metav1.Condition{
-						Type:   SeaweedCustomResourceType,
-						Status: metav1.ConditionUnknown,
-						Reason: ctrlcommon.ApiErrorReason,
-					},
-				)
-			} else {
-				conditions = append(conditions, metav1.Condition{
-					Type:   SeaweedReportedReadyType,
-					Status: metav1.ConditionFalse,
-					Reason: ctrlcommon.PendingDeleteReason,
-				},
-				)
-			}
-		}
+		return conditions
 	}
 
-	if actualResource != nil {
-		readyConditions := computeSeaweedReportedReadyCondition(ctx, actualResource)
-		conditions = append(conditions, readyConditions...)
-		if readyConditions[0].Status == metav1.ConditionTrue {
-			conditions = append(conditions, computeSeaweedWritableCondition(ctx, actualResource))
-			conditions = append(conditions, computeSeaweedS3ReachableCondition(ctx, actualResource))
-		}
+	ready, err := rolloutReady(ctx, k8sClient, actualResource)
+	if err != nil {
+		return []metav1.Condition{{Type: SeaweedReportedReadyType, Status: metav1.ConditionUnknown, Reason: ctrlcommon.ApiErrorReason, Message: err.Error()}}
 	}
-	log.Debug("read", "resourceExists", actualResource != nil, "rule", onDeleteRule.Policy)
+	if !ready {
+		return []metav1.Condition{{Type: SeaweedReportedReadyType, Status: metav1.ConditionUnknown, Reason: pendingRolloutReason}}
+	}
+	readyConditions := computeSeaweedReportedReadyCondition(ctx, actualResource)
+	conditions = append(conditions, readyConditions...)
+	if readyConditions[0].Status == metav1.ConditionTrue {
+		conditions = append(conditions, computeSeaweedWritableCondition(ctx, actualResource))
+		conditions = append(conditions, computeSeaweedS3ReachableCondition(ctx, actualResource))
+	}
 	return conditions
 }
 
@@ -111,8 +89,14 @@ func computeSeaweedWritableCondition(ctx context.Context, cr *seaweedv1.Seaweed)
 			cr.Namespace,
 			seaweedv1.MasterHTTPPort,
 		),
-		Path: "/dir/assign",
+		Path: "/dir/status",
 	}
+	client := &http.Client{Transport: transport, Timeout: seaweedProbeTimeout}
+	// Allocation can succeed before every volume server holding existing data has rejoined.
+	if err := checkVolumeRegistration(ctx, client, endpoint.String(), cr.Spec.Volume.Replicas); err != nil {
+		return metav1.Condition{Type: SeaweedWritableType, Status: metav1.ConditionUnknown, Reason: "WaitingForVolumes", Message: err.Error()}
+	}
+	endpoint.Path = "/dir/assign"
 	query := endpoint.Query()
 	query.Set("count", "1")
 	if cr.Spec.Master != nil && cr.Spec.Master.DefaultReplication != nil {
@@ -120,7 +104,7 @@ func computeSeaweedWritableCondition(ctx context.Context, cr *seaweedv1.Seaweed)
 	}
 	endpoint.RawQuery = query.Encode()
 
-	return probeSeaweedAllocation(ctx, &http.Client{Transport: transport, Timeout: seaweedProbeTimeout}, endpoint.String())
+	return probeSeaweedAllocation(ctx, client, endpoint.String())
 }
 
 func computeSeaweedS3ReachableCondition(ctx context.Context, cr *seaweedv1.Seaweed) metav1.Condition {

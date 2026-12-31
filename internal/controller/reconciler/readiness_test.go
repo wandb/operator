@@ -75,7 +75,7 @@ func TestReconcilePersistsTelemetryStatus(t *testing.T) {
 			cfg.Mode, cfg.Namespace, cfg.OTel.SecretName = tc.mode, wandb.Namespace, "wandb-otel-connection"
 			cfg.Normalize()
 
-			result, err := Reconcile(ctx, c, record.NewFakeRecorder(10), wandb, cfg)
+			result, err := Reconcile(ctx, c, c, record.NewFakeRecorder(10), wandb, cfg)
 			if tc.wantError == "" {
 				require.NoError(t, err)
 			} else {
