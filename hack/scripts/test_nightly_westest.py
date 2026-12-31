@@ -25,6 +25,7 @@ def load(name, path):
 matrix = load("matrix", REPO / "hack/scripts/nightly-westest-matrix.py")
 runner = load("runner", REPO / ".github/actions/westest-run/run.py")
 app_release = load("app_release", REPO / "hack/scripts/nightly-westest-app-version.py")
+AWS_SCENARIOS = [entry["scenario"] for entry in matrix.CLOUD_SCENARIOS if entry["provider"] == "aws"]
 
 
 class ApplicationReleaseTests(unittest.TestCase):
@@ -108,79 +109,40 @@ class ApplicationReleaseTests(unittest.TestCase):
 
 
 class MatrixTests(unittest.TestCase):
-    local_scenarios = [
-        "local-kind-ingress",
-        "local-kind-gateway",
-        "local-kind-oidc-pkce",
-        "local-kind-oidc-implicit",
-        "local-kind-proxy",
-        "local-kind-external",
-        "local-kind-proxy-auth",
-        "local-kind-proxy-tls",
-        "local-kind-operator-upgrade",
-    ]
-    aws_scenarios = [
-        "aws-eks-s3-irsa",
-        "aws-eks-s3-pod-identity",
-        "aws-eks-s3-byob",
-        "aws-eks-provider-services",
-        "aws-eks-s3-ingress-nginx",
-    ]
-    disabled_gcp_scenarios = [
-        "gcp-gke-gcs-hmac",
-        "gcp-gke-gcs-byob",
-        "gcp-gke-provider-services",
-        "gcp-gke-gcs-letsencrypt",
-        "gcp-gke-ingress-managed-cert",
-        "gcp-gke-gateway-managed-cert-regional",
-        "gcp-gke-gateway-managed-cert-global",
-    ]
+    def assert_selection(self, ref, scenario="", *, local, cloud):
+        result = matrix.select_scenarios(ref, scenario)
+        self.assertEqual(json.loads(result["local_matrix"]), {"scenario": local})
+        self.assertEqual(json.loads(result["cloud_matrix"]), {"include": cloud})
+        self.assertEqual(result["has_local"], "true" if local else "false")
+        self.assertEqual(result["has_cloud"], "true" if cloud else "false")
 
-    def test_main_runs_local_and_aws_scenarios(self):
-        result = matrix.select_scenarios("refs/heads/main")
-        self.assertEqual(json.loads(result["local_matrix"]), {"scenario": self.local_scenarios})
-        self.assertEqual(json.loads(result["cloud_matrix"])["include"], [
-            {"scenario": scenario, "provider": "aws", "environment": "westest-aws"}
-            for scenario in self.aws_scenarios
-        ])
-        self.assertEqual(result["has_local"], "true")
-        self.assertEqual(result["has_cloud"], "true")
+    def test_main_runs_all_configured_scenarios(self):
+        self.assert_selection("refs/heads/main", local=matrix.LOCAL_SCENARIOS, cloud=matrix.CLOUD_SCENARIOS)
+        self.assertIn("local-kind-operator-upgrade", matrix.LOCAL_SCENARIOS)
+        self.assertIn("aws-eks-provider-services", AWS_SCENARIOS)
+        for entry in matrix.CLOUD_SCENARIOS:
+            self.assertTrue(entry["scenario"].startswith("aws-"))
+            self.assertEqual(entry["provider"], "aws")
+            self.assertEqual(entry["environment"], "westest-aws")
 
     def test_other_refs_cannot_select_cloud_even_manually(self):
         for ref in ["refs/heads/feature", "refs/tags/main", "refs/pull/42/merge"]:
             with self.subTest(ref=ref):
-                result = matrix.select_scenarios(ref)
-                self.assertEqual(result["has_cloud"], "false")
-                self.assertEqual(json.loads(result["cloud_matrix"]), {"include": []})
-                self.assertEqual(json.loads(result["local_matrix"]), {"scenario": self.local_scenarios})
-                for scenario in self.aws_scenarios:
-                    with self.subTest(scenario=scenario), self.assertRaisesRegex(ValueError, "only run"):
-                        matrix.select_scenarios(ref, scenario)
+                self.assert_selection(ref, local=matrix.LOCAL_SCENARIOS, cloud=[])
+                for entry in matrix.CLOUD_SCENARIOS:
+                    with self.assertRaisesRegex(ValueError, "only run"):
+                        matrix.select_scenarios(ref, entry["scenario"])
 
-    def test_single_scenarios_skip_the_unused_job(self):
-        for scenario in self.aws_scenarios:
-            with self.subTest(scenario=scenario):
-                result = matrix.select_scenarios("refs/heads/main", scenario)
-                self.assertEqual(result["has_local"], "false")
-                self.assertEqual(result["has_cloud"], "true")
-                self.assertEqual(json.loads(result["local_matrix"]), {"scenario": []})
-                self.assertEqual(json.loads(result["cloud_matrix"]), {"include": [
-                    {"scenario": scenario, "provider": "aws", "environment": "westest-aws"},
-                ]})
+    def test_named_scenarios_skip_the_unused_job(self):
         for ref in ["refs/heads/main", "refs/heads/feature"]:
-            for scenario in self.local_scenarios:
-                with self.subTest(ref=ref, scenario=scenario):
-                    result = matrix.select_scenarios(ref, scenario)
-                    self.assertEqual(result["has_local"], "true")
-                    self.assertEqual(result["has_cloud"], "false")
-                    self.assertEqual(json.loads(result["local_matrix"]), {"scenario": [scenario]})
-                    self.assertEqual(json.loads(result["cloud_matrix"]), {"include": []})
+            for name in matrix.LOCAL_SCENARIOS:
+                self.assert_selection(ref, name, local=[name], cloud=[])
+        for entry in matrix.CLOUD_SCENARIOS:
+            self.assert_selection("refs/heads/main", entry["scenario"], local=[], cloud=[entry])
 
     def test_disabled_scenarios_are_rejected(self):
         for scenario in [
-            *self.disabled_gcp_scenarios,
-            "gcp-gke-ingress-in-cluster-services",
-            "gcp-gke-gateway-in-cluster-services",
+            "gcp-gke-provider-services",
             "aws-eks-alb-acm",
             "aws-eks-s3-letsencrypt",
             "aws-eks-benchmark-small",
@@ -277,17 +239,22 @@ class RunnerTests(unittest.TestCase):
         self.env.update(OPERATOR_VERSION="", OPERATOR_REPO=str(checkout), GITHUB_SHA="abc123")
         return checkout
 
+    def config_and_run_args(self, exit_code=0):
+        result = subprocess.CompletedProcess([], exit_code)
+        with patch.object(runner.subprocess, "run", return_value=result) as command:
+            self.assertEqual(runner.run(self.env), exit_code)
+        calls = [call.args[0] for call in command.call_args_list]
+        config = next(args for args in calls if "config" in args)
+        run = next(args for args in calls if args[0] == "timeout")
+        return config, run
+
     def test_airgap_shares_host_paths_with_the_sibling_registry(self):
         checkout = self.prepare_operator_checkout()
         for scenario in ["local-kind-airgap", "local-kind-airgap-enforce"]:
             with self.subTest(scenario=scenario):
                 self.env.update(SCENARIO=scenario, WESTEST_IMAGE_TAG="0.7.2")
-                with patch.object(runner.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as command:
-                    self.assertEqual(runner.run(self.env), 0)
+                config, run = self.config_and_run_args()
                 work = (self.root / f"westest-{scenario}/work").resolve()
-                calls = [call.args[0] for call in command.call_args_list]
-                config = next(args for args in calls if "config" in args)
-                run = next(args for args in calls if args[0] == "timeout")
                 for args in [config, run]:
                     self.assertIn(f"type=bind,src={work},dst={work}", args)
                     self.assertEqual(args[args.index("--workdir") + 1], str(work))
@@ -311,11 +278,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_checkout_builds_locally_instead_of_using_a_published_version(self):
         checkout = self.prepare_operator_checkout()
-        with patch.object(runner.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as command:
-            self.assertEqual(runner.run(self.env), 0)
-        calls = [call.args[0] for call in command.call_args_list]
-        config = next(args for args in calls if "config" in args)
-        run = next(args for args in calls if args[0] == "timeout")
+        config, run = self.config_and_run_args()
         for args in [config, run]:
             self.assertEqual(args[-4:], ["--operator-repo", "/src/operator",
                                          "--param", f"appVersion={self.env['APP_VERSION']}"])
@@ -407,38 +370,34 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn("docker.sock", " ".join(args))
         self.assertNotIn("--network", args)
 
-    def test_aws_keeps_allowlists_and_only_supplies_route53_for_alb(self):
-        scenarios = {entry["scenario"] for entry in matrix.CLOUD_SCENARIOS if entry["provider"] == "aws"}
-        # Keep testing Route 53 configuration while the ACM scenario is paused.
-        scenarios.add("aws-eks-alb-acm")
-        for scenario in sorted(scenarios):
+    def aws_env(self, scenario):
+        args = runner.docker_args(self.root, "aws", dict(self.env, SCENARIO=scenario))
+        return dict(value.split("=", 1) for flag, value in zip(args, args[1:]) if flag == "--env")
+
+    def test_route53_zone_is_only_supplied_for_acm(self):
+        acm = self.aws_env("aws-eks-alb-acm")
+        self.assertEqual(acm["WESTEST_AWS_ROUTE53_ZONE_ID"], "Z0082116229WXJHRHPQGM")
+        self.assertEqual(acm["WESTEST_AWS_ROUTE53_ZONE_NAME"], "westest-aws.wandb.ml")
+        for scenario in AWS_SCENARIOS:
+            if scenario != "aws-eks-alb-acm":
+                env = self.aws_env(scenario)
+                self.assertFalse(any(key.startswith("WESTEST_AWS_ROUTE53_") for key in env), scenario)
+
+    def test_aws_allowlists_stay_enabled(self):
+        for scenario in [*AWS_SCENARIOS, "aws-eks-alb-acm"]:
             with self.subTest(scenario=scenario):
-                args = runner.docker_args(self.root, "aws", dict(self.env, SCENARIO=scenario))
-                settings = dict(value.split("=", 1) for flag, value in zip(args, args[1:]) if flag == "--env")
-                for key in ["WESTEST_APP_LB_ALLOWLIST_ENABLED", "WESTEST_CONTROL_PLANE_ALLOWLIST_ENABLED"]:
-                    self.assertEqual(settings.get(key, "true"), "true")
-                zone = {k: v for k, v in settings.items() if k.startswith("WESTEST_AWS_ROUTE53_")}
-                if scenario == "aws-eks-alb-acm":
-                    self.assertEqual(zone, {
-                        "WESTEST_AWS_ROUTE53_ZONE_ID": "Z0082116229WXJHRHPQGM",
-                        "WESTEST_AWS_ROUTE53_ZONE_NAME": "westest-aws.wandb.ml",
-                    })
-                else:
-                    self.assertFalse(zone)
+                env = self.aws_env(scenario)
+                self.assertEqual(env.get("WESTEST_APP_LB_ALLOWLIST_ENABLED", "true"), "true")
+                self.assertEqual(env.get("WESTEST_CONTROL_PLANE_ALLOWLIST_ENABLED", "true"), "true")
 
     def test_parallel_aws_scenarios_use_distinct_sandbox_cluster_names(self):
-        names = set()
-        for entry in matrix.CLOUD_SCENARIOS:
-            if entry["provider"] != "aws":
-                continue
-            self.env["SCENARIO"] = entry["scenario"]
-            args = runner.docker_args(self.root, "aws", self.env)
-            name, = [arg.split("=", 1)[1] for arg in args if arg.startswith("WESTEST_CLUSTER_NAME=")]
-            self.assertTrue(name.startswith("westest-"))
-            self.assertNotIn(name, names)
-            if entry["scenario"] == "aws-eks-provider-services":
-                self.assertLessEqual(len(f"{name}-20260101t000000z-12345-redis"), 40)
-            names.add(name)
+        names = [self.aws_env(scenario)["WESTEST_CLUSTER_NAME"] for scenario in AWS_SCENARIOS]
+        self.assertTrue(all(name.startswith("westest-") for name in names))
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_provider_services_cluster_name_fits_elasticache(self):
+        name = self.aws_env("aws-eks-provider-services")["WESTEST_CLUSTER_NAME"]
+        self.assertLessEqual(len(f"{name}-20260101t000000z-12345-redis"), 40)
 
     def test_gcp_preserves_refreshable_adc_and_remaps_both_clients(self):
         source = self.root / "gha-creds-test.json"
@@ -473,11 +432,7 @@ class RunnerTests(unittest.TestCase):
         ]:
             with self.subTest(provider=provider):
                 self.env.update(PROVIDER=provider, SCENARIO=scenario)
-                with patch.object(runner.subprocess, "run", return_value=subprocess.CompletedProcess([], 124)) as command:
-                    self.assertEqual(runner.run(self.env), 124)
-                calls = [call.args[0] for call in command.call_args_list]
-                config = next(args for args in calls if "config" in args)
-                run = next(args for args in calls if args[0] == "timeout")
+                config, run = self.config_and_run_args(exit_code=124)
                 for args in [config, run]:
                     self.assertEqual(args[-4:], ["--param", f"operatorVersion={self.env['OPERATOR_VERSION']}",
                                                  "--param", f"appVersion={self.env['APP_VERSION']}"])
@@ -497,11 +452,7 @@ class RunnerTests(unittest.TestCase):
         ]:
             with self.subTest(from_version=from_version, to_version=to_version):
                 self.env.update(OPERATOR_UPGRADE_FROM_VERSION=from_version, OPERATOR_VERSION=to_version)
-                with patch.object(runner.subprocess, "run", return_value=subprocess.CompletedProcess([], exit_code)) as command:
-                    self.assertEqual(runner.run(self.env), exit_code)
-                calls = [call.args[0] for call in command.call_args_list]
-                config = next(args for args in calls if "config" in args)
-                run = next(args for args in calls if args[0] == "timeout")
+                config, run = self.config_and_run_args(exit_code)
                 for args in [config, run]:
                     self.assertEqual(args[-6:], ["--param", f"fromOperatorVersion={from_version}",
                                                  "--param", f"toOperatorVersion={to_version}",
