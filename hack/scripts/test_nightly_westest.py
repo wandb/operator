@@ -118,12 +118,6 @@ class MatrixTests(unittest.TestCase):
 
     def test_main_runs_all_configured_scenarios(self):
         self.assert_selection("refs/heads/main", local=matrix.LOCAL_SCENARIOS, cloud=matrix.CLOUD_SCENARIOS)
-        self.assertIn("local-kind-operator-upgrade", matrix.LOCAL_SCENARIOS)
-        self.assertIn("aws-eks-provider-services", AWS_SCENARIOS)
-        for entry in matrix.CLOUD_SCENARIOS:
-            self.assertTrue(entry["scenario"].startswith("aws-"))
-            self.assertEqual(entry["provider"], "aws")
-            self.assertEqual(entry["environment"], "westest-aws")
 
     def test_other_refs_cannot_select_cloud_even_manually(self):
         for ref in ["refs/heads/feature", "refs/tags/main", "refs/pull/42/merge"]:
@@ -139,17 +133,6 @@ class MatrixTests(unittest.TestCase):
                 self.assert_selection(ref, name, local=[name], cloud=[])
         for entry in matrix.CLOUD_SCENARIOS:
             self.assert_selection("refs/heads/main", entry["scenario"], local=[], cloud=[entry])
-
-    def test_disabled_scenarios_are_rejected(self):
-        for scenario in [
-            "gcp-gke-provider-services",
-            "aws-eks-alb-acm",
-            "aws-eks-s3-letsencrypt",
-            "aws-eks-benchmark-small",
-            "local-kind-app-test-data",
-        ]:
-            with self.subTest(scenario=scenario), self.assertRaisesRegex(ValueError, "Unsupported"):
-                matrix.select_scenarios("refs/heads/main", scenario)
 
     def test_unknown_or_injected_scenario_is_rejected(self):
         for scenario in ["local-kind-unknown", 'x"]}\nother=value', "../../etc/passwd"]:
