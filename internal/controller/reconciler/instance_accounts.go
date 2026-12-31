@@ -26,16 +26,6 @@ func instanceAccount(i Instance) (string, bool) {
 	return cmp.Or(sa.ServiceAccountName, i.GetName()), ptr.Deref(sa.Create, true)
 }
 
-// Retired keys and replacement installations have no previous W&B spec to compare.
-func checkInstanceAccount(live, want Instance) error {
-	name, create := instanceAccount(live)
-	nextName, nextCreate := instanceAccount(want)
-	if name != nextName || create != nextCreate {
-		return fmt.Errorf("cannot change serviceAccountName or create for %s", live.id())
-	}
-	return nil
-}
-
 // CheckSupportBundleAccount also runs before beta adoption, which bypasses create admission.
 func CheckSupportBundleAccount(w *v2.WeightsAndBiases) error {
 	if !ptr.Deref(w.Spec.SupportBundle.Enabled, true) {

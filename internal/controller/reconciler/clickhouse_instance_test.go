@@ -134,6 +134,61 @@ func TestClickHouseProvisionAndDetach(t *testing.T) {
 	}
 }
 
+func TestClickHouseProtectsExternalDiskBeforeCredentialRotation(t *testing.T) {
+	ctx := t.Context()
+	c, w := serviceFixture(t)
+	spec := w.Spec.ClickHouse["default"].ManagedClickHouse
+	spec.StorageSize, spec.Keeper.StorageSize = "10Gi", "1Gi"
+	spec.Replicas, spec.Keeper.Replicas = 1, 1
+	w.Spec.ObjectStore["clickhouse"] = v2.ObjectStoreSpec{ExternalObjectStore: &v2.ObjectStoreConnection{
+		Bucket: v2.ValueFromSecret("input", "bucket", false),
+	}}
+	require.NoError(t, c.Update(ctx, w))
+	require.NoError(t, reconcileInstances(ctx, c, w, &manifest.Manifest{}))
+	ref := w.Status.ObjectStoreStatus["clickhouse"].Ref
+	store := &v2.ObjectStoreInstance{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, store))
+	source := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: store.Namespace, Name: connectionName(store)},
+		Data: map[string][]byte{"Bucket": []byte("original"), "Region": []byte("us-east-1"),
+			"AccessKey": []byte("access"), "SecretKey": []byte("initial")},
+	}
+	require.NoError(t, controllerutil.SetControllerReference(store, source, c.Scheme()))
+	require.NoError(t, c.Create(ctx, source))
+	store.Status.Ready = true
+	store.Status.ObservedGeneration = store.Generation
+	store.Status.Resources = map[string]types.UID{"Secret/" + source.Name: source.UID}
+	store.Status.ConnectionSecretRef = &corev1.LocalObjectReference{Name: source.Name}
+	require.NoError(t, c.Status().Update(ctx, store))
+	live, err := runService(t, c, w, "ClickHouseInstance/default")
+	require.NoError(t, err)
+	server := &chi.ClickHouseInstallation{}
+	key := client.ObjectKeyFromObject(live.Object)
+	require.NoError(t, c.Get(ctx, key, server))
+	version := server.ResourceVersion
+	credentials := server.Spec.Configuration.Settings.Get("storage_configuration/disks/s3_disk/access_key_id").GetSecretKeyRef()
+	require.NotNil(t, credentials)
+	require.Equal(t, storeInputName(live.Object), credentials.Name)
+
+	source.Data["Bucket"], source.Data["SecretKey"] = []byte("other"), []byte("rotated")
+	require.NoError(t, c.Update(ctx, source))
+	_, err = runService(t, c, w, "ClickHouseInstance/default")
+	require.ErrorContains(t, err, "object store location is immutable")
+	require.NoError(t, c.Get(ctx, key, server))
+	require.Equal(t, version, server.ResourceVersion)
+	local := &corev1.Secret{}
+	localKey := client.ObjectKey{Namespace: server.Namespace, Name: credentials.Name}
+	require.NoError(t, c.Get(ctx, localKey, local))
+	require.Equal(t, "initial", string(local.Data["SecretKey"]))
+
+	source.Data["Bucket"] = []byte("original")
+	require.NoError(t, c.Update(ctx, source))
+	_, err = runService(t, c, w, "ClickHouseInstance/default")
+	require.NoError(t, err)
+	require.NoError(t, c.Get(ctx, localKey, local))
+	require.Equal(t, "rotated", string(local.Data["SecretKey"]))
+}
+
 func TestClickHouseExternalRotation(t *testing.T) {
 	ctx := t.Context()
 	c, w := serviceFixture(t)

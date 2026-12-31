@@ -13,8 +13,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const clickHouseObjectStoreInstance = "clickhouse"
-
 func managedClickHouseWriteState(
 	ctx context.Context,
 	c client.Client,

@@ -111,10 +111,15 @@ func TestServiceAccountAdmissionForReactivatedClickHouse(t *testing.T) {
 	m := live.Spec.Managed.DeepCopy()
 	next.Spec.ClickHouse = map[string]v2.ClickHouseSpec{"analytics": {ManagedClickHouse: m}}
 	m.ServiceAccount.Annotations = map[string]string{"example.com/role": "new"}
-	require.Empty(t, v.validateServiceAccountChanges(t.Context(), next, old))
+	require.Empty(t, v.validateInstanceSettings(t.Context(), next, old))
+	m.ObjectStorage.Prefix = "other"
+	require.ErrorContains(t, v.validateInstanceSettings(t.Context(), next, old).ToAggregate(), "objectStorage.prefix")
+	m.ObjectStorage.Prefix = "/clickhouse/"
+	next.Spec.ObjectStore = map[string]v2.ObjectStoreSpec{"clickhouse": {}}
+	require.ErrorContains(t, v.validateStoreChanges(t.Context(), next, old).ToAggregate(), "ClickHouse's object store is immutable")
 	m.ServiceAccount.Create = ptr.To(true)
-	require.ErrorContains(t, v.validateServiceAccountChanges(t.Context(), next, old).ToAggregate(), "serviceAccount.create")
+	require.ErrorContains(t, v.validateInstanceSettings(t.Context(), next, old).ToAggregate(), "serviceAccount.create")
 	ref.UID = "replaced"
 	old.Status.ClickHouseStatus["analytics"] = v2.InstanceSummary{Ref: ref}
-	require.ErrorContains(t, v.validateServiceAccountChanges(t.Context(), next, old).ToAggregate(), "cannot verify")
+	require.ErrorContains(t, v.validateInstanceSettings(t.Context(), next, old).ToAggregate(), "cannot verify")
 }

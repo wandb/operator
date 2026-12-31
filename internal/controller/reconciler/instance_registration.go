@@ -153,9 +153,28 @@ func bindInstance(ctx context.Context, c client.Client, w *v2.WeightsAndBiases, 
 	return nil
 }
 
+// Retired keys and replacement installations have no previous W&B spec to compare.
+func checkImmutableSettings(live, want Instance) error {
+	name, create := instanceAccount(live)
+	nextName, nextCreate := instanceAccount(want)
+	if name != nextName || create != nextCreate {
+		return fmt.Errorf("cannot change serviceAccountName or create for %s", live.id())
+	}
+	if ch, ok := live.Object.(*v2.ClickHouseInstance); ok && live.managed && want.managed {
+		if altinity.ObjectStoragePrefix(ch.Spec.Managed) != altinity.ObjectStoragePrefix(want.Object.(*v2.ClickHouseInstance).Spec.Managed) {
+			return fmt.Errorf("cannot change the object storage prefix for %s", live.id())
+		}
+	}
+	return nil
+}
+
 func configureInstance(ctx context.Context, c client.Client, w *v2.WeightsAndBiases, i, want Instance) error {
-	if err := checkInstanceAccount(i, want); err != nil {
+	if err := checkImmutableSettings(i, want); err != nil {
 		return err
+	}
+	if i.Inputs.ObjectStoreKey != want.Inputs.ObjectStoreKey || i.Inputs.ObjectStoreUID != want.Inputs.ObjectStoreUID ||
+		i.Inputs.ObjectStoreName != want.Inputs.ObjectStoreName || i.Inputs.ObjectStoreNamespace != want.Inputs.ObjectStoreNamespace {
+		return fmt.Errorf("cannot change the object store bound to %s", i.id())
 	}
 	before := i.DeepCopyObject()
 	if i.Inputs.BoundUID == "" {
@@ -174,16 +193,6 @@ func configureInstance(ctx context.Context, c client.Client, w *v2.WeightsAndBia
 		want.Inputs.Phase = i.Inputs.Phase
 		if want.Inputs.Phase == v2.InstanceRetired {
 			want.Inputs.Phase = v2.InstanceActive
-		}
-		if old := i.Inputs.ObjectStoreKey; old != "" {
-			if old != want.Inputs.ObjectStoreKey {
-				if ref := w.Status.ObjectStoreStatus[old].Ref; ref.UID == "" || ref.UID != i.Inputs.ObjectStoreUID {
-					return fmt.Errorf("cannot verify previous object store for %s", i.id())
-				}
-				want.Inputs.PreviousObjectStoreKey = old
-			} else if !i.State.Ready || i.State.ObservedGeneration != i.GetGeneration() {
-				want.Inputs.PreviousObjectStoreKey = i.Inputs.PreviousObjectStoreKey
-			}
 		}
 		if !want.managed {
 			if err := configureExternal(ctx, c, w, i, want); err != nil {

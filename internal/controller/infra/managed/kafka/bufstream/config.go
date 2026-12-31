@@ -66,22 +66,47 @@ type bufstreamConfig struct {
 	Admin    bufstreamListenAddr `yaml:"admin"`
 }
 
+func storageURI(clusterName string, storage objectstore.ConnInfo) string {
+	// Isolate Bufstream's objects under a dedicated key prefix (the cluster name)
+	// so they never collide with W&B artifact data, which shares the same bucket.
+	uri := storage.ProviderURI()
+	if storage.Path != "" {
+		uri = fmt.Sprintf("%s/%s", uri, storage.Path)
+	}
+	return fmt.Sprintf("%s/%s", uri, clusterName)
+}
+
+// Secret-backed locations can change without a W&B update. Compare the broker's
+// persisted destination while allowing authentication and transport changes.
+func matchesStorageLocation(config, clusterName string, storage objectstore.ConnInfo) bool {
+	var current bufstreamConfig
+	if err := yaml.Unmarshal([]byte(config), &current); err != nil {
+		return false
+	}
+	data := current.Data
+	uri := storageURI(clusterName, storage)
+	switch storage.Provider {
+	case apiv2.ObjectStoreProviderS3:
+		if data.S3 == nil || data.GCS != "" || data.Azure != nil || data.S3.URI != uri {
+			return false
+		}
+		_, existing := objectstore.SplitScheme(data.S3.Endpoint)
+		_, desired := objectstore.SplitScheme(storage.EndpointURL())
+		return existing == desired
+	case apiv2.ObjectStoreProviderGCS:
+		return data.S3 == nil && data.Azure == nil && data.GCS == uri
+	case apiv2.ObjectStoreProviderAzure:
+		return data.S3 == nil && data.GCS == "" && data.Azure != nil && data.Azure.URI == uri
+	default:
+		return false
+	}
+}
+
 // renderBufstreamConfig produces the bufstream.yaml contents for a broker that
 // stores data in the configured object-store provider and metadata in the given
 // etcd cluster endpoints.
 func renderBufstreamConfig(clusterName, advertiseHost string, etcdAddresses []string, storage objectstore.ConnInfo) (string, error) {
-	// Isolate Bufstream's objects under a dedicated key prefix (the cluster name)
-	// so they never collide with W&B artifact data, which shares the same bucket.
-	// storage is passed by value, so this only affects the rendered config.
-	uri := storage.ProviderURI()
-
-	if storage.Path != "" {
-		uri = fmt.Sprintf("%s/%s", uri, storage.Path)
-	}
-
-	uri = fmt.Sprintf("%s/%s", uri, clusterName)
-
-	data, err := renderData(storage, uri)
+	data, err := renderData(storage, storageURI(clusterName, storage))
 	if err != nil {
 		return "", err
 	}

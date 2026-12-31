@@ -613,8 +613,6 @@ spec:
                 - Detach
                 - Purge
                 type: string
-              previousObjectStoreKey:
-                type: string
             required:
             - installation
             - installationNamespace

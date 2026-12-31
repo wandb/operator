@@ -98,28 +98,72 @@ func TestExternalStoreActiveAndDetach(t *testing.T) {
 	require.True(t, done)
 }
 
-func TestChangedStoreProtectsBothBindings(t *testing.T) {
+func TestStoreSwitchRejectedBeforeReconciliation(t *testing.T) {
+	for _, tc := range []struct{ consumer, dedicated string }{
+		{"BufstreamInstance/default", BufstreamObjectStoreKey},
+		{"ClickHouseInstance/default", ClickHouseObjectStoreKey},
+	} {
+		for _, original := range []string{tc.dedicated, "default"} {
+			t.Run(tc.dedicated+"/from_"+original, func(t *testing.T) {
+				ctx := t.Context()
+				c, w := serviceFixture(t)
+				if tc.dedicated == ClickHouseObjectStoreKey {
+					w.Spec.Kafka.ManagedKafka = nil
+				} else {
+					w.Spec.ClickHouse = nil
+				}
+				store := v2.ObjectStoreSpec{ManagedObjectStore: w.Spec.ObjectStore["default"].ManagedObjectStore.DeepCopy()}
+				store.ManagedObjectStore.Name = "dedicated"
+				blocked := "waiting for ObjectStoreInstance/" + tc.dedicated + " registration"
+				if original == tc.dedicated {
+					w.Spec.ObjectStore[tc.dedicated] = store
+					blocked = "cannot purge ObjectStoreInstance/" + original + " while detaching " + tc.consumer
+				}
+				w.Spec.ObjectStore[original].ManagedObjectStore.RetentionPolicy = &v2.RetentionPolicy{OnDelete: v2.PurgeOnDelete}
+				require.NoError(t, c.Update(ctx, w))
+				m := &manifest.Manifest{}
+				require.NoError(t, reconcileInstances(ctx, c, w, nil))
+				require.NoError(t, reconcileInstances(ctx, c, w, m))
+				before := w.Status.DeepCopy()
+
+				// Bypass admission. Even the pass without a manifest must leave
+				// the old store active and protected from purge.
+				if original == tc.dedicated {
+					delete(w.Spec.ObjectStore, tc.dedicated)
+				} else {
+					w.Spec.ObjectStore[tc.dedicated] = store
+				}
+				require.NoError(t, c.Update(ctx, w))
+				for _, phase := range []*manifest.Manifest{nil, m} {
+					require.ErrorContains(t, reconcileInstances(ctx, c, w, phase), "cannot switch")
+					require.Equal(t, before, &w.Status)
+					require.ErrorContains(t, CheckInstanceDeletion(ctx, c, w), blocked)
+				}
+				ref := before.ObjectStoreStatus[original].Ref
+				live := &v2.ObjectStoreInstance{}
+				require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, live))
+				require.Equal(t, v2.InstanceActive, live.Spec.Phase)
+				consumer, err := runService(t, c, w, tc.consumer)
+				require.NoError(t, err)
+				require.Equal(t, ref.UID, consumer.Inputs.ObjectStoreUID)
+				require.Equal(t, original, consumer.Inputs.ObjectStoreKey)
+			})
+		}
+	}
+}
+
+func TestConsumerRejectsStoreReplacement(t *testing.T) {
 	ctx := t.Context()
 	c, w := serviceFixture(t)
-	w.Spec.MySQL, w.Spec.Kafka.ManagedKafka = nil, nil
-	w.Spec.ObjectStore["default"].ManagedObjectStore.RetentionPolicy = &v2.RetentionPolicy{OnDelete: v2.PurgeOnDelete}
-	require.NoError(t, c.Update(ctx, w))
 	m := &manifest.Manifest{}
 	require.NoError(t, reconcileInstances(ctx, c, w, m))
-	w.Spec.ObjectStore[clickHouseObjectStoreInstance] = v2.ObjectStoreSpec{ManagedObjectStore: &v2.ManagedObjectStoreSpec{Name: "new-store", Namespace: w.Namespace}}
-	require.NoError(t, c.Update(ctx, w))
-	require.NoError(t, reconcileInstances(ctx, c, w, m))
-	require.NoError(t, reconcileInstances(ctx, c, w, m))
-	ch := &v2.ClickHouseInstance{}
-	ref := w.Status.ClickHouseStatus["default"].Ref
-	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, ch))
-	require.Equal(t, clickHouseObjectStoreInstance, ch.Spec.ObjectStoreKey)
-	require.Equal(t, "default", ch.Spec.PreviousObjectStoreKey)
-	require.ErrorContains(t, CheckInstanceDeletion(ctx, c, w), "cannot purge ObjectStoreInstance/default")
-	ch.Status.ObservedGeneration = ch.Generation
-	ch.Status.Ready = true
-	ch.Status.ConnectionSecretRef = &corev1.LocalObjectReference{Name: "ch-connection"}
-	require.NoError(t, c.Status().Update(ctx, ch))
-	require.NoError(t, reconcileInstances(ctx, c, w, m))
-	require.NoError(t, CheckInstanceDeletion(ctx, c, w))
+	for _, id := range []string{"BufstreamInstance/default", "ClickHouseInstance/default"} {
+		live, err := runService(t, c, w, id)
+		require.NoError(t, err)
+		want := instancePlan(w, m)[id]
+		want.Inputs.ObjectStoreUID = "replacement"
+		require.ErrorContains(t, configureInstance(ctx, c, w, live, want), "cannot change the object store")
+	}
+	w.Spec.ClickHouse["default"].ManagedClickHouse.ObjectStorage.Prefix = "different"
+	require.ErrorContains(t, reconcileInstances(ctx, c, w, m), "cannot change the object storage prefix")
 }

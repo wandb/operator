@@ -203,6 +203,9 @@ func reconcileInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBi
 			return err
 		}
 	}
+	if err := checkStoreSelection(ctx, c, w); err != nil {
+		return err
+	}
 	before := w.Status.DeepCopy()
 	// Keep retired identities for cleanup without serving stale connection data.
 	for id, summary := range registeredInstances(w) {
@@ -291,8 +294,7 @@ func releaseInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBias
 	plan := instancePlan(w, nil)
 	live := map[string]Instance{}
 	blocked := map[string]bool{}
-	// A key may have been removed or the fallback store changed since the
-	// instance was provisioned. Follow the binding actually used by each consumer.
+	// A retired consumer still needs its original store until purge completes.
 	for id, summary := range registeredInstances(w) {
 		kind, _, _ := strings.Cut(id, "/")
 		obj := NewInstance(kind)
@@ -310,12 +312,8 @@ func releaseInstances(ctx context.Context, c client.Client, w *v2.WeightsAndBias
 		if !i.Matches(w, id) || summary.Ref.UID == "" {
 			return false, fmt.Errorf("identity of %s changed during cleanup", id)
 		}
-		if !summary.Purged {
-			for _, key := range []string{i.Inputs.ObjectStoreKey, i.Inputs.PreviousObjectStoreKey} {
-				if key != "" {
-					blocked["ObjectStoreInstance/"+key] = true
-				}
-			}
+		if key := i.Inputs.ObjectStoreKey; !summary.Purged && key != "" {
+			blocked["ObjectStoreInstance/"+key] = true
 		}
 		live[id] = i
 	}
@@ -410,17 +408,14 @@ func CheckInstanceDeletion(ctx context.Context, reader client.Reader, w *v2.Weig
 		if policy != v2.DetachOnDelete && policy != v2.PurgeOnDelete {
 			return fmt.Errorf("invalid deletion policy for %s", id)
 		}
-		for _, key := range []string{i.Inputs.ObjectStoreKey, i.Inputs.PreviousObjectStoreKey} {
-			if key == "" {
-				continue
-			}
+		if key := i.Inputs.ObjectStoreKey; key != "" {
 			storeID := "ObjectStoreInstance/" + key
 			store := summaryFor(w, storeID)
 			onDelete := store.OnDelete
 			if want, ok := plan[storeID]; ok {
 				onDelete = want.policy
 			}
-			if store.Ref.UID == "" || (key == i.Inputs.ObjectStoreKey && (store.Ref.UID != i.Inputs.ObjectStoreUID || store.Ref.Name != i.Inputs.ObjectStoreName || store.Ref.Namespace != i.Inputs.ObjectStoreNamespace)) {
+			if !matchesStoreBinding(i.Inputs, store.Ref) {
 				return fmt.Errorf("waiting for %s dependency on %s", id, storeID)
 			}
 			if policy != v2.PurgeOnDelete && onDelete == v2.PurgeOnDelete {

@@ -61,7 +61,7 @@ func planBufstream(w *v2.WeightsAndBiases, key string, m *manifest.Manifest) (In
 		return Instance{}, false
 	}
 	obj := &v2.BufstreamInstance{Spec: v2.BufstreamInstanceSpec{Managed: k.DeepCopy()}}
-	plan := plannedInstance(w, InstanceFor(obj), key, k.Name, k.Namespace, k.ManagedInfraSpec, "bufstream")
+	plan := plannedInstance(w, InstanceFor(obj), key, k.Name, k.Namespace, k.ManagedInfraSpec, BufstreamObjectStoreKey)
 	obj.Spec.Managed.Affinity = w.GetAffinity(k.ManagedInfraSpec).DeepCopy()
 	if ts := w.GetTolerations(k.ManagedInfraSpec); ts != nil {
 		tolerations := slices.Clone(*ts)

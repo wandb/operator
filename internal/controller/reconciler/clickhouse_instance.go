@@ -71,7 +71,7 @@ func planClickHouse(w *v2.WeightsAndBiases, key string, m *manifest.Manifest) (I
 		return plannedInstance(w, InstanceFor(obj), key, altinity.DefaultSpecName(w.Name, key), w.Namespace, v2.ManagedInfraSpec{}, ""), true
 	}
 
-	plan := plannedInstance(w, InstanceFor(obj), key, managed.Name, managed.Namespace, managed.ManagedInfraSpec, clickHouseObjectStoreInstance)
+	plan := plannedInstance(w, InstanceFor(obj), key, managed.Name, managed.Namespace, managed.ManagedInfraSpec, ClickHouseObjectStoreKey)
 	managed.Affinity = w.GetAffinity(managed.ManagedInfraSpec).DeepCopy()
 	if tolerations := w.GetTolerations(managed.ManagedInfraSpec); tolerations != nil {
 		resolved := slices.Clone(*tolerations)

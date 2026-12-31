@@ -167,8 +167,21 @@ func storeInputName(obj client.Object) string {
 }
 func localStoreConnection(ctx context.Context, c *serviceClient, store *v2.ObjectStoreInstance) (*corev1.Secret, error) {
 	source, err := verifiedConnection(ctx, c.Client, store, &store.Status.InstanceStatus)
-	if err != nil || store.Namespace == c.owner.GetNamespace() {
-		return source, err
+	if err != nil {
+		return nil, err
+	}
+	if ch, ok := c.owner.(*v2.ClickHouseInstance); ok {
+		if err := altinity.CheckObjectStorage(ctx, c, ch, source); err != nil {
+			return nil, err
+		}
+		// Altinity references credentials by name. Isolate external credentials
+		// so a Secret redirect cannot change them behind the disk check.
+		if store.Spec.Managed == nil {
+			return copyConnection(ctx, c, ch, storeInputName(ch), source)
+		}
+	}
+	if store.Namespace == c.owner.GetNamespace() {
+		return source, nil
 	}
 	return copyConnection(ctx, c, c.owner, storeInputName(c.owner), source)
 }

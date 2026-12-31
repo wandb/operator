@@ -84,9 +84,15 @@ func retainedInstances(ctx context.Context, reader client.Reader, scheme *runtim
 		}
 		if dep := i.Inputs.ObjectStoreKey; dep != "" || want.Inputs.ObjectStoreKey != "" {
 			store, ok := stores[dep]
-			if !ok || want.Inputs.ObjectStoreKey != dep || i.Inputs.ObjectStoreUID != store.GetUID() ||
-				i.Inputs.ObjectStoreName != store.GetName() || i.Inputs.ObjectStoreNamespace != store.GetNamespace() {
+			if !ok || want.Inputs.ObjectStoreKey != dep || !matchesStoreBinding(i.Inputs, v2.InstanceReference{
+				Name: store.GetName(), Namespace: store.GetNamespace(), UID: store.GetUID(),
+			}) {
 				return nil, fmt.Errorf("cannot verify retained object store for %s", id)
+			}
+			if !store.managed {
+				if err := checkRetainedStoreLocation(ctx, reader, i, store, w.Spec.ObjectStore[dep].ExternalObjectStore); err != nil {
+					return nil, err
+				}
 			}
 		}
 		if err := verifyRetainedResources(ctx, reader, scheme, i); err != nil {
@@ -95,6 +101,44 @@ func retainedInstances(ctx context.Context, reader client.Reader, scheme *runtim
 		retained = append(retained, i)
 	}
 	return retained, nil
+}
+
+// A retained external store can keep its UID while the replacement W&B spec
+// points it at a new bucket. Check the original inputs before transferring ownership.
+func checkRetainedStoreLocation(ctx context.Context, reader client.Reader, consumer, store Instance, next *v2.ObjectStoreConnection) error {
+	refs := store.Object.(*v2.ObjectStoreInstance).Spec.External
+	if len(refs) == 0 {
+		return nil // The store never reached configuration.
+	}
+	inputs := &corev1.Secret{}
+	if usesInstanceInputs(store) {
+		key := client.ObjectKey{Namespace: store.GetNamespace(), Name: inputSecretName(store.Object)}
+		if err := reader.Get(ctx, key, inputs); err != nil {
+			return err
+		}
+		uid := store.State.Resources["Secret/"+key.Name]
+		if (uid != "" && inputs.UID != uid) || !soleOwner(inputs, store.GetUID()) || !inputs.DeletionTimestamp.IsZero() {
+			return fmt.Errorf("cannot verify retained inputs for %s", store.id())
+		}
+	}
+	field := func(key string) v2.ValueOrSecret {
+		ref, ok := refs[key]
+		if !ok {
+			return v2.ValueOrSecret{}
+		}
+		if ref.Name == inputs.Name {
+			return v2.LiteralValue(string(inputs.Data[ref.Key]))
+		}
+		return v2.ValueFromSelector(ref)
+	}
+	old := v2.ObjectStoreConnection{
+		Provider: field("Provider"), Bucket: field("Bucket"), Path: field("Path"),
+		Endpoint: field("Host"), Port: field("Port"), Region: field("Region"), AccessKey: field("AccessKey"),
+	}
+	if next == nil || !SameStoreLocation(consumer.Kind, old, *next) {
+		return fmt.Errorf("cannot change the object store location of retained %s", consumer.id())
+	}
+	return nil
 }
 
 // A replacement CR has no old spec for the usual update validations.
@@ -112,7 +156,7 @@ func checkRetainedSettings(i, want Instance) error {
 			return fmt.Errorf("cannot change storage size of retained %s", i.id())
 		}
 	}
-	return checkInstanceAccount(i, want)
+	return checkImmutableSettings(i, want)
 }
 
 // A missing recorded root, credential or claim must not turn recovery into fresh provisioning.

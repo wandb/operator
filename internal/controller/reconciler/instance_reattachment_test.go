@@ -120,6 +120,44 @@ func TestReattachKeepsRedisStorageSize(t *testing.T) {
 	require.ErrorContains(t, checkRetainedSettings(InstanceFor(db), InstanceFor(want)), "storage size")
 }
 
+func TestReattachKeepsExternalStore(t *testing.T) {
+	ctx := t.Context()
+	c, w := serviceFixture(t)
+	w.Spec.MySQL = nil
+	w.Spec.ObjectStore["default"] = v2.ObjectStoreSpec{ExternalObjectStore: &v2.ObjectStoreConnection{
+		Bucket: v2.LiteralValue("original"), Endpoint: v2.ValueFromSecret("store", "host", false),
+		SecretKey: v2.LiteralValue("initial"),
+	}}
+	require.NoError(t, c.Update(ctx, w))
+	require.NoError(t, reconcileInstances(ctx, c, w, &manifest.Manifest{}))
+	require.NoError(t, c.Delete(ctx, w))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(w), w))
+	_, err := releaseInstances(ctx, c, w)
+	require.NoError(t, err)
+	for _, id := range []string{"ObjectStoreInstance/default", "BufstreamInstance/default", "ClickHouseInstance/default"} {
+		_, err := runService(t, c, w, id)
+		require.NoError(t, err)
+	}
+	done, err := releaseInstances(ctx, c, w)
+	require.NoError(t, err)
+	require.True(t, done)
+
+	next := recreateInstallation(t, c, w)
+	store := next.Spec.ObjectStore["default"].ExternalObjectStore
+	store.Bucket = v2.LiteralValue("replacement")
+	require.ErrorContains(t, CheckReattachment(ctx, c, c.Scheme(), next), "cannot change the object store location")
+	require.ErrorContains(t, reconcileInstances(ctx, c, next, nil), "cannot change the object store location")
+	require.Empty(t, registeredInstances(next))
+	store.Bucket = v2.LiteralValue("original")
+	ch := next.Spec.ClickHouse["default"].ManagedClickHouse
+	ch.ObjectStorage.Prefix = "other"
+	require.ErrorContains(t, CheckReattachment(ctx, c, c.Scheme(), next), "cannot change the object storage prefix")
+	ch.ObjectStorage.Prefix = "/clickhouse/"
+	store.SecretKey = v2.LiteralValue("rotated")
+	require.NoError(t, CheckReattachment(ctx, c, c.Scheme(), next))
+	require.NoError(t, reconcileInstances(ctx, c, next, nil))
+}
+
 func TestReattachRejectsReplacedClaim(t *testing.T) {
 	ctx := t.Context()
 	c, w, db := detachedMySQL(t, "default")

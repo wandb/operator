@@ -542,7 +542,8 @@ func (v *WeightsAndBiasesCustomValidator) validateChanges(ctx context.Context, n
 	allErrors = append(allErrors, validateReservations(newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateRedisChanges(newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateMySQLChanges(newWandb, oldWandb)...)
-	allErrors = append(allErrors, v.validateServiceAccountChanges(ctx, newWandb, oldWandb)...)
+	allErrors = append(allErrors, v.validateStoreChanges(ctx, newWandb, oldWandb)...)
+	allErrors = append(allErrors, v.validateInstanceSettings(ctx, newWandb, oldWandb)...)
 
 	if len(allErrors) == 0 {
 		return warnings, nil
@@ -555,7 +556,7 @@ func (v *WeightsAndBiasesCustomValidator) validateChanges(ctx context.Context, n
 	)
 }
 
-func (v *WeightsAndBiasesCustomValidator) validateServiceAccountChanges(ctx context.Context, next, old *appsv2.WeightsAndBiases) field.ErrorList {
+func (v *WeightsAndBiasesCustomValidator) validateInstanceSettings(ctx context.Context, next, old *appsv2.WeightsAndBiases) field.ErrorList {
 	var errs field.ErrorList
 	check := func(path *field.Path, current, previous appsv2.ManagedServiceAccountSpec, name, oldName string) {
 		// Compare copies so omitted beta defaults and explicit defaults are equivalent.
@@ -573,7 +574,7 @@ func (v *WeightsAndBiasesCustomValidator) validateServiceAccountChanges(ctx cont
 		if m == nil {
 			continue
 		}
-		path := field.NewPath("spec", "clickhouse").Key(key).Child("managedClickhouse", "serviceAccount")
+		path := field.NewPath("spec", "clickhouse").Key(key).Child("managedClickhouse")
 		// A removed key keeps its original instance until the installation is deleted.
 		if ref := old.Status.ClickHouseStatus[key].Ref; prev == nil && ref.UID != "" {
 			live := &appsv2.ClickHouseInstance{}
@@ -585,7 +586,10 @@ func (v *WeightsAndBiasesCustomValidator) validateServiceAccountChanges(ctx cont
 			prev = live.Spec.Managed
 		}
 		if prev != nil {
-			check(path, m.ServiceAccount, prev.ServiceAccount, m.Name, prev.Name)
+			check(path.Child("serviceAccount"), m.ServiceAccount, prev.ServiceAccount, m.Name, prev.Name)
+			if altinity.ObjectStoragePrefix(m) != altinity.ObjectStoragePrefix(prev) {
+				errs = append(errs, field.Forbidden(path.Child("objectStorage", "prefix"), "ClickHouse's object storage prefix is immutable"))
+			}
 		}
 	}
 	if m, prev := next.Spec.Kafka.ManagedKafka, old.Spec.Kafka.ManagedKafka; m != nil && prev != nil {

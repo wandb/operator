@@ -84,11 +84,12 @@ name and UID. [Dependency watches](../../../internal/controller/instance_watches
 include the store and its output Secret. A consumer waits for the bound,
 active store to be ready at its current generation and verifies the
 connection Secret's identity and owner. Cross-namespace consumers keep
-an instance-owned copy in their own namespace. The W&B DELETE guard rejects
-purging a store required by a retained consumer. Purge waits for consumers
-before removing their store. During a reassignment,
-`spec.previousObjectStoreKey` keeps the previous store protected alongside
-the new one until the consumer reports readiness on the new binding.
+an instance-owned copy in their own namespace. ClickHouse also keeps a
+private copy for external stores so it can verify the disk endpoint before
+rotating credentials. Neither service supports changing its storage
+destination. The binding and ClickHouse disk prefix survive retirement
+and reattachment. The W&B DELETE guard rejects purging a store required
+by a retained consumer. Purge waits for consumers before removing their store.
 
 ClickHouse and Keeper use Altinity's `Retain` PVC reclaim policy in both
 modes. A Keeper StatefulSet can reappear briefly during vendor teardown.

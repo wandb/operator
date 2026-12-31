@@ -2,6 +2,7 @@ package bufstream
 
 import (
 	"context"
+	"errors"
 
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
@@ -54,14 +55,30 @@ func WriteInstance(ctx context.Context, cl client.Client, instance *apiv2.Bufstr
 	// would leave running processes using the old keys. Keep etcd untouched.
 	bufstreamApp.Spec.PodTemplate.Annotations = map[string]string{"apps.wandb.com/object-store-version": connection.ResourceVersion}
 
+	// Validate the destination before replacing even the credentials of running brokers.
+	current := &corev1.ConfigMap{}
+	found, err := common.GetResource(ctx, cl, nsnBuilder.ConfigMapNsName(), ConfigMapResourceType, current)
+	if err != nil {
+		return translateError(err)
+	}
+	if !found {
+		if instance.Status.Resources["ConfigMap/"+configMap.Name] != "" {
+			return translateError(errors.New("cannot verify Bufstream object store without the recorded ConfigMap"))
+		}
+		current = nil
+	} else if previous := current.Data[ConfigFileName]; previous != configMap.Data[ConfigFileName] &&
+		!matchesStorageLocation(previous, nsnBuilder.BufstreamName(), storage) {
+		return translateError(errors.New("the Bufstream object store location is immutable and must match the existing broker ConfigMap"))
+	}
+
 	results := []metav1.Condition{
 		{Type: ObjectStoreReadyType, Status: metav1.ConditionTrue, Reason: common.ResourceExistsReason},
 	}
 	if failed := writeResource(ctx, cl, common.ReconciledType, SecretResourceType, credsSecret, &corev1.Secret{}); len(failed) > 0 {
 		return append(results, failed...)
 	}
-	if failed := writeResource(ctx, cl, common.ReconciledType, ConfigMapResourceType, configMap, &corev1.ConfigMap{}); len(failed) > 0 {
-		return append(results, failed...)
+	if _, err := common.CrudResource(ctx, cl, configMap, current); err != nil {
+		return append(results, metav1.Condition{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.ApiErrorReason})
 	}
 	if err := common.WriteInstanceServiceAccount(ctx, cl, serviceAccount); err != nil {
 		return append(results, metav1.Condition{

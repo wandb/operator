@@ -91,6 +91,25 @@ operator-created accounts. With `create: false`, manage annotations on the
 supplied account directly. When the support bundle is enabled, its
 ServiceAccount name is reserved in the W&B namespace.
 
+Choose storage when you first configure managed ClickHouse or Bufstream.
+Each uses its dedicated entry in `spec.objectStore` if present and falls
+back to `default` otherwise.
+
+| Consumer | Dedicated key | Data that depends on the original location |
+| --- | --- | --- |
+| Managed ClickHouse | `clickhouse` | Local disk metadata points to table data under each instance's `managedClickhouse.objectStorage.prefix` (default `clickhouse/`). |
+| Bufstream | `bufstream` | The broker's etcd metadata points to objects under the configured bucket path and cluster name. |
+
+The operator rejects switching stores, redirecting the selected store or
+changing a ClickHouse prefix. Reattaching retained instances requires the
+same locations. You can still resize a managed store and rotate credentials.
+External ClickHouse connections have no operator-managed disk.
+
+If a referenced Secret redirects storage, the controller keeps the existing
+disk or broker configuration and reports an error until you restore the
+original location. It checks the ClickHouseInstallation or broker ConfigMap
+and stops reconciliation if the recorded resource is missing.
+
 **Remaining scope.** Installation-wide [manifest Secrets](../../server-manifest-secrets.md)
 still depend on the W&B finalizer. Foreground deletion can race their
 detach. Verify how disposable application clients, init Jobs and routes
@@ -231,9 +250,8 @@ own descendants. The instance retains its original binding and inventory.
 1. W&B follows the object store key, namespace, name and UID recorded by
    ClickHouse and Bufstream. Admission rejects retaining a consumer while
    purging its store. W&B withholds a store's purge request until its
-   consumers have confirmed cleanup. While a consumer is switching stores,
-   `spec.previousObjectStoreKey` extends both checks to the previous store
-   until the new binding is ready.
+   consumers have confirmed cleanup. Retired instances keep their original
+   storage dependency until cleanup.
 2. The service controller verifies live ownership and checkpoints newly
    discovered UIDs before deleting anything. Explicit deletes use
    [UID and resource version preconditions](https://kubernetes.io/docs/reference/kubernetes-api/definitions/delete-options-v1-meta/).
