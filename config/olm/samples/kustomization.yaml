@@ -1,8 +1,7 @@
-## Samples included in the OLM bundle alm-examples (one per owned CRD version).
+## Only include APIs users can create. Instance admission requires the operator identity.
 ## Managed MySQL and object store are omitted — Moco and SeaweedFS are
 ## not in the community-operators-prod catalog.
 resources:
-- apps_v1_weightsandbiases.yaml
 - apps_v2_weightsandbiases.yaml
 - apps_v2_application.yaml
 - apps_v2_actionrun.yaml

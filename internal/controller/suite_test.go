@@ -140,6 +140,8 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(cfg).NotTo(BeNil())
 
+	// Exercise the same identity check as a manager running under a pod service account.
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:operators:controller", Groups: []string{"system:masters"}}
 	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme.Scheme})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(k8sClient).NotTo(BeNil())
@@ -157,6 +159,8 @@ var _ = BeforeSuite(func() {
 	err = webhookv2.SetupWeightsAndBiasesWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 	err = webhookv2.SetupApplicationWebhookWithManager(mgr)
+	Expect(err).NotTo(HaveOccurred())
+	err = webhookv2.SetupInstanceWebhookWithManager(mgr, "operators", "controller")
 	Expect(err).NotTo(HaveOccurred())
 
 	go func() {

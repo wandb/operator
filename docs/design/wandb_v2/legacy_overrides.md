@@ -112,12 +112,11 @@ were tuned for a different binary, and grafting them onto v2's `api` risks more
 than it fixes. Skipped sections stay recoverable in the
 `legacy.operator.wandb.com/v1-values` annotation.
 
-**Failure containment.** Manifest resolution is best-effort and never fails
-conversion: a fetch error (offline cluster, version with no published manifest)
-would otherwise make v1 objects unservable and v1 writes impossible. On error —
-or when values yield no version at all — only the per-application extraction is
-skipped, with a log; global env still converts, and a later re-apply (once the
-manifest is reachable) re-extracts everything.
+**Failure containment.** A manifest fetch error must not block conversion of
+stored v1 objects. If the cluster is offline, the manifest is unavailable or
+the values have no version, conversion logs the problem and skips per-application
+extraction. Global env still converts. The original values remain available
+in the `legacy.operator.wandb.com/v1-values` annotation.
 
 **Env extraction.**
 
@@ -345,13 +344,12 @@ never enter the spec.
 ### Step 4 — Verification & docs
 
 11. `make lint && make test`.
-12. Add a v1 fixture with env/resources overrides (including one deliberately
-    unmapped section, e.g. `console`) under `hack/testing-manifests/wandb/` and
-    verify end-to-end via Tilt/Kind: create the v1 CR, confirm `legacyOverrides`
-    on the stored v2 object, confirm the unmapped section is logged and remains
-    in the spec without affecting any Deployment, confirm env and resources land
-    on the rendered Deployments, confirm
-    round-trip (`kubectl get wandb.v1... -o yaml` still shows original values).
+12. In Kind, install a v1 fixture with env and resource overrides and an
+    unmapped section such as `console` before [upgrading to v2](../../migrating-v1-to-v2.md).
+    Check the converted CR's `legacyOverrides` and verify that the rendered
+    Deployments use the expected env and resources. Confirm the unmapped
+    section is logged, affects no Deployment and remains in the original
+    values stored in the `legacy.operator.wandb.com/v1-values` annotation.
 13. User-facing documentation lives in the API type's doc comments and this
     design doc. (`docs/config-api.md` turned out to be v1 console-API docs — the
     wrong venue; revisit if a v2 CR reference doc is added.)
@@ -361,7 +359,7 @@ never enter the spec.
 | Decision | Choice | Rationale |
 |---|---|---|
 | Authority on valid app names | the server manifest, resolved *during conversion* (and re-checked at reconcile) | no hardcoded app list to rot; the manifest is immutable versioned data, so fetching it keeps conversion a pure function of (values, version) |
-| Manifest fetch failure / no version | skip per-app extraction with a log, never fail conversion; global env still converts | erroring would make v1 objects unservable for offline clusters or versions with no published manifest |
+| Manifest fetch failure / no version | log and skip per-app extraction, convert global env | an offline cluster must still be able to read stored v1 objects through v2 |
 | Unmapped sections | logged and skipped at conversion; reconcile re-checks spec keys (hand-edits, version drift) and leaves them in place | visibility without destructive spec edits; only manifest apps ever enter the spec |
 | helm `app` (monolith) overrides | not translated to `api`; unmapped, so logged and skipped | monolith env/resources were tuned for a different binary; grafting them onto v2 `api` causes more problems than it solves |
 | Renamed helm keys | `legacyKey` field on the manifest `Application`, set upstream | no rename table in the operator; the manifest owns all application knowledge, helm aliases included |

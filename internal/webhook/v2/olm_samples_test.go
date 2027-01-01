@@ -2,56 +2,78 @@ package v2
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	appsv1 "github.com/wandb/operator/api/v1"
 	appsv2 "github.com/wandb/operator/api/v2"
-	serverManifest "github.com/wandb/operator/pkg/wandb/manifest"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 )
+
+func TestOLMInstanceVisibility(t *testing.T) {
+	raw, err := os.ReadFile("../../../config/manifests/bases/operator.clusterserviceversion.yaml")
+	require.NoError(t, err)
+	var csv struct {
+		Metadata metav1.ObjectMeta
+		Spec     struct {
+			CustomResourceDefinitions struct {
+				Owned []struct{ Name, Version string }
+			}
+		}
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &csv))
+	var internal []string
+	require.NoError(t, json.Unmarshal([]byte(csv.Metadata.Annotations["operators.operatorframework.io/internal-objects"]), &internal))
+	require.ElementsMatch(t, []string{
+		"bufstreaminstances.apps.wandb.com", "clickhouseinstances.apps.wandb.com",
+		"mysqlinstances.apps.wandb.com", "objectstoreinstances.apps.wandb.com", "redisinstances.apps.wandb.com",
+	}, internal)
+
+	var owned []string
+	for _, crd := range csv.Spec.CustomResourceDefinitions.Owned {
+		require.Equal(t, "v2", crd.Version, crd.Name)
+		owned = append(owned, crd.Name)
+	}
+	require.ElementsMatch(t, append(internal, "applications.apps.wandb.com", "actionruns.apps.wandb.com", "weightsandbiases.apps.wandb.com"), owned)
+}
 
 // The OperatorHub console offers each OLM sample as the starting point for
 // its kind, so a sample the API server rejects unchanged is a broken first
 // run. CRD schema checks are not covered here.
 func TestOLMSamplesAreAdmitted(t *testing.T) {
-	appsv1.SetConversionManifestGetter(func(context.Context, string, string, *serverManifest.RegistryAuth) (serverManifest.Manifest, error) {
-		return serverManifest.Manifest{}, nil
-	})
-	t.Cleanup(func() { appsv1.SetConversionManifestGetter(nil) })
-
-	samples, err := filepath.Glob(filepath.Join("..", "..", "..", "config", "olm", "samples", "apps_*.yaml"))
+	const dir = "../../../config/olm/samples"
+	raw, err := os.ReadFile(filepath.Join(dir, "kustomization.yaml"))
 	require.NoError(t, err)
-	require.NotEmpty(t, samples)
+	var samples struct{ Resources []string }
+	require.NoError(t, yaml.Unmarshal(raw, &samples))
+	require.ElementsMatch(t, []string{"apps_v2_weightsandbiases.yaml", "apps_v2_application.yaml", "apps_v2_actionrun.yaml"}, samples.Resources)
 
 	ctx := context.Background()
-	admitWandb := func(t *testing.T, wandb *appsv2.WeightsAndBiases) {
-		require.NoError(t, (&WeightsAndBiasesCustomDefaulter{}).Default(ctx, wandb))
-		_, err := (&WeightsAndBiasesCustomValidator{}).ValidateCreate(ctx, wandb)
-		require.NoError(t, err)
-	}
-
-	for _, sample := range samples {
-		t.Run(filepath.Base(sample), func(t *testing.T) {
-			raw, err := os.ReadFile(sample)
+	for _, sample := range samples.Resources {
+		t.Run(sample, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(dir, sample))
 			require.NoError(t, err)
 			var meta metav1.TypeMeta
 			require.NoError(t, yaml.Unmarshal(raw, &meta))
 
 			switch meta.APIVersion + " " + meta.Kind {
-			case "apps.wandb.com/v1 WeightsAndBiases":
-				var legacy appsv1.WeightsAndBiases
-				require.NoError(t, yaml.UnmarshalStrict(raw, &legacy))
-				var wandb appsv2.WeightsAndBiases
-				require.NoError(t, legacy.ConvertTo(&wandb))
-				admitWandb(t, &wandb)
 			case "apps.wandb.com/v2 WeightsAndBiases":
 				var wandb appsv2.WeightsAndBiases
 				require.NoError(t, yaml.UnmarshalStrict(raw, &wandb))
-				admitWandb(t, &wandb)
+				wandb.Namespace = "default"
+				require.NoError(t, (&WeightsAndBiasesCustomDefaulter{}).Default(ctx, &wandb))
+				store := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: "wandb-object-store", Namespace: wandb.Namespace},
+					Data:       map[string][]byte{"bucket": []byte("files"), "region": []byte("eu-west-1")},
+				}
+				v := WeightsAndBiasesCustomValidator{reader: fake.NewClientBuilder().WithObjects(store).Build()}
+				_, err := v.ValidateCreate(ctx, &wandb)
+				require.NoError(t, err)
 			case "apps.wandb.com/v2 Application":
 				var app appsv2.Application
 				require.NoError(t, yaml.UnmarshalStrict(raw, &app))

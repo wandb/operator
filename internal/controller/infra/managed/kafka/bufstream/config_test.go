@@ -110,3 +110,52 @@ func TestRenderBufstreamConfigAzure(t *testing.T) {
 	require.Equal(t, EnvStorageAccessKeyID, parsed.Data.Azure.AccessKeyID.EnvVar)
 	require.NotContains(t, rendered, "azsupersecret")
 }
+
+func TestMatchesStorageLocation(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		provider apiv2.ObjectStoreProvider
+		change   func(*objectstore.ConnInfo)
+		allowed  bool
+	}{
+		{"S3 endpoint", apiv2.ObjectStoreProviderS3, func(s *objectstore.ConnInfo) { s.Endpoint = "other" }, false},
+		{"S3 port", apiv2.ObjectStoreProviderS3, func(s *objectstore.ConnInfo) { s.Port = "8443" }, false},
+		{"S3 custom endpoint region", apiv2.ObjectStoreProviderS3, func(s *objectstore.ConnInfo) { s.Region = "us-west-2" }, true},
+		{"S3 TLS", apiv2.ObjectStoreProviderS3, func(s *objectstore.ConnInfo) { s.TlsEnabled = true }, true},
+		{"S3 ambient credentials", apiv2.ObjectStoreProviderS3, func(s *objectstore.ConnInfo) { s.AccessKey, s.SecretKey = "", "" }, true},
+		{"GCS prefix", apiv2.ObjectStoreProviderGCS, func(s *objectstore.ConnInfo) { s.Path = "new-prefix" }, false},
+		{"provider", apiv2.ObjectStoreProviderGCS, func(s *objectstore.ConnInfo) { s.Provider = apiv2.ObjectStoreProviderS3 }, false},
+		{"Azure account", apiv2.ObjectStoreProviderAzure, func(s *objectstore.ConnInfo) { s.AccessKey = "other" }, false},
+		{"Azure key rotation", apiv2.ObjectStoreProviderAzure, func(s *objectstore.ConnInfo) { s.SecretKey = "rotated" }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := objectstore.ConnInfo{Provider: tc.provider, Bucket: "files", Path: "prefix", AccessKey: "account", SecretKey: "key"}
+			if tc.provider == apiv2.ObjectStoreProviderS3 {
+				storage.Endpoint, storage.Port = "store", "8333"
+			}
+			current, err := renderBufstreamConfig("broker", "broker.local", nil, storage)
+			require.NoError(t, err)
+			require.True(t, matchesStorageLocation(current, "broker", storage))
+			tc.change(&storage)
+			require.Equal(t, tc.allowed, matchesStorageLocation(current, "broker", storage))
+		})
+	}
+}
+
+func TestNativeS3Region(t *testing.T) {
+	storage := objectstore.ConnInfo{Provider: apiv2.ObjectStoreProviderS3, Bucket: "files", Region: "us-east-1"}
+	current, err := renderBufstreamConfig("broker", "broker.local", nil, storage)
+	require.NoError(t, err)
+	require.True(t, matchesStorageLocation(current, "broker", storage))
+	storage.Region = "us-west-2"
+	require.False(t, matchesStorageLocation(current, "broker", storage))
+	storage.Region = ""
+	require.False(t, matchesStorageLocation(current, "broker", storage))
+	_, err = renderBufstreamConfig("broker", "broker.local", nil, storage)
+	require.ErrorContains(t, err, "requires a region")
+
+	storage.Endpoint = "store.local"
+	custom, err := renderBufstreamConfig("broker", "broker.local", nil, storage)
+	require.NoError(t, err)
+	require.Contains(t, custom, "region: "+objectstore.DefaultRegion)
+}

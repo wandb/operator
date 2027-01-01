@@ -21,11 +21,10 @@ import (
 )
 
 func KeeperImage(img manifest.ImageRef, globalImageRegistry string) string {
-	if out := img.GetImage(globalImageRegistry); out != "" {
-		return out
+	if img.Repository == "" {
+		img = manifest.ImageRef{Repository: defaultKeeperImage}
 	}
-	// Fallback for older manifests that don't supply the image.
-	return defaultKeeperImage
+	return img.GetImage(globalImageRegistry)
 }
 
 // ToKeeperVendorSpec builds the ClickHouseKeeperInstallation CR that coordinates
@@ -33,13 +32,12 @@ func KeeperImage(img manifest.ImageRef, globalImageRegistry string) string {
 // this package never sees the "-chi"-suffixed spec name.
 func ToKeeperVendorSpec(
 	ctx context.Context,
-	wandb *apiv2.WeightsAndBiases,
-	spec *apiv2.ManagedClickHouseSpec,
+	obj *apiv2.ClickHouseInstance,
 	scheme *runtime.Scheme,
 	nsName types.NamespacedName,
-	mfst manifest.Manifest,
 ) (*chkv1.ClickHouseKeeperInstallation, error) {
 	_, log := logx.WithSlog(ctx, logx.ClickHouse)
+	spec := obj.Spec.Managed
 	if spec == nil {
 		return nil, nil
 	}
@@ -51,17 +49,17 @@ func ToKeeperVendorSpec(
 		return nil, fmt.Errorf("invalid keeper storageSize %q (expected from the server manifest's clickhouseKeeper sizing): %w", spec.Keeper.StorageSize, err)
 	}
 
-	labels := common.BuildWandbLabels(wandb, KeeperModuleName)
+	labels := common.InstanceLabels(obj.Spec.InstanceInputs, KeeperModuleName)
 	// Keeper otherwise saves preprocessed configuration beside its immutable
 	// /etc config. Use the existing data PVC for that startup/reload write.
 	settings := chiv1.NewSettings()
 	settings.Set("path", chiv1.NewSettingScalar("/var/lib/clickhouse-keeper/"))
 
 	podSpec := corev1.PodSpec{
-		ImagePullSecrets: wandb.Spec.Global.ImagePullSecrets,
+		ImagePullSecrets: obj.Spec.ImagePullSecrets,
 		SecurityContext:  keeperPodSecurityContext(),
-		Affinity:         wandb.GetAffinity(spec.ManagedInfraSpec),
-		Tolerations:      *wandb.GetTolerations(spec.ManagedInfraSpec),
+		Affinity:         spec.Affinity,
+		Tolerations:      ptr.Deref(spec.Tolerations, nil),
 		Volumes: []corev1.Volume{
 			{
 				Name: keeperLogVolumeName,
@@ -73,7 +71,7 @@ func ToKeeperVendorSpec(
 		Containers: []corev1.Container{
 			{
 				Name:            keeperContainerName,
-				Image:           KeeperImage(mfst.ClickhouseKeeper["default"].Images["keeper"], wandb.Spec.Global.ImageRegistry),
+				Image:           obj.Spec.Images["keeper"],
 				SecurityContext: keeperContainerSecurityContext(),
 				VolumeMounts: []corev1.VolumeMount{
 					{Name: keeperLogVolumeName, MountPath: keeperLogMountPath},
@@ -122,8 +120,11 @@ func ToKeeperVendorSpec(
 				},
 				VolumeClaimTemplates: []chiv1.VolumeClaimTemplate{
 					{
-						Name:       volumeTemplateName,
-						ObjectMeta: metav1.ObjectMeta{Labels: labels},
+						// A terminating Keeper can briefly recreate its StatefulSet.
+						// Preserve the claim UID until the instance finishes teardown.
+						StorageManagement: chiv1.StorageManagement{PVCReclaimPolicy: chiv1.PVCReclaimPolicyRetain},
+						Name:              volumeTemplateName,
+						ObjectMeta:        metav1.ObjectMeta{Labels: labels},
 						Spec: corev1.PersistentVolumeClaimSpec{
 							AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 							Resources: corev1.VolumeResourceRequirements{
@@ -136,17 +137,12 @@ func ToKeeperVendorSpec(
 		},
 	}
 
-	if err := ctrl.SetControllerReference(wandb, chk, scheme); err != nil {
+	if err := ctrl.SetControllerReference(obj, chk, scheme); err != nil {
 		log.Error("failed to set owner reference on CHK CR", logx.ErrAttr(err))
 		return nil, fmt.Errorf("failed to set owner reference: %w", err)
 	}
 
 	return chk, nil
-}
-
-// BuildWandbKeeperLabels returns the standard W&B labels for Keeper resources.
-func BuildWandbKeeperLabels(wandb *apiv2.WeightsAndBiases) map[string]string {
-	return common.BuildWandbLabels(wandb, KeeperModuleName)
 }
 
 func keeperPodSecurityContext() *corev1.PodSecurityContext {

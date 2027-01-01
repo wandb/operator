@@ -42,6 +42,10 @@ type ConnInfo struct {
 	SecretKeyRef corev1.SecretKeySelector
 }
 
+func (c ConnInfo) NativeS3() bool {
+	return c.Provider == apiv2.ObjectStoreProviderS3 && c.Endpoint == ""
+}
+
 // HasStaticCredentials reports whether explicit keys were provided; when false, credentials come from ambient identity (IAM role / workload identity).
 func (c ConnInfo) HasStaticCredentials() bool {
 	return c.AccessKey != "" && c.SecretKey != ""

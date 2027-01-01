@@ -10,7 +10,6 @@ import (
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/pkg/utils"
-	"github.com/wandb/operator/pkg/wandb/manifest"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,19 +24,61 @@ var _ = Describe("Moco MySQL specs", func() {
 		utils.SetOpenShiftMode(false)
 	})
 
+	It("uses the final image, pull Secrets and installation labels with the instance as controller", func() {
+		db := mocoInstance()
+		db.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "registry-creds"}}
+		cluster, cm, err := ToMocoMySQLClusterSpec(db, mocoScheme())
+		Expect(err).NotTo(HaveOccurred())
+		pod := cluster.Spec.PodTemplate.Spec
+		Expect(*pod.Containers[0].Image).To(Equal(db.Spec.Images["mysql"]))
+		Expect(pod.ImagePullSecrets).To(HaveLen(1))
+		Expect(*pod.ImagePullSecrets[0].Name).To(Equal("registry-creds"))
+		for _, obj := range []metav1.Object{cluster, cm} {
+			Expect(obj.GetNamespace()).To(Equal(db.Namespace))
+			Expect(obj.GetLabels()).To(Equal(map[string]string{
+				common.WandbNameLabel:      "team",
+				common.WandbNamespaceLabel: "ml",
+				common.WandbComponentLabel: "moco",
+			}))
+			Expect(obj.GetOwnerReferences()).To(HaveLen(1))
+			Expect(metav1.IsControlledBy(obj, db)).To(BeTrue())
+			Expect(metav1.GetControllerOf(obj).Kind).To(Equal("MySQLInstance"))
+		}
+	})
+
+	It("rejects unresolved managed inputs", func() {
+		db := mocoInstance()
+		db.Spec.Images = nil
+		_, _, err := ToMocoMySQLClusterSpec(db, mocoScheme())
+		Expect(err).To(HaveOccurred())
+	})
+
+	It("keeps the existing connection Secret under the MySQL controller", func() {
+		ctx := context.Background()
+		db := mocoInstance()
+		cluster, _, err := ToMocoMySQLClusterSpec(db, mocoScheme())
+		Expect(err).NotTo(HaveOccurred())
+		creds := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: "moco-" + db.Name},
+			Data:       map[string][]byte{"WRITABLE_PASSWORD": []byte("updated")},
+		}
+		key := types.NamespacedName{Namespace: db.Namespace, Name: db.Name + "-connection"}
+		original := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name, UID: "secret-uid", OwnerReferences: []metav1.OwnerReference{{
+			Kind: "MySQLInstance", APIVersion: apiv2.GroupVersion.String(), Name: db.Name, UID: db.UID,
+		}}}}
+		cl := fake.NewClientBuilder().WithScheme(mocoScheme()).WithObjects(db, cluster, creds, original).Build()
+		_, conn := ReadState(ctx, cl, db)
+		Expect(conn).NotTo(BeNil())
+		Expect(conn.Name).To(Equal(key.Name))
+		secret := &corev1.Secret{}
+		Expect(cl.Get(ctx, key, secret)).To(Succeed())
+		Expect(secret.UID).To(Equal(original.UID))
+		Expect(secret.OwnerReferences).To(HaveLen(1))
+		Expect(metav1.IsControlledBy(secret, db)).To(BeTrue())
+	})
+
 	It("renders hardened pod and container security settings", func() {
-		cluster, _, err := ToMocoMySQLClusterSpec(
-			context.Background(),
-			apiv2.ManagedMysqlSpec{
-				Name:        "mysql",
-				Namespace:   "wandb",
-				Replicas:    3,
-				StorageSize: "10Gi",
-			},
-			mocoWandb(),
-			mocoScheme(),
-			manifest.Manifest{},
-		)
+		cluster, _, err := ToMocoMySQLClusterSpec(mocoInstance(), mocoScheme())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cluster).NotTo(BeNil())
 
@@ -64,18 +105,7 @@ var _ = Describe("Moco MySQL specs", func() {
 	It("omits fixed Moco IDs in OpenShift mode", func() {
 		utils.SetOpenShiftMode(true)
 
-		cluster, _, err := ToMocoMySQLClusterSpec(
-			context.Background(),
-			apiv2.ManagedMysqlSpec{
-				Name:        "mysql",
-				Namespace:   "wandb",
-				Replicas:    3,
-				StorageSize: "10Gi",
-			},
-			mocoWandb(),
-			mocoScheme(),
-			manifest.Manifest{},
-		)
+		cluster, _, err := ToMocoMySQLClusterSpec(mocoInstance(), mocoScheme())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cluster).NotTo(BeNil())
 
@@ -88,44 +118,20 @@ var _ = Describe("Moco MySQL specs", func() {
 	})
 
 	It("enables local_infile for LOAD DATA LOCAL INFILE bulk writes", func() {
-		_, cm, err := ToMocoMySQLClusterSpec(
-			context.Background(),
-			apiv2.ManagedMysqlSpec{
-				Name: "mysql", Namespace: "wandb", Replicas: 3, StorageSize: "10Gi",
-			},
-			mocoWandb(),
-			mocoScheme(),
-			manifest.Manifest{},
-		)
+		_, cm, err := ToMocoMySQLClusterSpec(mocoInstance(), mocoScheme())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cm.Data).To(HaveKeyWithValue("local_infile", "ON"))
 	})
 
 	It("sets mysqld_exporter collectors only when telemetry is enabled", func() {
 		// A non-empty Collectors list is what makes Moco inject the mysqld_exporter sidecar.
-		enabled, _, err := ToMocoMySQLClusterSpec(
-			context.Background(),
-			apiv2.ManagedMysqlSpec{
-				Name: "mysql", Namespace: "wandb", Replicas: 3, StorageSize: "10Gi",
-				Telemetry: apiv2.Telemetry{Enabled: true},
-			},
-			mocoWandb(),
-			mocoScheme(),
-			manifest.Manifest{},
-		)
+		db := mocoInstance()
+		db.Spec.Managed.Telemetry.Enabled = true
+		enabled, _, err := ToMocoMySQLClusterSpec(db, mocoScheme())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(enabled.Spec.Collectors).NotTo(BeEmpty())
 
-		disabled, _, err := ToMocoMySQLClusterSpec(
-			context.Background(),
-			apiv2.ManagedMysqlSpec{
-				Name: "mysql", Namespace: "wandb", Replicas: 3, StorageSize: "10Gi",
-				Telemetry: apiv2.Telemetry{Enabled: false},
-			},
-			mocoWandb(),
-			mocoScheme(),
-			manifest.Manifest{},
-		)
+		disabled, _, err := ToMocoMySQLClusterSpec(mocoInstance(), mocoScheme())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(disabled.Spec.Collectors).To(BeEmpty())
 	})
@@ -136,16 +142,12 @@ var _ = Describe("Moco MySQL specs", func() {
 			nn := types.NamespacedName{Name: "mysql", Namespace: "wandb"}
 			cl := fake.NewClientBuilder().WithScheme(mocoScheme()).Build()
 
-			desired, cm, err := ToMocoMySQLClusterSpec(
-				ctx,
-				apiv2.ManagedMysqlSpec{Name: "mysql", Namespace: "wandb", Replicas: replicas, StorageSize: "10Gi"},
-				mocoWandb(),
-				mocoScheme(),
-				manifest.Manifest{},
-			)
+			db := mocoInstance()
+			db.Spec.Managed.Replicas = replicas
+			desired, cm, err := ToMocoMySQLClusterSpec(db, mocoScheme())
 			Expect(err).NotTo(HaveOccurred())
 
-			conditions := WriteState(ctx, cl, nn, desired, cm, nil)
+			conditions := WriteState(ctx, cl, db, desired, cm)
 
 			reconciled, found := lo.Find(conditions, func(c metav1.Condition) bool {
 				return c.Type == common.ReconciledType
@@ -162,34 +164,6 @@ var _ = Describe("Moco MySQL specs", func() {
 		Entry("zero / unset", int32(0)),
 	)
 
-	It("stamps wandb labels onto Moco's data PVCs", func() {
-		ctx := context.Background()
-		wandbLabels := map[string]string{"app.kubernetes.io/managed-by": "wandb"}
-
-		// Moco names PVCs "<dataVolumeName>-<PrefixedName()>-<ordinal>".
-		mocoPVC := &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{Name: "mysql-data-moco-mysql-0", Namespace: "wandb"},
-		}
-		// A PVC matching the old (pre-Moco) "datadir-" name must NOT be matched.
-		legacyPVC := &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{Name: "datadir-mysql-0", Namespace: "wandb"},
-		}
-		cl := fake.NewClientBuilder().
-			WithScheme(mocoScheme()).
-			WithObjects(mocoPVC, legacyPVC).
-			Build()
-
-		Expect(ensurePVCLabels(ctx, cl, "wandb", "mysql", wandbLabels)).To(Succeed())
-
-		got := &corev1.PersistentVolumeClaim{}
-		Expect(cl.Get(ctx, types.NamespacedName{Name: "mysql-data-moco-mysql-0", Namespace: "wandb"}, got)).To(Succeed())
-		Expect(got.Labels).To(HaveKeyWithValue("app.kubernetes.io/managed-by", "wandb"))
-
-		legacy := &corev1.PersistentVolumeClaim{}
-		Expect(cl.Get(ctx, types.NamespacedName{Name: "datadir-mysql-0", Namespace: "wandb"}, legacy)).To(Succeed())
-		Expect(legacy.Labels).NotTo(HaveKey("app.kubernetes.io/managed-by"))
-	})
-
 	It("backstops a scale-down the webhook can't see, leaving the cluster untouched", func() {
 		ctx := context.Background()
 		nn := types.NamespacedName{Name: "mysql", Namespace: "wandb"}
@@ -200,16 +174,12 @@ var _ = Describe("Moco MySQL specs", func() {
 		}
 		cl := fake.NewClientBuilder().WithScheme(mocoScheme()).WithObjects(existing).Build()
 
-		desired, cm, err := ToMocoMySQLClusterSpec(
-			ctx,
-			apiv2.ManagedMysqlSpec{Name: "mysql", Namespace: "wandb", Replicas: 1, StorageSize: "10Gi"},
-			mocoWandb(),
-			mocoScheme(),
-			manifest.Manifest{},
-		)
+		db := mocoInstance()
+		db.Spec.Managed.Replicas = 1
+		desired, cm, err := ToMocoMySQLClusterSpec(db, mocoScheme())
 		Expect(err).NotTo(HaveOccurred())
 
-		conditions := WriteState(ctx, cl, nn, desired, cm, nil)
+		conditions := WriteState(ctx, cl, db, desired, cm)
 
 		reconciled, found := lo.Find(conditions, func(c metav1.Condition) bool {
 			return c.Type == common.ReconciledType
@@ -233,15 +203,16 @@ func mocoScheme() *runtime.Scheme {
 	return scheme
 }
 
-func mocoWandb() *apiv2.WeightsAndBiases {
-	return &apiv2.WeightsAndBiases{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: apiv2.GroupVersion.String(),
-			Kind:       "WeightsAndBiases",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "wandb",
-			Namespace: "wandb",
+func mocoInstance() *apiv2.MySQLInstance {
+	return &apiv2.MySQLInstance{
+		ObjectMeta: metav1.ObjectMeta{Name: "mysql", Namespace: "wandb", UID: "db-uid"},
+		Spec: apiv2.MySQLInstanceSpec{
+			InstanceInputs: apiv2.InstanceInputs{
+				Installation:          "team",
+				InstallationNamespace: "ml",
+				Images:                map[string]string{"mysql": "registry.test/moco/mysql:8.4"},
+			},
+			Managed: &apiv2.ManagedMysqlSpec{Name: "mysql", Namespace: "wandb", Replicas: 3, StorageSize: "10Gi"},
 		},
 	}
 }

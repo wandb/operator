@@ -319,7 +319,6 @@ func main() {
 
 	if err = (&controller.WeightsAndBiasesReconciler{
 		IsAirgapped: airgapped,
-		Recorder:    mgr.GetEventRecorderFor("weightsandbiases"),
 		Client: ctrlclient.WithFieldOwner(
 			mgr.GetClient(),
 			controller.WeightsAndBiasesFieldManager,
@@ -331,6 +330,31 @@ func main() {
 		TelemetryConfigRef: telemetryConfigRef,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "WeightsAndBiases")
+		os.Exit(1)
+	}
+
+	if err = controller.SetupStorageIndex(mgr); err != nil {
+		setupLog.Error(err, "unable to index instance storage")
+		os.Exit(1)
+	}
+	if err = (&controller.MySQLInstanceReconciler{}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "MySQLInstance")
+		os.Exit(1)
+	}
+	if err = (&controller.ObjectStoreInstanceReconciler{}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "ObjectStoreInstance")
+		os.Exit(1)
+	}
+	if err = (&controller.ClickHouseInstanceReconciler{}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "ClickHouseInstance")
+		os.Exit(1)
+	}
+	if err = (&controller.BufstreamInstanceReconciler{}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "BufstreamInstance")
+		os.Exit(1)
+	}
+	if err = (&controller.RedisInstanceReconciler{}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "RedisInstance")
 		os.Exit(1)
 	}
 
@@ -367,11 +391,16 @@ func main() {
 			setupLog.Error(err, "unable to create webhook", "webhook", "Application")
 			os.Exit(1)
 		}
-	}
-
-	if enableWebhooks && enableV2 {
 		if err := webhookv2.SetupWeightsAndBiasesWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create webhook", "webhook", "WeightsAndBiases")
+			os.Exit(1)
+		}
+		if err := webhookv2.SetupInstanceWebhookWithManager(mgr, os.Getenv("POD_NAMESPACE"), os.Getenv("POD_SERVICE_ACCOUNT")); err != nil {
+			setupLog.Error(err, "unable to create webhook", "webhook", "Infrastructure instances")
+			os.Exit(1)
+		}
+		if err := mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker()); err != nil {
+			setupLog.Error(err, "unable to set up webhook ready check")
 			os.Exit(1)
 		}
 	}

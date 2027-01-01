@@ -4,6 +4,12 @@ kind: ClusterRole
 metadata:
   name: {{ .Release.Name }}-redis
 rules:
+  - apiGroups: ["apps.wandb.com"]
+    resources: ["redisinstances"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+  - apiGroups: ["apps.wandb.com"]
+    resources: ["redisinstances/status", "redisinstances/finalizers"]
+    verbs: ["get", "patch", "update"]
   - apiGroups:
       - redis.redis.opstreelabs.in
     resources:

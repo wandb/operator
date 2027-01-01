@@ -33,8 +33,7 @@ import (
 
 var logger = ctrl.Log.WithName("weightsandbiases-conversion")
 
-// Round-trip annotations stashed on v2 so ConvertFrom can reproduce the
-// original v1 chart/values across apiserver-internal v2 → v1 → v2 bounces.
+// Preserve the source chart and values for migration and legacy resource adoption.
 const (
 	// V1ChartAnnotation stores the original v1 chart configuration on a converted v2 resource.
 	V1ChartAnnotation = "legacy.operator.wandb.com/v1-chart"
@@ -111,8 +110,8 @@ func (src *WeightsAndBiases) ConvertTo(dstRaw conversion.Hub) error {
 	return stashV1Source(src, dst)
 }
 
-// ConvertFrom restores the raw v1 chart/values from the annotations stashed
-// by ConvertTo so apiserver's v2 → v1 → v2 admission bounces are lossless.
+// ConvertFrom preserves the conversion contract for legacy objects. The v1
+// endpoint is disabled, and native v2 resources have no original Helm values.
 func (dst *WeightsAndBiases) ConvertFrom(srcRaw conversion.Hub) error {
 	src := srcRaw.(*appsv2.WeightsAndBiases)
 	logger.Info("ConvertFrom: Converting WeightsAndBiases from Hub version v2 to Spoke version v1",

@@ -11,6 +11,7 @@ import (
 	"github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
 	chtypes "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/common/types"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -33,18 +34,17 @@ const (
 	storageConfigKey = "storage_configuration"
 )
 
-// ResolveObjectStorage resolves the connection and builds the S3 endpoint.
+// Use the exact Secret version whose owner and UID were verified before rendering.
 func ResolveObjectStorage(
 	ctx context.Context,
-	cl client.Client,
 	spec *apiv2.ManagedClickHouseSpec,
-	conn *apiv2.ObjectStoreConnection,
+	secret *corev1.Secret,
 ) (*objectstore.ConnInfo, string, error) {
 	if spec == nil {
 		return nil, "", nil
 	}
 
-	ci, err := objectstore.Resolve(ctx, cl, spec.Namespace, conn)
+	ci, err := objectstore.ResolveSecret(ctx, secret)
 	if err != nil {
 		return nil, "", err
 	}
@@ -52,7 +52,7 @@ func ResolveObjectStorage(
 		return nil, "", fmt.Errorf("object store connection has no bucket reference")
 	}
 
-	endpoint, err := buildEndpoint(ci, objectStoragePrefix(spec))
+	endpoint, err := buildEndpoint(ci, ObjectStoragePrefix(spec))
 	if err != nil {
 		return nil, "", err
 	}
@@ -60,8 +60,35 @@ func ResolveObjectStorage(
 	return &ci, endpoint, nil
 }
 
-// objectStoragePrefix returns the normalized in-bucket prefix for the spec.
-func objectStoragePrefix(spec *apiv2.ManagedClickHouseSpec) string {
+// CheckObjectStorage checks the persisted disk before copying credentials. The
+// local metadata still refers to the original objects if a Secret changes.
+func CheckObjectStorage(ctx context.Context, reader client.Reader, obj *apiv2.ClickHouseInstance, source *corev1.Secret) error {
+	key := CreateNsNameBuilder(client.ObjectKeyFromObject(obj)).InstallationNsName()
+	current := &v1.ClickHouseInstallation{}
+	if err := reader.Get(ctx, key, current); err != nil {
+		if apierrors.IsNotFound(err) && obj.Status.Resources[ResourceTypeName+"/"+key.Name] == "" {
+			return nil
+		}
+		return fmt.Errorf("cannot verify ClickHouse object storage: %w", err)
+	}
+	_, endpoint, err := ResolveObjectStorage(ctx, obj.Spec.Managed, source)
+	if err != nil {
+		return err
+	}
+	cfg := current.Spec.Configuration
+	if cfg == nil || cfg.Settings == nil {
+		return fmt.Errorf("cannot verify ClickHouse object storage without the existing disk settings")
+	}
+	_, previous := objectstore.SplitScheme(cfg.Settings.Get(diskKey(s3DiskName)("endpoint")).ScalarString())
+	_, desired := objectstore.SplitScheme(endpoint)
+	if previous == "" || previous != desired {
+		return fmt.Errorf("the ClickHouse object store location is immutable and must match the existing S3 disk")
+	}
+	return nil
+}
+
+// ObjectStoragePrefix returns the normalized in-bucket prefix for the spec.
+func ObjectStoragePrefix(spec *apiv2.ManagedClickHouseSpec) string {
 	return normalizePrefix(spec.ObjectStorage.Prefix)
 }
 
@@ -82,7 +109,7 @@ func buildEndpoint(ci objectstore.ConnInfo, prefix string) (string, error) {
 		return fmt.Sprintf("%s/%s/%s", base, ci.Bucket, prefix), nil
 	}
 
-	if ci.Region == "" {
+	if strings.TrimSpace(ci.Region) == "" {
 		return "", fmt.Errorf("object store has no Host and no Region; cannot derive an S3 endpoint")
 	}
 	return fmt.Sprintf("https://%s.s3.%s.amazonaws.com/%s", ci.Bucket, ci.Region, prefix), nil

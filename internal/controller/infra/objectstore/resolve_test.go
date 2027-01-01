@@ -158,3 +158,44 @@ func TestResolve_MissingTlsDefaultsFalse(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, info.TlsEnabled)
 }
+
+func TestResolveSecret(t *testing.T) {
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "store-copy", Namespace: "consumer"},
+		Data: map[string][]byte{
+			"Bucket": []byte(" db "), "Host": []byte("store.local"),
+			"AccessKey": []byte("access"), "SecretKey": []byte("secret"),
+		},
+	}
+	info, err := ResolveSecret(t.Context(), secret)
+	require.NoError(t, err)
+	require.Equal(t, apiv2.ObjectStoreProviderS3, info.Provider)
+	require.True(t, info.ForcePathStyle)
+	require.Equal(t, "db", info.Bucket)
+	require.Equal(t, "secret", info.SecretKey)
+	require.Equal(t, secret.Name, info.AccessKeyRef.Name)
+	require.Equal(t, secret.Name, info.SecretKeyRef.Name)
+	require.Equal(t, "SecretKey", info.SecretKeyRef.Key)
+
+	secret.Data["ForcePathStyle"] = []byte("false")
+	info, err = ResolveSecret(t.Context(), secret)
+	require.NoError(t, err)
+	require.False(t, info.ForcePathStyle)
+
+	delete(secret.Data, "SecretKey")
+	_, err = ResolveSecret(t.Context(), secret)
+	require.ErrorContains(t, err, "configured together")
+	delete(secret.Data, "AccessKey")
+	delete(secret.Data, "Host")
+	delete(secret.Data, "ForcePathStyle")
+	info, err = ResolveSecret(t.Context(), secret)
+	require.NoError(t, err)
+	require.Empty(t, info.AccessKeyRef)
+	require.False(t, info.ForcePathStyle)
+
+	delete(secret.Data, "Bucket")
+	_, err = ResolveSecret(t.Context(), secret)
+	require.ErrorContains(t, err, "no bucket")
+	_, err = ResolveSecret(t.Context(), nil)
+	require.ErrorContains(t, err, "unavailable")
+}

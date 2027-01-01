@@ -7,15 +7,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func IsDetached(obj client.Object, ownerUID types.UID) bool {
-	for _, ref := range obj.GetOwnerReferences() {
-		if ref.UID == ownerUID {
-			return false
-		}
-	}
-	return true
-}
-
 func RemoveOwnerReference(obj client.Object, ownerUID types.UID) {
 	newRefs := utils.FilterFunc(obj.GetOwnerReferences(), func(ref metav1.OwnerReference) bool {
 		return ref.UID != ownerUID

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"maps"
 	"reflect"
+	"slices"
 
 	"github.com/wandb/operator/internal/logx"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -201,7 +202,12 @@ func prepareResourceUpdate(desired, actual client.Object) {
 
 	ownerReferences := append([]metav1.OwnerReference(nil), actual.GetOwnerReferences()...)
 	for _, desiredRef := range desired.GetOwnerReferences() {
-		if !ownerReferencesContain(ownerReferences, []metav1.OwnerReference{desiredRef}) {
+		// Kubernetes keys this list by UID. A change to controller or
+		// blockOwnerDeletion updates the same owner during beta adoption.
+		idx := slices.IndexFunc(ownerReferences, func(ref metav1.OwnerReference) bool { return ref.UID == desiredRef.UID })
+		if idx >= 0 {
+			ownerReferences[idx] = desiredRef
+		} else {
 			ownerReferences = append(ownerReferences, desiredRef)
 		}
 	}

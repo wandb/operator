@@ -56,6 +56,36 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
+      path: /validate-instance
+  failurePolicy: Fail
+  name: instance.apps.wandb.com
+  rules:
+  - apiGroups:
+    - apps.wandb.com
+    apiVersions:
+    - v2
+    operations:
+    - CREATE
+    - UPDATE
+    - DELETE
+    resources:
+    - mysqlinstances
+    - mysqlinstances/status
+    - redisinstances
+    - redisinstances/status
+    - objectstoreinstances
+    - objectstoreinstances/status
+    - clickhouseinstances
+    - clickhouseinstances/status
+    - bufstreaminstances
+    - bufstreaminstances/status
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
       path: /validate-apps-wandb-com-v2-application
   failurePolicy: Fail
   name: vapplication-v2.kb.io

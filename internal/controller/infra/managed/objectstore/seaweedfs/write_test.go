@@ -50,7 +50,7 @@ var _ = Describe("SeaweedFS WriteState", func() {
 		ctx = context.Background()
 		wandb = seaweedWandb()
 		var err error
-		desired, err = ToObjectStoreVendorSpec(ctx, wandb, wandb.Spec.ObjectStore[apiv2.DefaultInstanceName].ManagedObjectStore, writeScheme(), manifest.Manifest{})
+		desired, err = ToObjectStoreVendorSpec(ctx, storeFixture(wandb, manifest.Manifest{}), writeScheme())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(desired).NotTo(BeNil())
 		envCfg = SeaweedS3Config{AccessKey: "admin"}
@@ -103,7 +103,7 @@ var _ = Describe("SeaweedFS WriteState", func() {
 			metav1.Condition{Type: SeaweedReportedReadyType, Status: metav1.ConditionTrue},
 			metav1.Condition{Type: SeaweedWritableType, Status: metav1.ConditionTrue},
 			metav1.Condition{Type: SeaweedS3ReachableType, Status: metav1.ConditionTrue})
-		status, _, _ := ComputeStatus(ctx, true, nil, conds, conn, 1)
+		status, _, _ := ComputeStatus(ctx, true, nil, conds, 1)
 		Expect(status.Ready).To(BeFalse())
 		Expect(status.State).To(Equal(common.PendingState))
 	})

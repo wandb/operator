@@ -8,7 +8,59 @@ import (
 	"github.com/wandb/operator/internal/controller/infra/objectstore"
 	"github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+var _ = Describe("ClickHouse object storage binding", func() {
+	It("pins the disk endpoint while allowing credential rotation, TLS and resizing", func(ctx SpecContext) {
+		obj := clickHouseInstance()
+		scheme := clickHouseScheme()
+		chi, err := ToClickHouseVendorSpec(ctx, obj, scheme, testObjectStorageConn(), testObjectStorageEndpoint, true)
+		Expect(err).NotTo(HaveOccurred())
+		reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(chi).Build()
+		source := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "connection", Namespace: "data"}, Data: map[string][]byte{
+			"Host": []byte("seaweedfs.wandb.svc.cluster.local"), "Port": []byte("80"), "Bucket": []byte("bucket"),
+			"AccessKey": []byte("new-access"), "SecretKey": []byte("rotated"), "TlsEnabled": []byte("true"),
+		}}
+		obj.Spec.Managed.StorageSize = "20Gi"
+		obj.Spec.Managed.ObjectStorage.Prefix = "/clickhouse/"
+		Expect(CheckObjectStorage(ctx, reader, obj, source)).To(Succeed())
+		for _, key := range []string{"Host", "Port", "Bucket"} {
+			changed := source.DeepCopy()
+			changed.Data[key] = []byte("other")
+			Expect(CheckObjectStorage(ctx, reader, obj, changed)).To(MatchError(ContainSubstring("immutable")))
+		}
+		obj.Spec.Managed.ObjectStorage.Prefix = "other"
+		Expect(CheckObjectStorage(ctx, reader, obj, source)).To(MatchError(ContainSubstring("immutable")))
+	})
+
+	It("only accepts a missing installation on initial provisioning", func(ctx SpecContext) {
+		obj := clickHouseInstance()
+		reader := fake.NewClientBuilder().WithScheme(clickHouseScheme()).Build()
+		Expect(CheckObjectStorage(ctx, reader, obj, nil)).To(Succeed())
+		obj.Status.Resources = map[string]types.UID{ResourceTypeName + "/" + obj.Name: "recorded"}
+		Expect(CheckObjectStorage(ctx, reader, obj, nil)).To(MatchError(ContainSubstring("cannot verify")))
+	})
+
+	It("rejects a different AWS region or missing disk endpoint", func(ctx SpecContext) {
+		obj := clickHouseInstance()
+		scheme := clickHouseScheme()
+		chi, err := ToClickHouseVendorSpec(ctx, obj, scheme, testObjectStorageConn(), "https://bucket.s3.us-east-1.amazonaws.com/clickhouse/", false)
+		Expect(err).NotTo(HaveOccurred())
+		reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(chi).Build()
+		source := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "connection"}, Data: map[string][]byte{
+			"Bucket": []byte("bucket"), "Region": []byte("us-west-2"),
+		}}
+		Expect(CheckObjectStorage(ctx, reader, obj, source)).To(MatchError(ContainSubstring("immutable")))
+		source.Data["Region"] = []byte("us-east-1")
+		Expect(CheckObjectStorage(ctx, reader, obj, source)).To(Succeed())
+		chi.Spec.Configuration.Settings = v1.NewSettings()
+		reader = fake.NewClientBuilder().WithScheme(scheme).WithObjects(chi).Build()
+		Expect(CheckObjectStorage(ctx, reader, obj, source)).To(HaveOccurred())
+	})
+})
 
 var _ = Describe("Object storage endpoint", func() {
 	It("uses the scheme reported by the connection for a custom host", func() {

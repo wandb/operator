@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	apiv2 "github.com/wandb/operator/api/v2"
-	"github.com/wandb/operator/internal/controller/common"
 	"github.com/wandb/operator/internal/logx"
 	"github.com/wandb/operator/pkg/utils"
 	rediscommon "github.com/wandb/operator/pkg/vendored/redis-operator/common/v1beta2"
@@ -13,6 +12,7 @@ import (
 	redisreplicationv1beta2 "github.com/wandb/operator/pkg/vendored/redis-operator/redisreplication/v1beta2"
 	redissentinelv1beta2 "github.com/wandb/operator/pkg/vendored/redis-operator/redissentinel/v1beta2"
 	"github.com/wandb/operator/pkg/wandb/manifest"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,6 +24,8 @@ import (
 
 const (
 	RedisModuleName = "redis"
+	sentinelCount   = 3
+	replicaCount    = 3
 )
 
 const (
@@ -77,14 +79,27 @@ const (
 	redisCapabilityAll corev1.Capability = "ALL"
 )
 
-// pullSecretsPtr adapts global.imagePullSecrets to the redis CRD's pointer field,
-// returning nil when none are configured.
-func pullSecretsPtr(wandb *apiv2.WeightsAndBiases) *[]corev1.LocalObjectReference {
-	if len(wandb.Spec.Global.ImagePullSecrets) == 0 {
+func ResolveImages(images map[string]manifest.ImageRef, registry string) map[string]string {
+	return map[string]string{
+		"standalone":  RedisStandaloneImage(images["standalone"], registry),
+		"replication": RedisReplicationImage(images["replication"], registry),
+		"sentinel":    RedisSentinelImage(images["sentinel"], registry),
+		"exporter":    DefaultRedisExporterImage(images["exporter"], registry),
+	}
+}
+
+func pullSecretsPtr(instance *apiv2.RedisInstance) *[]corev1.LocalObjectReference {
+	if len(instance.Spec.ImagePullSecrets) == 0 {
 		return nil
 	}
-	secrets := wandb.Spec.Global.ImagePullSecrets
-	return &secrets
+	return &instance.Spec.ImagePullSecrets
+}
+
+func ClaimRetention() *appsv1.StatefulSetPersistentVolumeClaimRetentionPolicy {
+	return &appsv1.StatefulSetPersistentVolumeClaimRetentionPolicy{
+		WhenDeleted: appsv1.RetainPersistentVolumeClaimRetentionPolicyType,
+		WhenScaled:  appsv1.RetainPersistentVolumeClaimRetentionPolicyType,
+	}
 }
 
 func redisPodSecurityContext() *corev1.PodSecurityContext {
@@ -170,7 +185,7 @@ func redisRuntimeDefaultSeccompProfile() *corev1.SeccompProfile {
 
 // createRedisExporterConfig creates a RedisExporter configuration if telemetry is enabled.
 // Returns nil if telemetry is disabled.
-func createRedisExporterConfig(telemetry apiv2.Telemetry, img manifest.ImageRef, wandb *apiv2.WeightsAndBiases) *rediscommon.RedisExporter {
+func createRedisExporterConfig(telemetry apiv2.Telemetry, image string) *rediscommon.RedisExporter {
 	if !telemetry.Enabled {
 		return nil
 	}
@@ -179,23 +194,19 @@ func createRedisExporterConfig(telemetry apiv2.Telemetry, img manifest.ImageRef,
 	return &rediscommon.RedisExporter{
 		Enabled:         true,
 		Port:            &port,
-		Image:           DefaultRedisExporterImage(img, wandb.Spec.Global.ImageRegistry),
+		Image:           image,
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		SecurityContext: redisContainerSecurityContext(),
 	}
 }
 
-// ToRedisStandaloneVendorSpec converts a RedisSpec to a Redis standalone CR.
-// This function creates a standalone Redis instance (no HA, no sentinel).
-// Returns an error if sentinel is enabled in the spec.
 func ToRedisStandaloneVendorSpec(
 	ctx context.Context,
-	wandb *apiv2.WeightsAndBiases,
-	spec *apiv2.ManagedRedisSpec,
+	instance *apiv2.RedisInstance,
 	scheme *runtime.Scheme,
-	mfst manifest.Manifest,
 ) (*redisv1beta2.Redis, error) {
 	_, log := logx.WithSlog(ctx, logx.Redis)
+	spec := instance.Spec.Managed
 	if spec == nil {
 		return nil, nil
 	}
@@ -220,20 +231,22 @@ func ToRedisStandaloneVendorSpec(
 		},
 		Spec: redisv1beta2.RedisSpec{
 			KubernetesConfig: rediscommon.KubernetesConfig{
-				Image:            RedisStandaloneImage(mfst.Redis["default"].Images["standalone"], wandb.Spec.Global.ImageRegistry),
-				ImagePullPolicy:  corev1.PullIfNotPresent,
-				ImagePullSecrets: pullSecretsPtr(wandb),
-				Resources:        &corev1.ResourceRequirements{},
+				Image:                                instance.Spec.Images["standalone"],
+				PersistentVolumeClaimRetentionPolicy: ClaimRetention(),
+				ImagePullPolicy:                      corev1.PullIfNotPresent,
+				ImagePullSecrets:                     pullSecretsPtr(instance),
+				Resources:                            &corev1.ResourceRequirements{},
 			},
-			Affinity:           wandb.GetAffinity(spec.ManagedInfraSpec),
+			Affinity:           spec.Affinity,
 			PodSecurityContext: redisPodSecurityContext(),
 			SecurityContext:    redisContainerSecurityContext(),
-			InitContainer:      redisConfigInitContainer(RedisStandaloneImage(mfst.Redis["default"].Images["standalone"], wandb.Spec.Global.ImageRegistry)),
-			Tolerations:        wandb.GetTolerations(spec.ManagedInfraSpec),
+			InitContainer:      redisConfigInitContainer(instance.Spec.Images["standalone"]),
+			Tolerations:        spec.Tolerations,
 			Storage: &rediscommon.Storage{
+				// The instance controller checks claim UIDs before an explicit purge.
+				KeepAfterDelete: true,
 				VolumeClaimTemplate: corev1.PersistentVolumeClaim{
-					// The upstream CRD does not admit template metadata labels.
-					// WriteState labels live PVCs; purge also discovers unlabeled claims.
+
 					Spec: corev1.PersistentVolumeClaimSpec{
 						AccessModes: []corev1.PersistentVolumeAccessMode{
 							corev1.ReadWriteOnce,
@@ -257,27 +270,23 @@ func ToRedisStandaloneVendorSpec(
 		}
 	}
 
-	if err := ctrl.SetControllerReference(wandb, redis, scheme); err != nil {
+	if err := ctrl.SetControllerReference(instance, redis, scheme); err != nil {
 		log.Error("failed to set owner reference on Redis CR", logx.ErrAttr(err))
 		return nil, fmt.Errorf("failed to set owner reference: %w", err)
 	}
 
-	redis.Spec.RedisExporter = createRedisExporterConfig(spec.Telemetry, mfst.Redis["default"].Images["exporter"], wandb)
+	redis.Spec.RedisExporter = createRedisExporterConfig(spec.Telemetry, instance.Spec.Images["exporter"])
 
 	return redis, nil
 }
 
-// ToRedisSentinelVendorSpec converts a RedisSpec to a RedisSentinel CR.
-// This function creates a Redis Sentinel for HA configuration.
-// Returns an error if sentinel is not enabled in the spec.
 func ToRedisSentinelVendorSpec(
 	ctx context.Context,
-	wandb *apiv2.WeightsAndBiases,
-	spec *apiv2.ManagedRedisSpec,
+	instance *apiv2.RedisInstance,
 	scheme *runtime.Scheme,
-	mfst manifest.Manifest,
 ) (*redissentinelv1beta2.RedisSentinel, error) {
 	_, log := logx.WithSlog(ctx, logx.Redis)
+	spec := instance.Spec.Managed
 	if spec == nil {
 		return nil, nil
 	}
@@ -289,9 +298,6 @@ func ToRedisSentinelVendorSpec(
 	nsnBuilder := CreateNsNameBuilder(types.NamespacedName{
 		Namespace: spec.Namespace, Name: spec.Name,
 	})
-
-	// TODO I dont think we want to default this at all?
-	sentinelCount := int32(3)
 
 	// Get master name from config or use default
 	masterName := DefaultSentinelGroup
@@ -305,23 +311,28 @@ func ToRedisSentinelVendorSpec(
 			Namespace: nsnBuilder.Namespace(),
 		},
 		Spec: redissentinelv1beta2.RedisSentinelSpec{
-			Size: &sentinelCount,
+			Size: ptr.To(int32(sentinelCount)),
 			KubernetesConfig: rediscommon.KubernetesConfig{
-				Image:            RedisSentinelImage(mfst.Redis["default"].Images["sentinel"], wandb.Spec.Global.ImageRegistry),
+				Image:            instance.Spec.Images["sentinel"],
 				ImagePullPolicy:  corev1.PullIfNotPresent,
-				ImagePullSecrets: pullSecretsPtr(wandb),
+				ImagePullSecrets: pullSecretsPtr(instance),
 				Resources:        &corev1.ResourceRequirements{},
 			},
 			PodSecurityContext: redisPodSecurityContext(),
 			SecurityContext:    redisContainerSecurityContext(),
-			InitContainer:      redisConfigInitContainer(RedisSentinelImage(mfst.Redis["default"].Images["sentinel"], wandb.Spec.Global.ImageRegistry)),
-			Affinity:           wandb.GetAffinity(spec.ManagedInfraSpec),
-			Tolerations:        wandb.GetTolerations(spec.ManagedInfraSpec),
+			InitContainer:      redisConfigInitContainer(instance.Spec.Images["sentinel"]),
+			Affinity:           spec.Affinity,
+			Tolerations:        spec.Tolerations,
 			VolumeMount:        redisAdditionalVolumePtr(),
 			RedisSentinelConfig: &redissentinelv1beta2.RedisSentinelConfig{
 				RedisSentinelConfig: rediscommon.RedisSentinelConfig{
 					RedisReplicationName: nsnBuilder.ReplicationName(),
 					MasterGroupName:      masterName,
+					// Match the pinned CRD defaults so every watch event does not trigger a rewrite.
+					RedisPort: "6379", Quorum: "2", ParallelSyncs: "1",
+					FailoverTimeout: "180000", DownAfterMilliseconds: "30000",
+					// Monitor the stable pod DNS name across StatefulSet rollouts.
+					ResolveHostnames: "yes", AnnounceHostnames: "no",
 				},
 			},
 		},
@@ -336,28 +347,24 @@ func ToRedisSentinelVendorSpec(
 	}
 
 	// Set owner reference
-	if err := ctrl.SetControllerReference(wandb, sentinel, scheme); err != nil {
+	if err := ctrl.SetControllerReference(instance, sentinel, scheme); err != nil {
 		log.Error("failed to set owner reference on RedisSentinel CR", logx.ErrAttr(err))
 		return nil, fmt.Errorf("failed to set owner reference: %w", err)
 	}
 
 	// Add RedisExporter if telemetry is enabled
-	sentinel.Spec.RedisExporter = createRedisExporterConfig(spec.Telemetry, mfst.Redis["default"].Images["exporter"], wandb)
+	sentinel.Spec.RedisExporter = createRedisExporterConfig(spec.Telemetry, instance.Spec.Images["exporter"])
 
 	return sentinel, nil
 }
 
-// ToRedisReplicationVendorSpec converts a RedisSpec to a RedisReplication CR.
-// This function creates a Redis replication setup for HA configuration.
-// Returns an error if sentinel is not enabled in the spec.
 func ToRedisReplicationVendorSpec(
 	ctx context.Context,
-	wandb *apiv2.WeightsAndBiases,
-	spec *apiv2.ManagedRedisSpec,
+	instance *apiv2.RedisInstance,
 	scheme *runtime.Scheme,
-	mfst manifest.Manifest,
 ) (*redisreplicationv1beta2.RedisReplication, error) {
 	_, log := logx.WithSlog(ctx, logx.Redis)
+	spec := instance.Spec.Managed
 	if spec == nil {
 		return nil, nil
 	}
@@ -377,30 +384,30 @@ func ToRedisReplicationVendorSpec(
 		return nil, fmt.Errorf("invalid storage size %q: %w", spec.StorageSize, err)
 	}
 
-	// TODO I dont think we want to default this at all?
-	replicaCount := int32(3)
-
 	replication := &redisreplicationv1beta2.RedisReplication{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      nsnBuilder.ReplicationName(),
 			Namespace: nsnBuilder.Namespace(),
 		},
 		Spec: redisreplicationv1beta2.RedisReplicationSpec{
-			Size: &replicaCount,
+			Size: ptr.To(int32(replicaCount)),
 			KubernetesConfig: rediscommon.KubernetesConfig{
-				Image:            RedisReplicationImage(mfst.Redis["default"].Images["replication"], wandb.Spec.Global.ImageRegistry),
-				ImagePullPolicy:  corev1.PullIfNotPresent,
-				ImagePullSecrets: pullSecretsPtr(wandb),
-				Resources:        &corev1.ResourceRequirements{},
+				Image:                                instance.Spec.Images["replication"],
+				PersistentVolumeClaimRetentionPolicy: ClaimRetention(),
+				ImagePullPolicy:                      corev1.PullIfNotPresent,
+				ImagePullSecrets:                     pullSecretsPtr(instance),
+				Resources:                            &corev1.ResourceRequirements{},
 			},
 			PodSecurityContext: redisPodSecurityContext(),
 			SecurityContext:    redisContainerSecurityContext(),
-			InitContainer:      redisConfigInitContainer(RedisReplicationImage(mfst.Redis["default"].Images["replication"], wandb.Spec.Global.ImageRegistry)),
-			Affinity:           wandb.GetAffinity(spec.ManagedInfraSpec),
-			Tolerations:        wandb.GetTolerations(spec.ManagedInfraSpec),
+			InitContainer:      redisConfigInitContainer(instance.Spec.Images["replication"]),
+			Affinity:           spec.Affinity,
+			Tolerations:        spec.Tolerations,
 			Storage: &rediscommon.Storage{
+				// The instance controller checks claim UIDs before an explicit purge.
+				KeepAfterDelete: true,
 				VolumeClaimTemplate: corev1.PersistentVolumeClaim{
-					// Ownership labels are reconciled on the actual PVCs.
+
 					Spec: corev1.PersistentVolumeClaimSpec{
 						AccessModes: []corev1.PersistentVolumeAccessMode{
 							corev1.ReadWriteOnce,
@@ -426,21 +433,13 @@ func ToRedisReplicationVendorSpec(
 	}
 
 	// Set owner reference
-	if err := ctrl.SetControllerReference(wandb, replication, scheme); err != nil {
+	if err := ctrl.SetControllerReference(instance, replication, scheme); err != nil {
 		log.Error("failed to set owner reference on RedisReplication CR", logx.ErrAttr(err))
 		return nil, fmt.Errorf("failed to set owner reference: %w", err)
 	}
 
 	// Add RedisExporter if telemetry is enabled
-	replication.Spec.RedisExporter = createRedisExporterConfig(spec.Telemetry, mfst.Redis["default"].Images["exporter"], wandb)
+	replication.Spec.RedisExporter = createRedisExporterConfig(spec.Telemetry, instance.Spec.Images["exporter"])
 
 	return replication, nil
-}
-
-func BuildWandbRedisLabels(wandb *apiv2.WeightsAndBiases) map[string]string {
-	return common.BuildWandbLabels(wandb, RedisModuleName)
-}
-
-func ToRedisOnDeleteRule(wandb *apiv2.WeightsAndBiases, retentionPolicy apiv2.RetentionPolicy) common.OnDeleteRule {
-	return common.ToOnDeleteRule(wandb, retentionPolicy, RedisModuleName)
 }

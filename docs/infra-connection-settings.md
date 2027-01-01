@@ -108,3 +108,30 @@ Weave-python env vars are defined in `services/weave-python/weave-public/weave/t
 | Kafka | `connectors.KafkaQueryParams` | `num_partitions` | int | 1 | Topic partition count |
 | Kafka | `weave-python env` | `KAFKA_PRODUCER_MAX_BUFFER_SIZE` | string | None | Producer buffer size limit |
 | Kafka | `weave-python env` | `KAFKA_PARTITION_BY_PROJECT_ID` | string | `false` | Partition by project ID |
+
+## Rotating Azure credentials for Bufstream
+
+When `externalObjectStore.provider.value` is `azure`, `accessKey` supplies the
+storage **account name** and `secretKey` supplies the **account key**. The
+account name is part of the storage URL. Keep its value or Secret reference
+unchanged, including when reattaching retained infrastructure.
+
+To rotate the account key, update its value in the existing Secret or change
+only the `secretKey` reference. Moving both references to a new Secret is
+rejected even if it contains the same account name.
+
+For versioned Secrets, configure a stable account name from the start. In
+this example, the next rotation only changes `azure-credentials-v2` to the
+name of the new Secret.
+
+```yaml
+externalObjectStore:
+  provider: {value: azure}
+  bucket: {value: broker-data}
+  accessKey: {value: exampleaccount}
+  secretKey:
+    valueFrom:
+      secretKeyRef:
+        name: azure-credentials-v2
+        key: account-key
+```

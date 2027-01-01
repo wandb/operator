@@ -17,7 +17,6 @@ const (
 	ControllerErrorReason = "ControllerError"
 	ResourceErrorReason   = "ResourceError"
 	UnknownReason         = "Unknown"
-	DetachedSpecMismatch  = "DetachedSpecMismatch"
 	InvalidNameReason     = "InvalidName"
 )
 

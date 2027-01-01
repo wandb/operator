@@ -15,6 +15,7 @@ var _ = Describe("ClickHouseImage", func() {
 
 		// 1) No image from the manifest: fall back to the hardcoded default.
 		Entry("no manifest image", manifest.ImageRef{}, "", defaultClickHouseImage),
+		Entry("no manifest image, global registry set", manifest.ImageRef{}, "myregistry.io", "myregistry.io/"+defaultClickHouseImage),
 
 		// 2) Manifest supplies the image, no global registry: use it verbatim.
 		Entry("manifest image",

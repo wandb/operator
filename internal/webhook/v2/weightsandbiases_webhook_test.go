@@ -26,6 +26,7 @@ import (
 	appsv2 "github.com/wandb/operator/api/v2"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // testPinnedVersion is any published-looking version; validateWandbSpec now
@@ -341,6 +342,27 @@ var _ = Describe("WeightsAndBiases Webhook", func() {
 			Expect(warnings).To(BeEmpty())
 		})
 
+		It("validates the current Secret contents before accepting a native S3 store", func() {
+			obj.Namespace = "default"
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{GenerateName: "store-", Namespace: obj.Namespace},
+				Data:       map[string][]byte{"provider": []byte("s3"), "region": {}},
+			}
+			Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, secret)).To(Succeed()) })
+
+			store := &appsv2.ObjectStoreConnection{
+				Provider: appsv2.ValueFromSecret(secret.Name, "provider", false),
+				Bucket:   appsv2.LiteralValue("files"),
+				Region:   appsv2.ValueFromSecret(secret.Name, "region", false),
+			}
+			obj.Spec.ObjectStore = map[string]appsv2.ObjectStoreSpec{"default": {ExternalObjectStore: store}}
+			Expect(k8sClient.Create(ctx, obj.DeepCopy(), client.DryRunAll)).To(MatchError(ContainSubstring("externalObjectStore.region")))
+			secret.Data["region"] = []byte("eu-west-1")
+			Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+			Expect(k8sClient.Create(ctx, obj.DeepCopy(), client.DryRunAll)).To(Succeed())
+		})
+
 		It("rejects managed ClickHouse when no object store is configured", func() {
 			obj.Spec.ClickHouse = map[string]appsv2.ClickHouseSpec{appsv2.DefaultInstanceName: {ManagedClickHouse: &appsv2.ManagedClickHouseSpec{}}}
 
@@ -538,7 +560,7 @@ var _ = Describe("WeightsAndBiases Webhook", func() {
 
 		It("normalizes a legacy {name,key} proxy so validation accepts it", func() {
 			obj.Spec.Global.Proxy = &appsv2.ProxySpec{
-				HTTPSProxy: &appsv2.ValueOrSecret{Name: "egress-proxy", Key: "httpsProxy"},
+				HTTPSProxy: &appsv2.ValueOrSecret{Name: "egress-proxy", Key: "httpsProxy"}, //nolint:staticcheck // SA1019 is intentional to test legacy proxy normalization.
 			}
 
 			Expect(defaulter.Default(ctx, obj)).To(Succeed())

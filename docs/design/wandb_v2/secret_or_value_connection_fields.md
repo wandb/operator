@@ -177,9 +177,9 @@ require a single `type` per node. The only polymorphism escape hatches are:
 - `x-kubernetes-int-or-string` — int-vs-string scalar only; cannot model
   scalar-vs-object.
 - `x-kubernetes-preserve-unknown-fields` — allows anything but **disables
-  validation and pruning** for that subtree. This CRD is served at v1+v2 with a
-  conversion webhook and must stay structural; going schemaless on a typed field
-  is a regression (it is confined today to the legacy v1 `spec.values` blob).
+  validation and pruning** for that subtree. This CRD serves v2 and uses a
+  conversion webhook to read stored v1 objects. Keep the typed fields structural
+  and limit the schemaless representation to the legacy v1 `spec.values` blob.
 
 Therefore the field must be a **wrapper object** with mutually-exclusive
 sub-fields — the `value` / `valueFrom` envelope, exactly like `ProxyValue`.

@@ -30,3 +30,12 @@ func BuildWandbLabels(wandb *apiv2.WeightsAndBiases, componentName string) map[s
 		WandbComponentLabel: componentName,
 	}
 }
+
+func InstanceLabels(inputs apiv2.InstanceInputs, component string) map[string]string {
+	labels := map[string]string{WandbComponentLabel: component}
+	if inputs.Installation != "" {
+		labels[WandbNameLabel] = inputs.Installation
+		labels[WandbNamespaceLabel] = inputs.InstallationNamespace
+	}
+	return labels
+}

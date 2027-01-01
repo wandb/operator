@@ -11,7 +11,7 @@ import (
 	"github.com/wandb/operator/internal/controller/infra/objectstore"
 	"github.com/wandb/operator/internal/logx"
 	"github.com/wandb/operator/pkg/utils"
-	"github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
+	v1 "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/clickhouse.altinity.com/v1"
 	chtypes "github.com/wandb/operator/pkg/vendored/altinity-clickhouse/common/types"
 	"github.com/wandb/operator/pkg/wandb/manifest"
 	corev1 "k8s.io/api/core/v1"
@@ -37,11 +37,10 @@ const (
 // ClickHouseImage resolves the ClickHouse server image from the manifest,
 // falling back to the hardcoded default for older manifests that omit it.
 func ClickHouseImage(img manifest.ImageRef, globalImageRegistry string) string {
-	if out := img.GetImage(globalImageRegistry); out != "" {
-		return out
+	if img.Repository == "" {
+		img = manifest.ImageRef{Repository: defaultClickHouseImage}
 	}
-	// Fallback for older manifests that don't supply the image.
-	return defaultClickHouseImage
+	return img.GetImage(globalImageRegistry)
 }
 
 const (
@@ -136,11 +135,11 @@ func writableEmptyDirVolume(name string) corev1.Volume {
 // only when object-store credentials are ambient (IAM / workload identity).
 // Returns nil when the spec opts out of ServiceAccount creation.
 func ToServiceAccount(
-	wandb *apiv2.WeightsAndBiases,
-	spec *apiv2.ManagedClickHouseSpec,
+	obj *apiv2.ClickHouseInstance,
 	objStorage *objectstore.ConnInfo,
 	scheme *runtime.Scheme,
 ) (*corev1.ServiceAccount, error) {
+	spec := obj.Spec.Managed
 	if spec.ServiceAccount.Create != nil && !*spec.ServiceAccount.Create {
 		return nil, nil
 	}
@@ -149,17 +148,15 @@ func ToServiceAccount(
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        clickHouseServiceAccountName(spec),
 			Namespace:   spec.Namespace,
-			Labels:      BuildWandbClickhouseLabels(wandb),
+			Labels:      common.InstanceLabels(obj.Spec.InstanceInputs, ClickhouseModuleName),
 			Annotations: spec.ServiceAccount.Annotations,
 		},
 		// Ambient (IAM/workload-identity) credentials require the projected SA
 		// token; static access keys don't, so only automount when creds are ambient.
 		AutomountServiceAccountToken: ptr.To(!objStorage.HasStaticCredentials()),
 	}
-	if wandb.Namespace == spec.Namespace {
-		if err := ctrl.SetControllerReference(wandb, serviceAccount, scheme); err != nil {
-			return nil, fmt.Errorf("failed to set owner reference on ClickHouse ServiceAccount: %w", err)
-		}
+	if err := ctrl.SetControllerReference(obj, serviceAccount, scheme); err != nil {
+		return nil, fmt.Errorf("failed to set owner reference on ClickHouse ServiceAccount: %w", err)
 	}
 	return serviceAccount, nil
 }
@@ -178,16 +175,15 @@ func clickHouseServiceAccountName(spec *apiv2.ManagedClickHouseSpec) string {
 // ClickHouseInstallation format used by the Altinity operator.
 func ToClickHouseVendorSpec(
 	ctx context.Context,
-	wandb *apiv2.WeightsAndBiases,
-	spec *apiv2.ManagedClickHouseSpec,
+	obj *apiv2.ClickHouseInstance,
 	scheme *runtime.Scheme,
 	objStorage *objectstore.ConnInfo,
 	objStorageEndpoint string,
 	waitForObjectStore bool,
-	mfst manifest.Manifest,
 ) (*v1.ClickHouseInstallation, error) {
 	_, log := logx.WithSlog(ctx, logx.ClickHouse)
 
+	spec := obj.Spec.Managed
 	if spec == nil {
 		return nil, nil
 	}
@@ -203,7 +199,10 @@ func ToClickHouseVendorSpec(
 
 	// This PV holds only metadata/system tables and the S3 read-through cache;
 	// table data lives in the bucket.
-	storageQuantity := resource.MustParse(spec.StorageSize)
+	storageQuantity, err := resource.ParseQuantity(spec.StorageSize)
+	if err != nil {
+		return nil, fmt.Errorf("invalid ClickHouse storage size %q: %w", spec.StorageSize, err)
+	}
 
 	// Reserve ~20% of the local PV for metadata/system; the rest backs the cache.
 	cacheMaxSizeBytes := storageQuantity.Value() * 8 / 10
@@ -240,19 +239,14 @@ func ToClickHouseVendorSpec(
 		serverSettings.Set("prometheus/status_info", v1.NewSettingScalar("true"))
 	}
 
-	reclaimPolicy := v1.PVCReclaimPolicyUnspecified
-	if wandb.GetRetentionPolicy(spec.ManagedInfraSpec).OnDelete == apiv2.PurgeOnDelete {
-		reclaimPolicy = v1.PVCReclaimPolicyDelete
-	}
-
-	clickHouseImage := ClickHouseImage(mfst.Clickhouse["default"].Images["server"], wandb.Spec.Global.ImageRegistry)
+	clickHouseImage := obj.Spec.Images["server"]
 	podSpec := corev1.PodSpec{
-		ImagePullSecrets:             wandb.Spec.Global.ImagePullSecrets,
+		ImagePullSecrets:             obj.Spec.ImagePullSecrets,
 		ServiceAccountName:           clickHouseServiceAccountName(spec),
 		AutomountServiceAccountToken: ptr.To(!objStorage.HasStaticCredentials()),
 		SecurityContext:              clickHousePodSecurityContext(),
-		Affinity:                     wandb.GetAffinity(spec.ManagedInfraSpec),
-		Tolerations:                  *wandb.GetTolerations(spec.ManagedInfraSpec),
+		Affinity:                     spec.Affinity,
+		Tolerations:                  ptr.Deref(spec.Tolerations, nil),
 		Volumes:                      clickHouseWritableVolumes(),
 		Containers: []corev1.Container{
 			{
@@ -315,7 +309,7 @@ func ToClickHouseVendorSpec(
 					{
 						Name: nsnBuilder.PodTemplateName(),
 						ObjectMeta: metav1.ObjectMeta{
-							Labels: BuildWandbClickhouseLabels(wandb),
+							Labels: common.InstanceLabels(obj.Spec.InstanceInputs, ClickhouseModuleName),
 						},
 						Spec: podSpec,
 					},
@@ -324,10 +318,11 @@ func ToClickHouseVendorSpec(
 					{
 						Name: nsnBuilder.VolumeTemplateName(),
 						ObjectMeta: metav1.ObjectMeta{
-							Labels: BuildWandbClickhouseLabels(wandb),
+							Labels: common.InstanceLabels(obj.Spec.InstanceInputs, ClickhouseModuleName),
 						},
 						StorageManagement: v1.StorageManagement{
-							PVCReclaimPolicy: reclaimPolicy,
+							// The instance deletes verified claims after all workloads stop.
+							PVCReclaimPolicy: v1.PVCReclaimPolicyRetain,
 						},
 						Spec: corev1.PersistentVolumeClaimSpec{
 							AccessModes: []corev1.PersistentVolumeAccessMode{
@@ -345,8 +340,7 @@ func ToClickHouseVendorSpec(
 		},
 	}
 
-	// Set owner reference
-	if err := ctrl.SetControllerReference(wandb, chi, scheme); err != nil {
+	if err := ctrl.SetControllerReference(obj, chi, scheme); err != nil {
 		log.Error("failed to set owner reference on CHI CR", logx.ErrAttr(err))
 		return nil, fmt.Errorf("failed to set owner reference: %w", err)
 	}
@@ -385,14 +379,4 @@ exit 1`,
 		Args:            []string{script, "wait-object-store", endpoint},
 		SecurityContext: clickHouseContainerSecurityContext(),
 	}
-}
-
-// BuildWandbClickhouseLabels returns the standard W&B labels for the ClickHouse module.
-func BuildWandbClickhouseLabels(wandb *apiv2.WeightsAndBiases) map[string]string {
-	return common.BuildWandbLabels(wandb, ClickhouseModuleName)
-}
-
-// ToClickHouseOnDeleteRule builds the on-delete retention rule for the ClickHouse module.
-func ToClickHouseOnDeleteRule(wandb *apiv2.WeightsAndBiases, retentionPolicy apiv2.RetentionPolicy) common.OnDeleteRule {
-	return common.ToOnDeleteRule(wandb, retentionPolicy, ClickhouseModuleName)
 }

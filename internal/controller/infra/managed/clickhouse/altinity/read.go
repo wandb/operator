@@ -59,13 +59,12 @@ func readClusterTopology(actual *chiv1.ClickHouseInstallation) (bool, string) {
 func ReadState(
 	ctx context.Context,
 	k8sClient client.Client,
-	specNamespacedName types.NamespacedName,
-	wandbOwner client.Object,
+	owner *apiv2.ClickHouseInstance,
 ) ([]metav1.Condition, *apiv2.ClickHouseConnection) {
 	ctx, _ = logx.WithSlog(ctx, logx.ClickHouse)
 	var actual = &chiv1.ClickHouseInstallation{}
 
-	nsnBuilder := createNsNameBuilder(specNamespacedName)
+	nsnBuilder := createNsNameBuilder(client.ObjectKeyFromObject(owner))
 
 	found, err := ctrlcommon.GetResource(
 		ctx, k8sClient, nsnBuilder.InstallationNsName(), ResourceTypeName, actual,
@@ -103,7 +102,7 @@ func ReadState(
 		connInfo := readConnectionDetails(actual)
 
 		connection, err = writeClickHouseConnInfo(
-			ctx, k8sClient, wandbOwner, nsnBuilder, connInfo,
+			ctx, k8sClient, owner, nsnBuilder, connInfo,
 		)
 		if err != nil {
 			if err.Error() == "missing connection info" {

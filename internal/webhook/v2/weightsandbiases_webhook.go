@@ -18,6 +18,7 @@ package v2
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
@@ -29,9 +30,11 @@ import (
 	"github.com/wandb/operator/internal/controller/infra/managed/mysql/moco"
 	"github.com/wandb/operator/internal/controller/infra/managed/objectstore/seaweedfs"
 	"github.com/wandb/operator/internal/controller/infra/managed/redis/opstree"
+	"github.com/wandb/operator/internal/controller/reconciler"
 	"github.com/wandb/operator/internal/logx"
 	"github.com/wandb/operator/pkg/observability/supportbundle"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/fields"
@@ -42,6 +45,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -50,8 +54,10 @@ import (
 
 // SetupWeightsAndBiasesWebhookWithManager registers the webhook for WeightsAndBiases in the manager.
 func SetupWeightsAndBiasesWebhookWithManager(mgr ctrl.Manager) error {
+	reader := mgr.GetAPIReader()
+	mgr.GetWebhookServer().Register("/validate-instance-retention", &admission.Webhook{Handler: instanceDeleteGuard{reader: reader}})
 	return ctrl.NewWebhookManagedBy(mgr).For(&appsv2.WeightsAndBiases{}).
-		WithValidator(&WeightsAndBiasesCustomValidator{}).
+		WithValidator(&WeightsAndBiasesCustomValidator{reader: reader, scheme: mgr.GetScheme()}).
 		WithDefaulter(&WeightsAndBiasesCustomDefaulter{}).
 		Complete()
 }
@@ -140,7 +146,13 @@ func (d *WeightsAndBiasesCustomDefaulter) Default(ctx context.Context, obj runti
 	}
 
 	applyMySQLDefaults(wandb)
-	applyRedisDefaults(wandb)
+	var previous appsv2.WeightsAndBiases
+	if req, err := admission.RequestFromContext(ctx); err == nil && len(req.OldObject.Raw) > 0 {
+		if err := json.Unmarshal(req.OldObject.Raw, &previous); err != nil {
+			return fmt.Errorf("decode previous Redis settings: %w", err)
+		}
+	}
+	applyRedisDefaults(wandb, previous.Spec.Redis)
 	applyKafkaDefaults(wandb)
 	applyObjectStoreDefaults(wandb)
 	applyClickHouseDefaults(wandb)
@@ -165,7 +177,8 @@ func (d *WeightsAndBiasesCustomDefaulter) Default(ctx context.Context, obj runti
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type WeightsAndBiasesCustomValidator struct {
-	// TODO(user): Add more fields as needed for validation
+	reader client.Reader
+	scheme *runtime.Scheme
 }
 
 var _ webhook.CustomValidator = &WeightsAndBiasesCustomValidator{}
@@ -179,7 +192,7 @@ func (v *WeightsAndBiasesCustomValidator) ValidateCreate(ctx context.Context, ob
 	}
 	log.Info("Validation for WeightsAndBiases upon creation", "name", wandb.GetName())
 
-	return validateSpec(ctx, wandb, nil)
+	return v.validateSpec(ctx, wandb, nil)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type WeightsAndBiases.
@@ -200,10 +213,10 @@ func (v *WeightsAndBiasesCustomValidator) ValidateUpdate(ctx context.Context, ol
 
 	log.Info("validate V2 update", "name", newWandb.Name)
 
-	if specWarnings, err = validateSpec(ctx, newWandb, oldWandb); err != nil {
+	if specWarnings, err = v.validateSpec(ctx, newWandb, oldWandb); err != nil {
 		return specWarnings, err
 	}
-	changeWarnings, err = validateChanges(ctx, newWandb, oldWandb)
+	changeWarnings, err = v.validateChanges(ctx, newWandb, oldWandb)
 	return append(specWarnings, changeWarnings...), err
 }
 
@@ -246,7 +259,7 @@ func applyMySQLDefaults(wandb *appsv2.WeightsAndBiases) {
 	}
 }
 
-func applyRedisDefaults(wandb *appsv2.WeightsAndBiases) {
+func applyRedisDefaults(wandb *appsv2.WeightsAndBiases, previous map[string]appsv2.RedisSpec) {
 	if wandb.Spec.Redis == nil {
 		wandb.Spec.Redis = map[string]appsv2.RedisSpec{}
 	}
@@ -267,7 +280,10 @@ func applyRedisDefaults(wandb *appsv2.WeightsAndBiases) {
 		if spec.ManagedRedis.Namespace == "" {
 			spec.ManagedRedis.Namespace = wandb.Namespace
 		}
-		if wandb.Spec.Size != appsv2.SizeDev {
+		// Size changes must never switch a running beta standalone onto empty storage.
+		if old := previous[key].ManagedRedis; old != nil {
+			spec.ManagedRedis.Sentinel.Enabled = old.Sentinel.Enabled
+		} else {
 			spec.ManagedRedis.Sentinel.Enabled = true
 		}
 		wandb.Spec.Redis[key] = spec
@@ -361,14 +377,14 @@ func applyManagedServiceAccountDefaults(serviceAccount *appsv2.ManagedServiceAcc
 
 // validateSpec validates the (already defaulted) spec. oldWandb is nil on
 // create; update rules use it to skip values unchanged from the stored object.
-func validateSpec(_ context.Context, newWandb, oldWandb *appsv2.WeightsAndBiases) (admission.Warnings, error) {
+func (v *WeightsAndBiasesCustomValidator) validateSpec(ctx context.Context, newWandb, oldWandb *appsv2.WeightsAndBiases) (admission.Warnings, error) {
 	var allErrors field.ErrorList
 	var warnings admission.Warnings
 
 	allErrors = append(allErrors, validateWandbSpec(newWandb)...)
 	allErrors = append(allErrors, validateMySQLSpec(newWandb)...)
 	allErrors = append(allErrors, validateRedisSpec(newWandb)...)
-	allErrors = append(allErrors, validateObjectStoreSpec(newWandb)...)
+	allErrors = append(allErrors, v.validateObjectStoreSpec(ctx, newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateClickHouseSpec(newWandb)...)
 	allErrors = append(allErrors, validateOIDCSpec(newWandb)...)
 	allErrors = append(allErrors, validateNotificationSpec(newWandb)...)
@@ -381,6 +397,9 @@ func validateSpec(_ context.Context, newWandb, oldWandb *appsv2.WeightsAndBiases
 	allErrors = append(allErrors, supportBundleErrors...)
 	warnings = append(warnings, supportBundleWarnings...)
 
+	if len(allErrors) == 0 {
+		allErrors = v.validateReattachment(ctx, newWandb, oldWandb)
+	}
 	if len(allErrors) == 0 {
 		return warnings, nil
 	}
@@ -396,6 +415,11 @@ func validateSpec(_ context.Context, newWandb, oldWandb *appsv2.WeightsAndBiases
 func validateSupportBundleSpec(wandb, oldWandb *appsv2.WeightsAndBiases) (field.ErrorList, admission.Warnings) {
 	var errors field.ErrorList
 	var warnings admission.Warnings
+	// A collision on a beta install must not block finalizer updates.
+	if err := reconciler.CheckSupportBundleAccount(wandb); err != nil &&
+		(oldWandb == nil || !equality.Semantic.DeepEqual(oldWandb.Spec, wandb.Spec)) {
+		errors = append(errors, field.Forbidden(field.NewPath("spec"), err.Error()))
+	}
 	if version := wandb.Spec.SupportBundle.Version; version != "" && ptr.Deref(wandb.Spec.SupportBundle.Enabled, false) && (oldWandb == nil ||
 		oldWandb.Spec.SupportBundle.Version != version || !ptr.Deref(oldWandb.Spec.SupportBundle.Enabled, false)) {
 		versionPath := field.NewPath("spec", "supportBundle", "version")
@@ -479,12 +503,47 @@ func validateNotificationSpec(wandb *appsv2.WeightsAndBiases) field.ErrorList {
 	return errors
 }
 
-func validateChanges(_ context.Context, newWandb *appsv2.WeightsAndBiases, oldWandb *appsv2.WeightsAndBiases) (admission.Warnings, error) {
+// Until the UID has been registered the spec is the only durable record of
+// the intended service mode. Keep it through recovery of an interrupted create.
+func validateReservations(next, old *appsv2.WeightsAndBiases) field.ErrorList {
+	var errs field.ErrorList
+	check := func(ref appsv2.InstanceReference, present bool, path *field.Path) {
+		if !present && ref.CreationID != "" && ref.UID == "" {
+			errs = append(errs, field.Forbidden(path, "wait for instance registration before removing this key"))
+		}
+	}
+	spec := field.NewPath("spec")
+	for key := range old.Spec.MySQL {
+		_, ok := next.Spec.MySQL[key]
+		check(old.Status.MySQLStatus[key].Ref, ok, spec.Child("mysql").Key(key))
+	}
+	for key := range old.Spec.Redis {
+		_, ok := next.Spec.Redis[key]
+		check(old.Status.RedisStatus[key].Ref, ok, spec.Child("redis").Key(key))
+	}
+	for key := range old.Spec.ObjectStore {
+		_, ok := next.Spec.ObjectStore[key]
+		check(old.Status.ObjectStoreStatus[key].Ref, ok, spec.Child("objectStore").Key(key))
+	}
+	for key := range old.Spec.ClickHouse {
+		_, ok := next.Spec.ClickHouse[key]
+		check(old.Status.ClickHouseStatus[key].Ref, ok, spec.Child("clickhouse").Key(key))
+	}
+	if old.Spec.Kafka.ManagedKafka != nil && old.Status.KafkaStatus != nil {
+		check(old.Status.KafkaStatus.Ref, next.Spec.Kafka.ManagedKafka != nil, spec.Child("kafka").Child("managedKafka"))
+	}
+	return errs
+}
+
+func (v *WeightsAndBiasesCustomValidator) validateChanges(ctx context.Context, newWandb *appsv2.WeightsAndBiases, oldWandb *appsv2.WeightsAndBiases) (admission.Warnings, error) {
 	var allErrors field.ErrorList
 	var warnings admission.Warnings
 
+	allErrors = append(allErrors, validateReservations(newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateRedisChanges(newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateMySQLChanges(newWandb, oldWandb)...)
+	allErrors = append(allErrors, v.validateStoreChanges(ctx, newWandb, oldWandb)...)
+	allErrors = append(allErrors, v.validateInstanceSettings(ctx, newWandb, oldWandb)...)
 
 	if len(allErrors) == 0 {
 		return warnings, nil
@@ -495,6 +554,49 @@ func validateChanges(_ context.Context, newWandb *appsv2.WeightsAndBiases, oldWa
 		newWandb.Name,
 		allErrors,
 	)
+}
+
+func (v *WeightsAndBiasesCustomValidator) validateInstanceSettings(ctx context.Context, next, old *appsv2.WeightsAndBiases) field.ErrorList {
+	var errs field.ErrorList
+	check := func(path *field.Path, current, previous appsv2.ManagedServiceAccountSpec, name, oldName string) {
+		// Compare copies so omitted beta defaults and explicit defaults are equivalent.
+		applyManagedServiceAccountDefaults(&current, name)
+		applyManagedServiceAccountDefaults(&previous, oldName)
+		if current.ServiceAccountName != previous.ServiceAccountName {
+			errs = append(errs, field.Forbidden(path.Child("serviceAccountName"), "field is immutable"))
+		}
+		if *current.Create != *previous.Create {
+			errs = append(errs, field.Forbidden(path.Child("create"), "field is immutable"))
+		}
+	}
+	for key, ch := range next.Spec.ClickHouse {
+		m, prev := ch.ManagedClickHouse, old.Spec.ClickHouse[key].ManagedClickHouse
+		if m == nil {
+			continue
+		}
+		path := field.NewPath("spec", "clickhouse").Key(key).Child("managedClickhouse")
+		// A removed key keeps its original instance until the installation is deleted.
+		if ref := old.Status.ClickHouseStatus[key].Ref; prev == nil && ref.UID != "" {
+			live := &appsv2.ClickHouseInstance{}
+			address := client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}
+			if v.reader == nil || v.reader.Get(ctx, address, live) != nil || live.UID != ref.UID {
+				errs = append(errs, field.Forbidden(path, "cannot verify the original ClickHouse instance"))
+				continue
+			}
+			prev = live.Spec.Managed
+		}
+		if prev != nil {
+			check(path.Child("serviceAccount"), m.ServiceAccount, prev.ServiceAccount, m.Name, prev.Name)
+			if altinity.ObjectStoragePrefix(m) != altinity.ObjectStoragePrefix(prev) {
+				errs = append(errs, field.Forbidden(path.Child("objectStorage", "prefix"), "ClickHouse's object storage prefix is immutable"))
+			}
+		}
+	}
+	if m, prev := next.Spec.Kafka.ManagedKafka, old.Spec.Kafka.ManagedKafka; m != nil && prev != nil {
+		path := field.NewPath("spec", "kafka", "managedKafka", "serviceAccount")
+		check(path, m.ServiceAccount, prev.ServiceAccount, m.Name, prev.Name)
+	}
+	return errs
 }
 
 // validateHasDefaultInstance reports an error when a multi-instance infra type
@@ -812,7 +914,7 @@ func validateObjectStoreConnection(ext *appsv2.ObjectStoreConnection, path *fiel
 	return errors
 }
 
-func validateObjectStoreSpec(wandb *appsv2.WeightsAndBiases) field.ErrorList {
+func (v *WeightsAndBiasesCustomValidator) validateObjectStoreSpec(ctx context.Context, wandb, old *appsv2.WeightsAndBiases) field.ErrorList {
 	var errors field.ErrorList
 	objectStorePath := field.NewPath("spec").Child("objectStore")
 
@@ -863,12 +965,15 @@ func validateObjectStoreSpec(wandb *appsv2.WeightsAndBiases) field.ErrorList {
 		if ext := spec.ExternalObjectStore; ext != nil {
 			extPath := objectStorePath.Key(key).Child("externalObjectStore")
 			// provider is resolved and defaulted at reconcile time, not here.
-			if _, ok := wandb.GetAnnotations()[v1.BucketPendingAnnotation]; !ok && ext.Bucket.IsZero() {
+			pending := old != nil && key == appsv2.DefaultInstanceName && old.Annotations[v1.BucketPendingAnnotation] != "" &&
+				wandb.Annotations[v1.BucketPendingAnnotation] != ""
+			if !pending && ext.Bucket.IsZero() {
 				errors = append(errors, field.Required(
 					extPath.Child("bucket"),
 					"externalObjectStore requires a bucket value or secret reference",
 				))
 			}
+			errors = append(errors, v.validateStoreRegion(ctx, wandb, old, key, extPath)...)
 			errors = append(errors, validateObjectStoreConnection(ext, extPath)...)
 		}
 	}

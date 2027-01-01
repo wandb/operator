@@ -20,21 +20,25 @@ func sourceSel(key string) apiv2.ValueOrSecret {
 	return apiv2.ValueFromSecret(sourceSecretName, key, false)
 }
 
-func externalTestWandb(conn *apiv2.ClickHouseConnection) *apiv2.WeightsAndBiases {
-	return &apiv2.WeightsAndBiases{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "apps.wandb.com/v2", Kind: "WeightsAndBiases"},
-		ObjectMeta: metav1.ObjectMeta{Name: "wandb", Namespace: "default"},
-		Spec: apiv2.WeightsAndBiasesSpec{
-			ClickHouse: map[string]apiv2.ClickHouseSpec{
-				apiv2.DefaultInstanceName: {ExternalClickHouse: conn},
-			},
+func externalTestInstance(conn *apiv2.ClickHouseConnection) *apiv2.ClickHouseInstance {
+	obj := &apiv2.ClickHouseInstance{
+		ObjectMeta: metav1.ObjectMeta{Name: "wandb-chi", Namespace: "default", UID: "clickhouse-id"},
+		Spec: apiv2.ClickHouseInstanceSpec{
+			InstanceInputs: apiv2.InstanceInputs{Key: apiv2.DefaultInstanceName},
+			External:       map[string]corev1.SecretKeySelector{},
 		},
 	}
+	for field, value := range Fields(conn) {
+		if sel := value.SecretKeyRef(); sel != nil {
+			obj.Spec.External[field] = *sel
+		}
+	}
+	return obj
 }
 
 // externalTestClient seeds the user's source Secret with the given keys, plus any
 // extra objects.
-func externalTestClient(t *testing.T, wandb *apiv2.WeightsAndBiases, sourceData map[string][]byte, extra ...client.Object) client.Client {
+func externalTestClient(t *testing.T, obj *apiv2.ClickHouseInstance, sourceData map[string][]byte, extra ...client.Object) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -44,7 +48,7 @@ func externalTestClient(t *testing.T, wandb *apiv2.WeightsAndBiases, sourceData 
 		ObjectMeta: metav1.ObjectMeta{Name: sourceSecretName, Namespace: "default"},
 		Data:       sourceData,
 	}
-	objects := append([]client.Object{source, wandb}, extra...)
+	objects := append([]client.Object{source, obj}, extra...)
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
 }
 
@@ -94,15 +98,16 @@ func baseSourceData() map[string][]byte {
 // connection Secret next to host and database — that Secret is the only thing
 // applications read.
 func TestWriteStateCopiesDeclaredTopologyIntoConnectionSecret(t *testing.T) {
-	wandb := externalTestWandb(fullyDeclaredConnection())
+	obj := externalTestInstance(fullyDeclaredConnection())
 	data := baseSourceData()
 	data["Replicated"] = []byte("true")
 	data["ClusterName"] = []byte("weavecluster")
-	c := externalTestClient(t, wandb, data)
+	c := externalTestClient(t, obj, data)
 
-	WriteState(context.Background(), c, wandb, apiv2.DefaultInstanceName, fullyDeclaredConnection())
+	WriteState(context.Background(), c, obj)
 
 	secret := connectionSecret(t, c)
+	require.True(t, metav1.IsControlledBy(secret, obj))
 	require.Equal(t, "true", secret.StringData["Replicated"])
 	require.Equal(t, "weavecluster", secret.StringData["ClusterName"])
 }
@@ -114,10 +119,10 @@ func TestWriteStateOmitsUndeclaredTopology(t *testing.T) {
 	declared.Replicated = apiv2.ValueOrSecret{}
 	declared.ClusterName = apiv2.ValueOrSecret{}
 
-	wandb := externalTestWandb(declared)
-	c := externalTestClient(t, wandb, baseSourceData())
+	obj := externalTestInstance(declared)
+	c := externalTestClient(t, obj, baseSourceData())
 
-	WriteState(context.Background(), c, wandb, apiv2.DefaultInstanceName, declared)
+	WriteState(context.Background(), c, obj)
 
 	secret := connectionSecret(t, c)
 	require.NotContains(t, secret.StringData, "Replicated")
@@ -129,26 +134,26 @@ func TestWriteStateOmitsUndeclaredTopology(t *testing.T) {
 // A declared "false" is not the same as an absent value: applications need to be
 // able to be told explicitly not to replicate.
 func TestWriteStateCopiesExplicitlyFalseReplicated(t *testing.T) {
-	wandb := externalTestWandb(fullyDeclaredConnection())
+	obj := externalTestInstance(fullyDeclaredConnection())
 	data := baseSourceData()
 	data["Replicated"] = []byte("false")
 	data["ClusterName"] = []byte("")
-	c := externalTestClient(t, wandb, data)
+	c := externalTestClient(t, obj, data)
 
-	WriteState(context.Background(), c, wandb, apiv2.DefaultInstanceName, fullyDeclaredConnection())
+	WriteState(context.Background(), c, obj)
 
 	secret := connectionSecret(t, c)
 	require.Equal(t, "false", secret.StringData["Replicated"])
 }
 
 func TestReadStatePublishesTopologySelectorsWhenPresent(t *testing.T) {
-	wandb := externalTestWandb(fullyDeclaredConnection())
+	obj := externalTestInstance(fullyDeclaredConnection())
 	data := baseSourceData()
 	data["Replicated"] = []byte("true")
 	data["ClusterName"] = []byte("weavecluster")
-	c := externalTestClient(t, wandb, data, withConnectionSecret(data))
+	c := externalTestClient(t, obj, data, withConnectionSecret(data))
 
-	_, conn := ReadState(context.Background(), c, wandb, apiv2.DefaultInstanceName, nil)
+	_, conn := ReadState(context.Background(), c, obj, nil)
 
 	require.NotNil(t, conn)
 	require.Equal(t, ConnectionSecretName, conn.Replicated.SecretKeyRef().Name)
@@ -164,10 +169,10 @@ func TestReadStateLeavesTopologySelectorsUnsetWhenAbsent(t *testing.T) {
 	declared.Replicated = apiv2.ValueOrSecret{}
 	declared.ClusterName = apiv2.ValueOrSecret{}
 
-	wandb := externalTestWandb(declared)
-	c := externalTestClient(t, wandb, baseSourceData(), withConnectionSecret(baseSourceData()))
+	obj := externalTestInstance(declared)
+	c := externalTestClient(t, obj, baseSourceData(), withConnectionSecret(baseSourceData()))
 
-	_, conn := ReadState(context.Background(), c, wandb, apiv2.DefaultInstanceName, nil)
+	_, conn := ReadState(context.Background(), c, obj, nil)
 
 	require.NotNil(t, conn)
 	require.Nil(t, conn.Replicated.SecretKeyRef())

@@ -128,7 +128,7 @@ func TestProxyEnvVarsLegacyNameKeyStaysSecretRef(t *testing.T) {
 	// A pre-envelope {name, key} proxy is honored via SecretKeyRef(), so it
 	// resolves to a SecretKeyRef env var just like the ValueFrom shape.
 	proxy := &apiv2.ProxySpec{
-		HTTPSProxy: &apiv2.ValueOrSecret{Name: "egress-proxy", Key: "httpsProxy"},
+		HTTPSProxy: &apiv2.ValueOrSecret{Name: "egress-proxy", Key: "httpsProxy"}, //nolint:staticcheck // SA1019 is intentional for legacy proxy Secret references.
 	}
 	vars := proxyEnvVars(proxy)
 	for _, name := range []string{"HTTPS_PROXY", "https_proxy"} {

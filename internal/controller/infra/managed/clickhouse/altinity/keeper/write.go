@@ -37,6 +37,7 @@ func WriteState(
 	)
 	if err != nil {
 		return []metav1.Condition{
+			{Type: common.ReconciledType, Status: metav1.ConditionFalse, Reason: common.ApiErrorReason},
 			{Type: KeeperCustomResourceType, Status: metav1.ConditionUnknown, Reason: common.ApiErrorReason},
 		}
 	}

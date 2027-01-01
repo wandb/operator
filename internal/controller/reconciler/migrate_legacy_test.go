@@ -400,6 +400,17 @@ func TestMigrateLegacyMySQL_PortStringValueAccepted(t *testing.T) {
 	require.Equal(t, []byte("3308"), secret.Data["port"])
 }
 
+func TestMigrateLegacyBucket_MissingRegionAfterHandoff(t *testing.T) {
+	c, w := newMigrationFixture(t, map[string]string{apiv1.BucketPendingAnnotation: `{"name":"files"}`}, func(w *apiv2.WeightsAndBiases) {
+		w.Spec.Kafka.ManagedKafka = &apiv2.ManagedKafkaSpec{}
+	})
+	_, err := migrateLegacyAnnotations(t.Context(), c, w)
+	require.ErrorContains(t, err, "spec.objectStore.default.externalObjectStore.region")
+	require.Contains(t, w.Annotations, apiv1.BucketPendingAnnotation)
+	_, err = getBucketConvertedSecret(t, c)
+	require.True(t, apiErrors.IsNotFound(err))
+}
+
 func TestMigrateLegacyBucket_BareBucketName(t *testing.T) {
 	payload := `{"name":"my-bucket","region":"us-east-1","accessKey":"AKIA","secretKey":"shh"}`
 	client, wandb := newMigrationFixture(t, map[string]string{
@@ -716,6 +727,7 @@ func TestMigrateLegacyBucket_NonS3ProviderSkipsAddressing(t *testing.T) {
 
 	secret, err := getBucketConvertedSecret(t, client)
 	require.NoError(t, err)
+	require.Equal(t, []byte("gcs"), secret.Data["provider"])
 	require.NotContains(t, secret.Data, "forcePathStyle")
 	require.NotContains(t, secret.Data, "tlsEnabled")
 }

@@ -39,8 +39,9 @@ pre-built dashboards for the deployment.
 | `WeightsAndBiases` | `apps.wandb.com/v2` | Top-level desired state for a W&B deployment and its backing services. |
 | `Application` | `apps.wandb.com/v2` | Lower-level building block the operator uses to render a workload (Deployment, Service, Ingress/HTTPRoute, autoscaling, jobs) for a component. |
 
-`v1` of `WeightsAndBiases` is still served; a conversion webhook converts between
-`v1` and `v2`.
+Use `apps.wandb.com/v2` for all `WeightsAndBiases` requests. The conversion
+webhook reads objects stored by Operator v1 during an [in-place
+upgrade](docs/migrating-v1-to-v2.md). The v1 endpoint is disabled cluster-wide.
 
 ## Installation
 

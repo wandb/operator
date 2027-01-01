@@ -7,19 +7,15 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apiv2 "github.com/wandb/operator/api/v2"
-	"github.com/wandb/operator/pkg/wandb/manifest"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 var _ = Describe("managed ClickHouse naming", func() {
 	Describe("CHIClusterName", func() {
 		It("matches the cluster the CHI declares", func() {
-			wandb := clickHouseWandb()
-			spec := wandb.Spec.ClickHouse[apiv2.DefaultInstanceName].ManagedClickHouse
-
 			chi, err := ToClickHouseVendorSpec(
-				context.Background(), wandb, spec, clickHouseScheme(),
-				testObjectStorageConn(), testObjectStorageEndpoint, true, manifest.Manifest{},
+				context.Background(), clickHouseInstance(), clickHouseScheme(),
+				testObjectStorageConn(), testObjectStorageEndpoint, true,
 			)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(chi.Spec.Configuration.Clusters).To(HaveLen(1))

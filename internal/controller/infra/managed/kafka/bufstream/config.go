@@ -2,6 +2,7 @@ package bufstream
 
 import (
 	"fmt"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -66,22 +67,51 @@ type bufstreamConfig struct {
 	Admin    bufstreamListenAddr `yaml:"admin"`
 }
 
+func storageURI(clusterName string, storage objectstore.ConnInfo) string {
+	// Isolate Bufstream's objects under a dedicated key prefix (the cluster name)
+	// so they never collide with W&B artifact data, which shares the same bucket.
+	uri := storage.ProviderURI()
+	if storage.Path != "" {
+		uri = fmt.Sprintf("%s/%s", uri, storage.Path)
+	}
+	return fmt.Sprintf("%s/%s", uri, clusterName)
+}
+
+// Secret-backed locations can change without a W&B update. Compare the broker's
+// persisted destination while allowing authentication and transport changes.
+func matchesStorageLocation(config, clusterName string, storage objectstore.ConnInfo) bool {
+	var current bufstreamConfig
+	if err := yaml.Unmarshal([]byte(config), &current); err != nil {
+		return false
+	}
+	data := current.Data
+	uri := storageURI(clusterName, storage)
+	switch storage.Provider {
+	case apiv2.ObjectStoreProviderS3:
+		if data.S3 == nil || data.GCS != "" || data.Azure != nil || data.S3.URI != uri {
+			return false
+		}
+		_, existing := objectstore.SplitScheme(data.S3.Endpoint)
+		_, desired := objectstore.SplitScheme(storage.EndpointURL())
+		if existing == "" && desired == "" {
+			// The same bucket name can exist in different AWS partitions.
+			return storage.Region != "" && data.S3.Region == storage.Region
+		}
+		return existing == desired
+	case apiv2.ObjectStoreProviderGCS:
+		return data.S3 == nil && data.Azure == nil && data.GCS == uri
+	case apiv2.ObjectStoreProviderAzure:
+		return data.S3 == nil && data.GCS == "" && data.Azure != nil && data.Azure.URI == uri
+	default:
+		return false
+	}
+}
+
 // renderBufstreamConfig produces the bufstream.yaml contents for a broker that
 // stores data in the configured object-store provider and metadata in the given
 // etcd cluster endpoints.
 func renderBufstreamConfig(clusterName, advertiseHost string, etcdAddresses []string, storage objectstore.ConnInfo) (string, error) {
-	// Isolate Bufstream's objects under a dedicated key prefix (the cluster name)
-	// so they never collide with W&B artifact data, which shares the same bucket.
-	// storage is passed by value, so this only affects the rendered config.
-	uri := storage.ProviderURI()
-
-	if storage.Path != "" {
-		uri = fmt.Sprintf("%s/%s", uri, storage.Path)
-	}
-
-	uri = fmt.Sprintf("%s/%s", uri, clusterName)
-
-	data, err := renderData(storage, uri)
+	data, err := renderData(storage, storageURI(clusterName, storage))
 	if err != nil {
 		return "", err
 	}
@@ -118,6 +148,12 @@ func renderBufstreamConfig(clusterName, advertiseHost string, etcdAddresses []st
 func renderData(storage objectstore.ConnInfo, uri string) (bufstreamData, error) {
 	switch storage.Provider {
 	case apiv2.ObjectStoreProviderS3:
+		if strings.TrimSpace(storage.Region) == "" {
+			if storage.Endpoint == "" {
+				return bufstreamData{}, fmt.Errorf("native AWS S3 storage requires a region for Bufstream")
+			}
+			storage.Region = objectstore.DefaultRegion
+		}
 		return bufstreamData{S3: renderS3Storage(storage, uri)}, nil
 	case apiv2.ObjectStoreProviderGCS:
 		// GCS authenticates via workload identity / ADC, so only the bucket URI is configured.
@@ -129,18 +165,11 @@ func renderData(storage objectstore.ConnInfo, uri string) (bufstreamData, error)
 	}
 }
 
-// renderS3Storage maps the resolved connection onto Bufstream's S3 data config,
-// applying the region default, endpoint, and path-style, and wiring env-var
-// credential sources only when static keys are present.
+// Only static credentials need environment variable sources.
 func renderS3Storage(storage objectstore.ConnInfo, uri string) *bufstreamS3 {
-	region := storage.Region
-	if region == "" {
-		region = objectstore.DefaultRegion
-	}
-
 	s3 := &bufstreamS3{
 		URI:            uri,
-		Region:         region,
+		Region:         storage.Region,
 		Endpoint:       storage.EndpointURL(),
 		ForcePathStyle: storage.ForcePathStyle,
 	}

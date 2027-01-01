@@ -441,16 +441,15 @@ func TestDefaultBucketConnection(t *testing.T) {
 	_, err := DefaultBucketConnection(wandb)
 	require.Error(t, err)
 
-	wandb.Status.ObjectStoreStatus = map[string]apiv2.ObjectStoreInfraStatus{
-		apiv2.DefaultInstanceName: {Connection: apiv2.ObjectStoreConnection{
-			URL: apiv2.ValueOrSecret{ValueFrom: &apiv2.SecretValueSource{SecretKeyRef: testBucket().URL}},
-		}},
+	wandb.Status.ObjectStoreStatus = map[string]apiv2.InstanceSummary{
+		apiv2.DefaultInstanceName: {ConnectionSecretRef: &testBucket().URL.LocalObjectReference},
 	}
 	conn, err := DefaultBucketConnection(wandb)
 	require.NoError(t, err)
 	require.Equal(t, "url", conn.URL.Key)
-	require.Nil(t, conn.Region)
-	require.Len(t, collectorEnv(conn), 5)
+	require.Equal(t, "Region", conn.Region.Key)
+	require.True(t, *conn.Region.Optional)
+	require.Len(t, collectorEnv(conn), 6)
 }
 
 func allRules(roles []*rbacv1.Role) []rbacv1.PolicyRule {

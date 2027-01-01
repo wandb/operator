@@ -19,7 +19,6 @@ package reconciler
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -32,6 +31,7 @@ import (
 	"github.com/wandb/operator/internal/controller/ctrlqueue"
 	"github.com/wandb/operator/internal/logx"
 	wmetrics "github.com/wandb/operator/internal/observability/metrics"
+	"github.com/wandb/operator/internal/observability/supportbundle"
 	"github.com/wandb/operator/internal/observability/telemetry"
 	serverManifest "github.com/wandb/operator/pkg/wandb/manifest"
 	"github.com/wandb/operator/pkg/wandb/manifest/registryauth"
@@ -43,7 +43,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlClient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -55,39 +54,16 @@ const CleanupFinalizer = "wandb.apps.wandb.com/cleanup"
 var defaultRequeueMinutes = 1
 var defaultRequeueDuration = time.Duration(defaultRequeueMinutes) * time.Minute
 
-type finalizerFunc func(context.Context, ctrlClient.Client, *apiv2.WeightsAndBiases) error
-
-func runRetentionFinalizer(
-	ctx context.Context,
-	client ctrlClient.Client,
-	wandb *apiv2.WeightsAndBiases,
-	infraSpec apiv2.ManagedInfraSpec,
-	purgeFn finalizerFunc,
-	detachFn finalizerFunc,
-) error {
-	switch wandb.GetRetentionPolicy(infraSpec).OnDelete {
-	case apiv2.PurgeOnDelete:
-		return purgeFn(ctx, client, wandb)
-	case apiv2.DetachOnDelete:
-		return detachFn(ctx, client, wandb)
-	}
-	return nil
-}
-
 // Reconcile for V2 of WandB as the assumed object
 func Reconcile(
 	ctx context.Context,
 	client ctrlClient.Client,
-	apiReader ctrlClient.Reader,
-	recorder record.EventRecorder,
 	wandb *apiv2.WeightsAndBiases,
 	telemetryConfig telemetry.TelemetryRuntimeConfig,
 ) (ctrl.Result, error) {
 	ctx, log := logx.WithSlog(ctx, logx.ReconcileInfraV2)
 
 	var err error
-
-	var errorCount int
 
 	/////////////////////////
 	// Retention Finalizer
@@ -107,38 +83,17 @@ func Reconcile(
 	if isFlaggedForDeletion && !wandb.GetDeletionTimestamp().IsZero() {
 		if ctrlqueue.ContainsString(wandb.GetFinalizers(), CleanupFinalizer) {
 
+			done, err := releaseInstances(ctx, client, wandb)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if !done {
+				return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+			}
 			if err := finalizeManifestSecrets(ctx, client, wandb); err != nil {
 				return ctrl.Result{}, err
 			}
 
-			// Multi-instance infra: the per-type retention dispatcher applies the
-			// configured policy to each managed or external instance.
-			for key, spec := range wandb.Spec.ObjectStore {
-				if err = runObjectStoreRetentionFinalizer(ctx, client, wandb, key, spec); err != nil {
-					return ctrl.Result{}, err
-				}
-			}
-			for key, spec := range wandb.Spec.MySQL {
-				if err = runMysqlRetentionFinalizer(ctx, client, wandb, key, spec); err != nil {
-					return ctrl.Result{}, err
-				}
-			}
-			for key, spec := range wandb.Spec.Redis {
-				if err = runRedisRetentionFinalizer(ctx, client, wandb, key, spec); err != nil {
-					return ctrl.Result{}, err
-				}
-			}
-			for key, spec := range wandb.Spec.ClickHouse {
-				if err = runClickHouseRetentionFinalizer(ctx, client, wandb, key, spec); err != nil {
-					return ctrl.Result{}, err
-				}
-			}
-			// Kafka remains single-instance.
-			if wandb.Spec.Kafka.ManagedKafka != nil {
-				if err = runRetentionFinalizer(ctx, client, wandb, wandb.Spec.Kafka.ManagedKafka.ManagedInfraSpec, kafkaPurgeFinalizer, kafkaDetachFinalizer); err != nil {
-					return ctrl.Result{}, err
-				}
-			}
 			if err = deleteInfraHTTPRoutes(ctx, client, wandb); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -177,6 +132,14 @@ func Reconcile(
 	wandb.Status.TelemetryStatus = telemetryStatus
 	if err := updateWandbStatusIfChanged(ctx, client, wandb, statusBefore); err != nil {
 		return ctrl.Result{}, fmt.Errorf("update telemetry status: %w", err)
+	}
+
+	if err := reconcileInstances(ctx, client, wandb, nil); err != nil {
+		// Registration can be waiting for the disabled collector to release its account.
+		if !supportbundle.Enabled(wandb) {
+			reconcileSupportBundle(ctx, client, wandb, telemetryConfig)
+		}
+		return ctrl.Result{}, err
 	}
 
 	// Run before installation checks so diagnosis and cleanup can proceed even if the install cannot.
@@ -222,62 +185,19 @@ func Reconcile(
 	// Apply manifest-derived infra sizing before provisioning
 	ApplyInfraSizing(wandb, manifest)
 
-	// Consumers must see this pass's storage readiness, including a rollout we just started.
-	// Status updates reload the persisted spec, which lacks manifest-derived sizing.
+	/////////////////////////
+	// Write Infra State
+	// A status update returns the persisted CR, which lacks in-memory manifest sizing.
 	sizedSpec := wandb.Spec
-	objectStoreConditions, objectStoreConnection := objectStoreWriteState(ctx, client, wandb, manifest)
-	objectStoreConditions = objectStoreReadState(ctx, client, apiReader, wandb, objectStoreConditions)
-	res, err := objectStoreInferStatus(ctx, client, recorder, wandb, objectStoreConditions, objectStoreConnection)
-	if err != nil {
+	if err := reconcileInstances(ctx, client, wandb, &manifest); err != nil {
 		return ctrl.Result{}, err
 	}
-	ctrlResults = append(ctrlResults, res)
 	wandb.Spec = sizedSpec
-
-	// Write Infra State
-	redisConditions := redisWriteState(ctx, client, wandb, manifest)
-	mysqlConditions := mysqlWriteState(ctx, client, wandb, manifest)
-	kafkaConditions := kafkaWriteState(ctx, client, wandb, manifest)
-	clickHouseConditions := clickHouseWriteState(ctx, client, wandb, manifest)
-
-	/////////////////////////
-	// Read Infra State
-	redisConditions, redisInfraConn := redisReadState(ctx, client, wandb, redisConditions)
-	mysqlConditions, mysqlInfraConn := mysqlReadState(ctx, client, wandb, mysqlConditions)
-	kafkaConditions, kafkaInfraConn := kafkaReadState(ctx, client, wandb, kafkaConditions)
-	clickHouseConditions, clickHouseInfraConn := clickHouseReadState(ctx, client, wandb, clickHouseConditions)
-
-	/////////////////////////
-	// WandB Status Inference
-	if res, err = redisInferStatus(ctx, client, recorder, wandb, redisConditions, redisInfraConn); err != nil {
-		errorCount++
-	}
-	ctrlResults = append(ctrlResults, res)
-
-	if res, err = mysqlInferStatus(ctx, client, recorder, wandb, mysqlConditions, mysqlInfraConn); err != nil {
-		errorCount++
-	}
-	ctrlResults = append(ctrlResults, res)
-
-	if res, err = kafkaInferStatus(ctx, client, recorder, wandb, kafkaConditions, kafkaInfraConn); err != nil {
-		errorCount++
-	}
-	ctrlResults = append(ctrlResults, res)
-
-	if res, err = clickHouseInferStatus(ctx, client, recorder, wandb, clickHouseConditions, clickHouseInfraConn); err != nil {
-		errorCount++
-	}
-	ctrlResults = append(ctrlResults, res)
-
 	recordInfraStateMetrics(wandb)
-
 	if err = inferState(ctx, client, wandb); err != nil {
-		errorCount++
+		return ctrl.Result{}, err
 	}
-
-	if errorCount > 0 {
-		return ctrl.Result{}, errors.New("infra state update errors")
-	}
+	var res ctrl.Result
 
 	if err := telemetry.ReconcileTelemetryConnectionSecret(ctx, client, wandb, telemetryConfig); err != nil {
 		log.Error("failed to reconcile telemetry connection secret", logx.ErrAttr(err))
@@ -292,7 +212,7 @@ func Reconcile(
 
 	redisReady := redisAllReady(wandb)
 	mysqlReady := mysqlAllReady(wandb)
-	kafkaReady := wandb.Status.KafkaStatus.Ready
+	kafkaReady := wandb.Status.KafkaStatus != nil && wandb.Status.KafkaStatus.Ready
 	objectStoreReady := objectStoreAllReady(wandb)
 	clickHouseReady := clickHouseAllReady(wandb)
 
@@ -420,7 +340,7 @@ func ReconcileWandbManifest(
 
 	redisReady := redisAllReady(wandb)
 	mysqlReady := mysqlAllReady(wandb)
-	kafkaReady := wandb.Status.KafkaStatus.Ready
+	kafkaReady := wandb.Status.KafkaStatus != nil && wandb.Status.KafkaStatus.Ready
 	objectStoreReady := objectStoreAllReady(wandb)
 	clickHouseReady := clickHouseAllReady(wandb)
 
@@ -1409,9 +1329,9 @@ func resolveCRFieldSecretSelector(obj any, path string) (corev1.SecretKeySelecto
 
 // allInstancesReady reports whether every instance (managed or external) has a
 // ready status.
-func allInstancesReady[S any, T any](specs map[string]S, statuses map[string]T, ready func(T) bool) bool {
+func allInstancesReady[S any](specs map[string]S, statuses map[string]apiv2.InstanceSummary) bool {
 	for key := range specs {
-		if !ready(statuses[key]) {
+		if !statuses[key].Ready {
 			return false
 		}
 	}
@@ -1419,19 +1339,19 @@ func allInstancesReady[S any, T any](specs map[string]S, statuses map[string]T, 
 }
 
 func redisAllReady(wandb *apiv2.WeightsAndBiases) bool {
-	return allInstancesReady(wandb.Spec.Redis, wandb.Status.RedisStatus, func(s apiv2.RedisInfraStatus) bool { return s.Ready })
+	return allInstancesReady(wandb.Spec.Redis, wandb.Status.RedisStatus)
 }
 
 func mysqlAllReady(wandb *apiv2.WeightsAndBiases) bool {
-	return allInstancesReady(wandb.Spec.MySQL, wandb.Status.MySQLStatus, func(s apiv2.MysqlInfraStatus) bool { return s.Ready })
+	return allInstancesReady(wandb.Spec.MySQL, wandb.Status.MySQLStatus)
 }
 
 func objectStoreAllReady(wandb *apiv2.WeightsAndBiases) bool {
-	return allInstancesReady(wandb.Spec.ObjectStore, wandb.Status.ObjectStoreStatus, func(s apiv2.ObjectStoreInfraStatus) bool { return s.Ready })
+	return allInstancesReady(wandb.Spec.ObjectStore, wandb.Status.ObjectStoreStatus)
 }
 
 func clickHouseAllReady(wandb *apiv2.WeightsAndBiases) bool {
-	return allInstancesReady(wandb.Spec.ClickHouse, wandb.Status.ClickHouseStatus, func(s apiv2.ClickHouseInfraStatus) bool { return s.Ready })
+	return allInstancesReady(wandb.Spec.ClickHouse, wandb.Status.ClickHouseStatus)
 }
 
 // recordInfraStateMetrics publishes the current state of each dependency as
@@ -1450,7 +1370,7 @@ func recordInfraStateMetrics(wandb *apiv2.WeightsAndBiases) {
 	for key, s := range wandb.Status.ClickHouseStatus {
 		wmetrics.SetInfraState(ns, name, "clickhouse", key, s.State)
 	}
-	if wandb.Spec.Kafka.ManagedKafka != nil {
+	if wandb.Spec.Kafka.ManagedKafka != nil && wandb.Status.KafkaStatus != nil {
 		wmetrics.SetInfraState(ns, name, "kafka", "", wandb.Status.KafkaStatus.State)
 	}
 }

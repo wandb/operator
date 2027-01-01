@@ -24,15 +24,10 @@ func ComputeStatus(
 	ctx context.Context,
 	enabled bool,
 	oldConditions, currentConditions []metav1.Condition,
-	connection *apiv2.ClickHouseConnection,
 	currentGeneration int64,
-) (apiv2.ClickHouseInfraStatus, []corev1.Event, ctrl.Result) {
+) (apiv2.WBInfraStatus, []corev1.Event, ctrl.Result) {
 	ctx, _ = logx.WithSlog(ctx, logx.ClickHouse)
-	result := apiv2.ClickHouseInfraStatus{}
-
-	if connection != nil {
-		result.Connection = *connection
-	}
+	result := apiv2.WBInfraStatus{}
 
 	currentConditions = applyDefaultConditions(currentConditions)
 

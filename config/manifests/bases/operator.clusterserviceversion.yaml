@@ -17,6 +17,7 @@ metadata:
     features.operators.openshift.io/token-auth-azure: "false"
     features.operators.openshift.io/token-auth-gcp: "false"
     operatorframework.io/suggested-namespace: wandb-system
+    operators.operatorframework.io/internal-objects: '["bufstreaminstances.apps.wandb.com","clickhouseinstances.apps.wandb.com","mysqlinstances.apps.wandb.com","objectstoreinstances.apps.wandb.com","redisinstances.apps.wandb.com"]'
     repository: https://github.com/wandb/operator
     support: WeightsAndBiases
   name: wandb-operator.v0.0.0
@@ -35,16 +36,36 @@ spec:
       kind: Application
       name: applications.apps.wandb.com
       version: v2
+    - description: Manages a Bufstream service for a W&B installation.
+      displayName: Bufstream Instance
+      kind: BufstreamInstance
+      name: bufstreaminstances.apps.wandb.com
+      version: v2
+    - description: Manages ClickHouse and Keeper for a W&B installation.
+      displayName: ClickHouse Instance
+      kind: ClickHouseInstance
+      name: clickhouseinstances.apps.wandb.com
+      version: v2
+    - description: Manages a MySQL service for a W&B installation.
+      displayName: MySQL Instance
+      kind: MySQLInstance
+      name: mysqlinstances.apps.wandb.com
+      version: v2
+    - description: Manages object storage for a W&B installation.
+      displayName: Object Store Instance
+      kind: ObjectStoreInstance
+      name: objectstoreinstances.apps.wandb.com
+      version: v2
+    - description: Manages a Redis service for a W&B installation.
+      displayName: Redis Instance
+      kind: RedisInstance
+      name: redisinstances.apps.wandb.com
+      version: v2
     - description: WeightsAndBiases is the Schema for the weightsandbiases API.
       displayName: Weights And Biases
       kind: WeightsAndBiases
       name: weightsandbiases.apps.wandb.com
       version: v2
-    - description: WeightsAndBiases is the Schema for the weightsandbiases API
-      displayName: Weights & Biases
-      kind: WeightsAndBiases
-      name: weightsandbiases.apps.wandb.com
-      version: v1
     required:
     - description: ClickHouse cluster managed by the Altinity ClickHouse operator.
       displayName: ClickHouse Installation
@@ -89,9 +110,9 @@ spec:
       reconciles every W&B application it describes (frontend, API, parquet, Weave, ...),
       including generated secrets, Kafka topics, and database migrations.
     - Provisions the backing infrastructure or connects to infrastructure you already run.
-      Each of MySQL, Redis, ClickHouse, Kafka, and object storage can be **managed** by the
-      operator (via the ClickHouse, Redis, Moco, and SeaweedFS operators) or **external**
-      (`spec.<infra>.default.external*` with values or Secret references).
+      Configure MySQL, Redis, ClickHouse, Bufstream (`spec.kafka`), and object storage
+      on the `WeightsAndBiases` resource. The operator creates and manages the internal
+      service instances and reports their readiness on the same resource.
     - Applies presets via `spec.size` (`dev`, `micro`, `small`, `medium`, `large`, `xlarge`,
       `xxlarge`) and lets you
       override resources, storage, and replicas per component.
@@ -104,9 +125,9 @@ spec:
 
     ## Prerequisites and manual steps
 
-    - **This is a beta (2.0.0-beta.x) release** of the v2 operator. It ships the `v2` API as
-      storage version with conversion webhooks for existing `v1` resources. Do not run it on
-      production clusters without testing the upgrade path first.
+    - **This is a beta (2.0.0-beta.x) release** of the v2 operator. Use `apps.wandb.com/v2`
+      for all requests. The conversion webhook reads existing resources stored as `v1`.
+      Test the upgrade path before deploying to production.
     - Installing requires `cluster-admin`: the operator manages cluster-scoped RBAC and
       OpenShift SecurityContextConstraints grants.
     - **OpenShift: bring your own ingress.** The bundled frontend does not run under the

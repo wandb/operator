@@ -638,31 +638,27 @@ func newNetworkingWandb(name string, infraNamespace string) (*apiv2.WeightsAndBi
 
 func markWandbReadyForNetworking(ctx context.Context, name, namespace string) *apiv2.WeightsAndBiases {
 	wandb := getWandb(ctx, name, namespace)
-	wandb.Status.MySQLStatus = map[string]apiv2.MysqlInfraStatus{
+	wandb.Status.MySQLStatus = map[string]apiv2.InstanceSummary{
 		apiv2.DefaultInstanceName: {
-			WBInfraStatus: apiv2.WBInfraStatus{Ready: true},
-			Connection: apiv2.MysqlConnection{
-				URL: apiv2.ValueFromSecret(name, "mysql-url", false),
-			},
+			Ready:               true,
+			ConnectionSecretRef: &corev1.LocalObjectReference{Name: name},
 		},
 	}
-	wandb.Status.RedisStatus = map[string]apiv2.RedisInfraStatus{
+	wandb.Status.RedisStatus = map[string]apiv2.InstanceSummary{
 		apiv2.DefaultInstanceName: {
-			WBInfraStatus: apiv2.WBInfraStatus{Ready: true},
+			Ready: true,
 		},
 	}
-	wandb.Status.KafkaStatus.Ready = true
-	wandb.Status.ObjectStoreStatus = map[string]apiv2.ObjectStoreInfraStatus{
+	wandb.Status.KafkaStatus = &apiv2.InstanceSummary{Ready: true}
+	wandb.Status.ObjectStoreStatus = map[string]apiv2.InstanceSummary{
 		apiv2.DefaultInstanceName: {
-			WBInfraStatus: apiv2.WBInfraStatus{Ready: true},
+			Ready: true,
 		},
 	}
-	wandb.Status.ClickHouseStatus = map[string]apiv2.ClickHouseInfraStatus{
+	wandb.Status.ClickHouseStatus = map[string]apiv2.InstanceSummary{
 		apiv2.DefaultInstanceName: {
-			WBInfraStatus: apiv2.WBInfraStatus{Ready: true},
-			Connection: apiv2.ClickHouseConnection{
-				URL: apiv2.ValueFromSecret(name, "clickhouse-url", false),
-			},
+			Ready:               true,
+			ConnectionSecretRef: &corev1.LocalObjectReference{Name: name},
 		},
 	}
 	wandb.Status.Wandb.Migration.Version = wandb.Spec.Wandb.Version
