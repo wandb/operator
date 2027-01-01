@@ -110,9 +110,7 @@ func plannedInstance(w *v2.WeightsAndBiases, i Instance, key, name, namespace st
 	i.SetNamespace(namespace)
 	*i.Inputs = v2.InstanceInputs{Installation: w.Name, InstallationNamespace: w.Namespace, InstallationUID: w.UID, Key: key}
 	if i.managed && dependency != "" {
-		if _, ok := w.Spec.ObjectStore[dependency]; !ok {
-			dependency = v2.DefaultInstanceName
-		}
+		dependency = storeKey(w, dependency)
 		i.Inputs.ObjectStoreKey = dependency
 		setStoreBinding(i.Inputs, w.Status.ObjectStoreStatus[dependency].Ref)
 	}

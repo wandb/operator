@@ -67,7 +67,12 @@ values it will read:
    `global.host` is set; conversion maps it to `spec.wandb.hostname`, which is
    required. For an ingress installation, verify that `ingress.class` is
    set to the installed class. A missing class prevents the first v2 write.
-5. Determine whether the v1 W&B Helm release owns Redis or another dependency
+5. For native AWS S3, verify the existing bucket's region and set it in
+   `global.bucket.region` before the upgrade. Conversion also accepts
+   `global.defaultBucket.region` as a fallback. A `region` query parameter
+   in the bucket name or path takes precedence. A custom S3 endpoint does
+   not require a region.
+6. Determine whether the v1 W&B Helm release owns Redis or another dependency
    that v2 will continue using:
 
    ```bash
@@ -213,7 +218,24 @@ Confirm:
   correct.
 - ClickHouse landed as expected (see [Known migration caveats](#known-migration-caveats)).
 
-If a field is wrong, patch that field on the live CR.
+Patch mutable fields on the live CR. The operator locks the storage
+destination when it initializes the bucket.
+
+### Resume a migration paused for a missing AWS region
+
+If the controller reports `v1 AWS S3 bucket has no region`, it pauses before
+releasing v1 ownership. The converted resource remains readable and deletion
+stays blocked during handoff. Verify the bucket's actual AWS region before
+setting it. For example, for a bucket in `eu-west-1`, run
+
+```bash
+kubectl -n <wandb-namespace> patch wandb.v2.apps.wandb.com <wandb-name> \
+  --type=merge -p '{"spec":{"objectStore":{"default":{"externalObjectStore":{"region":{"value":"eu-west-1"}}}}}}'
+```
+
+The operator resumes automatically. This one-time assignment is available
+only while the v1 bucket is pending and the original region is missing.
+Leave the pending annotation and finalizers intact.
 
 ## Wait for the cutover gates
 

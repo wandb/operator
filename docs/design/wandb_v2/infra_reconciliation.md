@@ -2,6 +2,9 @@
 
 **Operator v2 implementation and proposed follow-up work**
 
+For the previous and current ownership models, see
+[Infrastructure ownership and reconciliation](infrastructure_walkthrough.md).
+
 The manager runs **one controller per service kind** and creates one
 namespaced resource per configured instance. The `apps.wandb.com/v2` W&B
 spec stays compatible. W&B resolves the server manifest and sizing and
@@ -57,8 +60,9 @@ references and effective policies. It still handles database initialization,
 migrations and application rollout. The [service summary](../../../api/v2/infra_instance_types.go)
 on W&B contains identity, policy, health, a connection Secret reference and
 cleanup progress. Detailed conditions and resource identities stay on the
-instance. Consolidation reduced the generated W&B CRD from 387,617 to
-334,733 bytes of YAML with the same v2 spec schema.
+instance. The [schema comparison](infrastructure_walkthrough.md#schema-size)
+shows how the smaller W&B status and five additional CRDs affect the
+generated YAML. The W&B v2 spec schema is unchanged.
 
 ### Credentials and dependencies
 
@@ -145,7 +149,7 @@ once during binding to choose the initial phase.
 
 Both [validating webhooks](../../../deploy/operator/templates/webhooks.yaml)
 fail closed. The [W&B guard](../../../internal/webhook/v2/instance_retention.go)
-blocks DELETE through v1 and v2 during incomplete registration or transfer,
+blocks W&B DELETE through v2 during incomplete registration or transfer,
 on legacy provider roots still controlled by W&B, or on unsafe dependency
 policies. The [instance guard](../../../internal/webhook/v2/instance_admission.go)
 restricts writes to the operator with narrow exceptions for orphaning and

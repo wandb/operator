@@ -128,7 +128,9 @@ func TestReattachKeepsExternalStore(t *testing.T) {
 		Bucket: v2.LiteralValue("original"), Endpoint: v2.ValueFromSecret("store", "host", false),
 		SecretKey: v2.LiteralValue("initial"),
 	}}
-	w.Spec.ObjectStore["bufstream"] = v2.ObjectStoreSpec{ExternalObjectStore: &v2.ObjectStoreConnection{Bucket: v2.LiteralValue("broker")}}
+	w.Spec.ObjectStore["bufstream"] = v2.ObjectStoreSpec{ExternalObjectStore: &v2.ObjectStoreConnection{
+		Bucket: v2.LiteralValue("broker"), Region: v2.LiteralValue("us-east-1"),
+	}}
 	require.NoError(t, c.Update(ctx, w))
 	require.NoError(t, reconcileInstances(ctx, c, w, &manifest.Manifest{}))
 	require.NoError(t, c.Delete(ctx, w))

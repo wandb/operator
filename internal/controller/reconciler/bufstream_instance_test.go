@@ -56,35 +56,154 @@ func TestBufstreamInstanceRejectsForeignAndReplacedObjects(t *testing.T) {
 	require.Empty(t, replacement.OwnerReferences)
 }
 
-func TestBufstreamAdoptsBetaDefaultRegion(t *testing.T) {
+func adoptBetaBufstream(t *testing.T, conn v2.ObjectStoreConnection, withConfig bool) (client.Client, *v2.WeightsAndBiases, Instance) {
+	t.Helper()
 	ctx := t.Context()
 	c, w := serviceFixture(t)
-	w.Spec.ObjectStore["bufstream"] = v2.ObjectStoreSpec{ExternalObjectStore: &v2.ObjectStoreConnection{Bucket: v2.LiteralValue("files")}}
+	w.Spec.MySQL, w.Spec.ClickHouse = nil, nil
+	conn.Bucket = v2.LiteralValue("files")
+	w.Spec.ObjectStore["default"] = v2.ObjectStoreSpec{ExternalObjectStore: &conn}
 	require.NoError(t, c.Update(ctx, w))
-	config := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "broker-config", Namespace: w.Namespace},
-		Data:       map[string]string{"bufstream.yaml": "data:\n  s3:\n    uri: s3://files/broker\n    region: us-east-1\n"},
+	require.NoError(t, c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "storage", Namespace: w.Namespace},
+		Data: map[string][]byte{
+			"provider": []byte("s3"), "empty": {}, "region": []byte("us-east-1"), "other": []byte("us-west-2"),
+		},
+	}))
+	app := &v2.Application{ObjectMeta: metav1.ObjectMeta{Name: "broker", Namespace: w.Namespace}}
+	require.NoError(t, ctrl.SetControllerReference(w, app, c.Scheme()))
+	require.NoError(t, c.Create(ctx, app))
+	if withConfig {
+		config := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "broker-config", Namespace: w.Namespace},
+			Data:       map[string]string{"bufstream.yaml": "data:\n  s3:\n    uri: s3://files/broker\n    region: us-east-1\n"},
+		}
+		require.NoError(t, ctrl.SetControllerReference(w, config, c.Scheme()))
+		require.NoError(t, c.Create(ctx, config))
 	}
-	require.NoError(t, ctrl.SetControllerReference(w, config, c.Scheme()))
-	require.NoError(t, c.Create(ctx, config))
 	require.NoError(t, reconcileInstances(ctx, c, w, nil))
 	broker, err := runService(t, c, w, "BufstreamInstance/default")
 	require.NoError(t, err)
 	require.True(t, broker.State.Adopted)
+	return c, w, reconcileStoreAndBroker(t, c, w)
+}
+
+func reconcileStoreAndBroker(t *testing.T, c client.Client, w *v2.WeightsAndBiases) Instance {
+	t.Helper()
+	ctx := t.Context()
 	require.NoError(t, reconcileInstances(ctx, c, w, &manifest.Manifest{}))
-	store, err := runService(t, c, w, "ObjectStoreInstance/bufstream")
+	store, err := runService(t, c, w, "ObjectStoreInstance/default")
 	require.NoError(t, err)
 	require.True(t, store.State.Ready)
 	// The fake client does not convert Secret stringData to data.
 	source := &corev1.Secret{}
 	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: store.State.ConnectionSecretRef.Name}, source))
-	source.Data = map[string][]byte{"Provider": []byte("s3"), "Bucket": []byte("files")}
+	source.Data = map[string][]byte{}
+	for key, value := range source.StringData {
+		source.Data[key] = []byte(value)
+	}
 	require.NoError(t, c.Update(ctx, source))
-	broker, err = runService(t, c, w, "BufstreamInstance/default")
+	broker, err := runService(t, c, w, "BufstreamInstance/default")
 	require.NoError(t, err)
-	require.NotNil(t, broker.State.ConnectionSecretRef, "%v", broker.State.Conditions)
-	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(config), config))
-	require.Contains(t, config.Data["bufstream.yaml"], "region: us-east-1")
+	return broker
+}
+
+func detachBetaBufstream(t *testing.T, c client.Client, w *v2.WeightsAndBiases) *v2.WeightsAndBiases {
+	t.Helper()
+	ctx := t.Context()
+	require.NoError(t, c.Delete(ctx, w))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(w), w))
+	_, err := releaseInstances(ctx, c, w)
+	require.NoError(t, err)
+	for _, id := range []string{"ObjectStoreInstance/default", "BufstreamInstance/default"} {
+		_, err := runService(t, c, w, id)
+		require.NoError(t, err)
+	}
+	done, err := releaseInstances(ctx, c, w)
+	require.NoError(t, err)
+	require.True(t, done)
+	return recreateInstallation(t, c, w)
+}
+
+func TestBufstreamBetaRegionRecovery(t *testing.T) {
+	secret := func(key string) v2.ValueOrSecret { return v2.ValueFromSecret("storage", key, false) }
+	for name, conn := range map[string]v2.ObjectStoreConnection{
+		"omitted":               {},
+		"literal":               {Region: v2.LiteralValue("us-east-1")},
+		"region Secret":         {Region: secret("region")},
+		"empty region Secret":   {Region: secret("empty")},
+		"missing optional key":  {Region: v2.ValueFromSecret("storage", "absent", true)},
+		"provider Secret":       {Provider: secret("provider")},
+		"empty endpoint Secret": {Endpoint: secret("empty")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			c, w, broker := adoptBetaBufstream(t, conn, true)
+			require.NotNil(t, broker.State.ConnectionSecretRef, "%v", broker.State.Conditions)
+			config := &corev1.ConfigMap{}
+			require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: "broker-config"}, config))
+			require.Contains(t, config.Data["bufstream.yaml"], "region: us-east-1")
+			require.Equal(t, config.UID, broker.State.Resources["ConfigMap/broker-config"])
+
+			next := detachBetaBufstream(t, c, w)
+			target := next.Spec.ObjectStore["default"].ExternalObjectStore
+			target.Region = v2.LiteralValue("us-west-2")
+			require.Error(t, CheckReattachment(ctx, c, c.Scheme(), next))
+			target.Region = v2.LiteralValue("us-east-1")
+			if ref := conn.Region.SecretKeyRef(); ref != nil && ref.Key == "region" {
+				target.Region = conn.Region
+			}
+			require.NoError(t, CheckReattachment(ctx, c, c.Scheme(), next))
+			require.NoError(t, c.Update(ctx, next))
+			require.NoError(t, reconcileInstances(ctx, c, next, nil))
+			require.Equal(t, broker.GetUID(), next.Status.KafkaStatus.Ref.UID)
+		})
+	}
+}
+
+func TestBufstreamBetaRegionRequiresMatchingConfig(t *testing.T) {
+	t.Run("missing config", func(t *testing.T) {
+		c, w, broker := adoptBetaBufstream(t, v2.ObjectStoreConnection{}, false)
+		require.Nil(t, broker.State.ConnectionSecretRef)
+		require.True(t, apierrors.IsNotFound(c.Get(t.Context(), client.ObjectKey{Namespace: w.Namespace, Name: "broker-config"}, &corev1.ConfigMap{})))
+	})
+	t.Run("different region in Secret", func(t *testing.T) {
+		c, w, broker := adoptBetaBufstream(t, v2.ObjectStoreConnection{Region: v2.ValueFromSecret("storage", "other", false)}, true)
+		require.Nil(t, broker.State.ConnectionSecretRef)
+		config := &corev1.ConfigMap{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: w.Namespace, Name: "broker-config"}, config))
+		require.Contains(t, config.Data["bufstream.yaml"], "region: us-east-1")
+	})
+	t.Run("same selector changed while detached", func(t *testing.T) {
+		ctx := t.Context()
+		conn := v2.ObjectStoreConnection{Region: v2.ValueFromSecret("storage", "empty", false)}
+		c, w, broker := adoptBetaBufstream(t, conn, true)
+		require.NotNil(t, broker.State.ConnectionSecretRef)
+		next := detachBetaBufstream(t, c, w)
+		secret := &corev1.Secret{}
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Name: "storage", Namespace: w.Namespace}, secret))
+		secret.Data["empty"] = []byte("us-west-2")
+		require.NoError(t, c.Update(ctx, secret))
+		require.Error(t, CheckReattachment(ctx, c, c.Scheme(), next))
+		require.Error(t, reconcileInstances(ctx, c, next, nil))
+		require.Empty(t, registeredInstances(next))
+	})
+	t.Run("replaced config after detach", func(t *testing.T) {
+		ctx := t.Context()
+		c, w, broker := adoptBetaBufstream(t, v2.ObjectStoreConnection{}, true)
+		require.NotNil(t, broker.State.ConnectionSecretRef)
+		next := detachBetaBufstream(t, c, w)
+		next.Spec.ObjectStore["default"].ExternalObjectStore.Region = v2.LiteralValue("us-east-1")
+		config := &corev1.ConfigMap{}
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: "broker-config"}, config))
+		require.NoError(t, c.Delete(ctx, config))
+		config.ResourceVersion, config.UID = "", ""
+		require.NoError(t, c.Create(ctx, config))
+		require.NotEqual(t, broker.State.Resources["ConfigMap/broker-config"], config.UID)
+		require.Error(t, CheckReattachment(ctx, c, c.Scheme(), next))
+		require.Error(t, reconcileInstances(ctx, c, next, nil))
+		require.Empty(t, registeredInstances(next))
+	})
 }
 
 func TestBufstreamActiveAndDetach(t *testing.T) {

@@ -15,6 +15,26 @@ const (
 	ClickHouseObjectStoreKey = "clickhouse"
 )
 
+func storeKey(w *v2.WeightsAndBiases, dedicated string) string {
+	if _, ok := w.Spec.ObjectStore[dedicated]; ok {
+		return dedicated
+	}
+	return v2.DefaultInstanceName
+}
+
+// ManagedStoreConsumers reports which managed services will persist data in this store.
+func ManagedStoreConsumers(w *v2.WeightsAndBiases, key string) (broker, disk bool) {
+	broker = w.Spec.Kafka.ManagedKafka != nil && storeKey(w, BufstreamObjectStoreKey) == key
+	if storeKey(w, ClickHouseObjectStoreKey) == key {
+		for _, ch := range w.Spec.ClickHouse {
+			if ch.ManagedClickHouse != nil {
+				return broker, true
+			}
+		}
+	}
+	return broker, false
+}
+
 // SameStoreLocation compares the inputs that determine each consumer's actual
 // storage destination. Credentials and transport can rotate independently.
 func SameStoreLocation(kind string, a, b v2.ObjectStoreConnection) bool {

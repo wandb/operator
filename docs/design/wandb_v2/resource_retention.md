@@ -107,13 +107,19 @@ External ClickHouse connections have no operator-managed disk.
 
 For AWS S3, set `externalObjectStore.region` when configuring a store for
 managed ClickHouse or Bufstream. You can supply a literal or a Secret
-reference. The region is immutable from creation, even before the first
-disk or broker is provisioned. S3-compatible stores with a custom
-`endpoint` do not require a region.
+reference. Create any Secrets referenced by `provider`, `endpoint` or
+`region` in the W&B namespace before applying the CR. Admission resolves
+those values and requires a nonempty region for native AWS S3. The region
+is immutable from creation, even before the first disk or broker is
+provisioned. S3-compatible stores with a custom `endpoint` do not require a
+region. For v1 upgrades, see [resuming a migration with a missing region](../../migrating-v1-to-v2.md#resume-a-migration-paused-for-a-missing-aws-region).
 
-Bufstream brokers adopted from beta.9 or beta.10 that omitted the AWS
-region keep their original `us-east-1` destination. Specify `us-east-1`
-explicitly when reattaching those brokers to a new installation.
+Bufstream in beta.9 and beta.10 used `us-east-1` when the AWS region was
+omitted, a Secret value was empty or an optional key was absent. Adoption
+preserves that default only when the original broker ConfigMap confirms the
+destination. Specify `us-east-1` explicitly when reattaching those brokers.
+The operator checks the resolved destination against the recorded ConfigMap
+before transferring ownership, even when the Secret references are unchanged.
 
 For Azure, keep the storage account name or its Secret reference stable.
 See [Rotating Azure credentials for Bufstream](../../infra-connection-settings.md#rotating-azure-credentials-for-bufstream).

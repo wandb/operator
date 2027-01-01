@@ -12,16 +12,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func ResolveSecretKey(ctx context.Context, c client.Client, namespace string, sel corev1.SecretKeySelector) (string, error) {
+func ResolveSecretKey(ctx context.Context, c client.Reader, namespace string, sel corev1.SecretKeySelector) (string, error) {
 	return resolveSecretKey(ctx, c, namespace, sel, nil)
 }
 
-func resolveSecretKey(ctx context.Context, c client.Client, namespace string, sel corev1.SecretKeySelector, cache map[string]*corev1.Secret) (string, error) {
+func resolveSecretKey(ctx context.Context, c client.Reader, namespace string, sel corev1.SecretKeySelector, cache map[string]*corev1.Secret) (string, error) {
 	if sel.Name == "" {
 		return "", nil
 	}
 	secret := cache[sel.Name]
 	if secret == nil {
+		if c == nil {
+			return "", fmt.Errorf("cannot verify secret %s/%s", namespace, sel.Name)
+		}
 		secret = &corev1.Secret{}
 		found, err := common.GetResource(ctx, c, types.NamespacedName{Namespace: namespace, Name: sel.Name}, "Secret", secret)
 		if err != nil {
@@ -103,7 +106,7 @@ func WriteConnectionSecret(
 
 func ResolveFields(
 	ctx context.Context,
-	c client.Client,
+	c client.Reader,
 	namespace string,
 	fields map[string]corev1.SecretKeySelector,
 ) (map[string]string, error) {
@@ -124,7 +127,7 @@ func ResolveFields(
 
 // ResolveValue returns a ValueOrSecret's literal value, or reads the referenced
 // Secret key. An unset value yields "".
-func ResolveValue(ctx context.Context, c client.Client, namespace string, v apiv2.ValueOrSecret) (string, error) {
+func ResolveValue(ctx context.Context, c client.Reader, namespace string, v apiv2.ValueOrSecret) (string, error) {
 	if v.Value != "" {
 		return v.Value, nil
 	}

@@ -9,7 +9,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	appsv2 "github.com/wandb/operator/api/v2"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 )
 
@@ -63,8 +65,14 @@ func TestOLMSamplesAreAdmitted(t *testing.T) {
 			case "apps.wandb.com/v2 WeightsAndBiases":
 				var wandb appsv2.WeightsAndBiases
 				require.NoError(t, yaml.UnmarshalStrict(raw, &wandb))
+				wandb.Namespace = "default"
 				require.NoError(t, (&WeightsAndBiasesCustomDefaulter{}).Default(ctx, &wandb))
-				_, err := (&WeightsAndBiasesCustomValidator{}).ValidateCreate(ctx, &wandb)
+				store := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: "wandb-object-store", Namespace: wandb.Namespace},
+					Data:       map[string][]byte{"bucket": []byte("files"), "region": []byte("eu-west-1")},
+				}
+				v := WeightsAndBiasesCustomValidator{reader: fake.NewClientBuilder().WithObjects(store).Build()}
+				_, err := v.ValidateCreate(ctx, &wandb)
 				require.NoError(t, err)
 			case "apps.wandb.com/v2 Application":
 				var app appsv2.Application

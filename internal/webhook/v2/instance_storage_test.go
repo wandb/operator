@@ -6,7 +6,9 @@ import (
 	"github.com/stretchr/testify/require"
 	v1 "github.com/wandb/operator/api/v1"
 	v2 "github.com/wandb/operator/api/v2"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func TestBufstreamStoreAdmission(t *testing.T) {
@@ -146,10 +148,41 @@ func TestStoreAdmissionAllowsInitialV1Bucket(t *testing.T) {
 	delete(next.Annotations, v1.BucketPendingAnnotation)
 	next.Spec.ObjectStore["default"].ExternalObjectStore.Bucket = v2.ValueFromSecret("example-bucket-converted", "bucket", false)
 	_, err := v.ValidateUpdate(ctx, old, next)
+	require.ErrorContains(t, err, "externalObjectStore.region")
+
+	v = regionValidator()
+	next.Spec.ObjectStore["default"].ExternalObjectStore.Region = v2.ValueFromSecret("s3", "region", false)
+	_, err = v.ValidateUpdate(ctx, old, next)
 	require.NoError(t, err)
 	next.Spec.ObjectStore["default"].ExternalObjectStore.Bucket = v2.LiteralValue("other")
 	_, err = v.ValidateUpdate(ctx, old, next)
 	require.ErrorContains(t, err, "object store is immutable")
+}
+
+func TestV1BucketRegionInitialization(t *testing.T) {
+	ctx := t.Context()
+	v := regionValidator()
+	old := missingRegionFixture(t, "default")
+	old.Spec.ObjectStore["default"].ExternalObjectStore.Bucket = v2.ValueOrSecret{}
+	old.Annotations = map[string]string{v1.BucketPendingAnnotation: `{"name":"files"}`}
+	_, err := v.ValidateCreate(ctx, old)
+	require.Error(t, err)
+	next := old.DeepCopy()
+	next.Spec.ObjectStore["default"].ExternalObjectStore.Region = v2.ValueFromSecret("s3", "region", false)
+	_, err = v.ValidateUpdate(ctx, old, next)
+	require.NoError(t, err)
+	changed := next.DeepCopy()
+	changed.Spec.ObjectStore["default"].ExternalObjectStore.Region = v2.LiteralValue("us-west-2")
+	_, err = v.ValidateUpdate(ctx, next, changed)
+	require.ErrorContains(t, err, "immutable")
+
+	old.Spec.Kafka.ManagedKafka = nil
+	for _, raw := range []string{`{"name":"files","region":"eu-west-1"}`, `{"name":"files?region=eu-west-1"}`} {
+		old.Annotations[v1.BucketPendingAnnotation] = raw
+		next.Annotations[v1.BucketPendingAnnotation] = raw
+		_, err = v.ValidateUpdate(ctx, old, next)
+		require.ErrorContains(t, err, "region")
+	}
 }
 
 func missingRegionFixture(t *testing.T, key string) *v2.WeightsAndBiases {
@@ -162,8 +195,20 @@ func missingRegionFixture(t *testing.T, key string) *v2.WeightsAndBiases {
 	return w
 }
 
+func regionValidator() WeightsAndBiasesCustomValidator {
+	store := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "s3", Namespace: "default"},
+		Data: map[string][]byte{
+			"provider": []byte("s3"), "gcs": []byte("gcs"), "azure": []byte("azure"),
+			"region": []byte("us-east-1"), "host": []byte("s3.example.com"),
+			"empty": {}, "blank": []byte("  "),
+		},
+	}
+	return WeightsAndBiasesCustomValidator{reader: fake.NewClientBuilder().WithObjects(store).Build()}
+}
+
 func TestNativeS3RegionRequiredAndImmutable(t *testing.T) {
-	v := WeightsAndBiasesCustomValidator{}
+	v := regionValidator()
 	for _, key := range []string{"default", "clickhouse", "bufstream"} {
 		t.Run(key, func(t *testing.T) {
 			ctx := t.Context()
@@ -211,6 +256,61 @@ func TestNativeS3RegionRequiredAndImmutable(t *testing.T) {
 	}
 }
 
+func TestSecretBackedRegionAdmission(t *testing.T) {
+	v := regionValidator()
+	ref := func(key string) v2.ValueOrSecret { return v2.ValueFromSecret("s3", key, false) }
+	optional := v2.ValueFromSecret("s3", "missing", true)
+	for _, key := range []string{"default", "clickhouse", "bufstream"} {
+		base := missingRegionFixture(t, key)
+		for _, tc := range []struct {
+			name                       string
+			provider, endpoint, region v2.ValueOrSecret
+			requireRegion              bool
+		}{
+			{name: "native S3", provider: ref("provider"), requireRegion: true},
+			{name: "empty provider defaults to S3", provider: ref("empty"), requireRegion: true},
+			{name: "optional provider defaults to S3", provider: optional, requireRegion: true},
+			{name: "empty endpoint", endpoint: ref("empty"), requireRegion: true},
+			{name: "optional endpoint", endpoint: optional, requireRegion: true},
+			{name: "empty region", region: ref("empty"), requireRegion: true},
+			{name: "blank region", region: ref("blank"), requireRegion: true},
+			{name: "optional region", region: optional, requireRegion: true},
+			{name: "resolved region", provider: ref("provider"), endpoint: ref("empty"), region: ref("region")},
+			{name: "literal region", provider: ref("provider"), region: v2.LiteralValue("us-west-2")},
+			{name: "custom endpoint", provider: ref("provider"), endpoint: ref("host")},
+			{name: "GCS", provider: ref("gcs")},
+			{name: "Azure", provider: ref("azure")},
+		} {
+			t.Run(key+"/"+tc.name, func(t *testing.T) {
+				w := base.DeepCopy()
+				store := w.Spec.ObjectStore[key].ExternalObjectStore
+				store.Provider, store.Endpoint, store.Region = tc.provider, tc.endpoint, tc.region
+				_, err := v.ValidateCreate(t.Context(), w)
+				if tc.requireRegion {
+					require.ErrorContains(t, err, "spec.objectStore["+key+"].externalObjectStore.region")
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
+	}
+}
+
+func TestUnresolvedProviderAdmission(t *testing.T) {
+	w := missingRegionFixture(t, "bufstream")
+	w.Spec.ObjectStore["bufstream"].ExternalObjectStore.Provider = v2.ValueFromSecret("missing", "provider", false)
+	for _, v := range []WeightsAndBiasesCustomValidator{{}, regionValidator()} {
+		_, err := v.ValidateCreate(t.Context(), w)
+		require.ErrorContains(t, err, "spec.objectStore[bufstream].externalObjectStore")
+
+		// A missing Secret must not prevent finalizer updates on existing installs.
+		next := w.DeepCopy()
+		next.Finalizers = []string{"test.example.com/cleanup"}
+		_, err = v.ValidateUpdate(t.Context(), w, next)
+		require.NoError(t, err)
+	}
+}
+
 func TestRegionOnlyRequiredForSelectedAWSStores(t *testing.T) {
 	ctx := t.Context()
 	v := WeightsAndBiasesCustomValidator{}
@@ -223,7 +323,7 @@ func TestRegionOnlyRequiredForSelectedAWSStores(t *testing.T) {
 	require.ErrorContains(t, err, "spec.objectStore[clickhouse].externalObjectStore.region")
 
 	w = missingRegionFixture(t, "bufstream")
-	for _, provider := range []v2.ValueOrSecret{v2.LiteralValue("gcs"), v2.LiteralValue("azure"), v2.ValueFromSecret("store", "provider", false)} {
+	for _, provider := range []v2.ValueOrSecret{v2.LiteralValue("gcs"), v2.LiteralValue("azure")} {
 		w.Spec.ObjectStore["bufstream"].ExternalObjectStore.Provider = provider
 		_, err = v.ValidateCreate(ctx, w)
 		require.NoError(t, err)

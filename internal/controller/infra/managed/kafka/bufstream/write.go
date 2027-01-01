@@ -15,6 +15,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// MatchesRecordedStorage ties both adoption and recovery to the broker's own
+// ConfigMap. A same-name replacement is not evidence of the original location.
+func MatchesRecordedStorage(instance *apiv2.BufstreamInstance, current *corev1.ConfigMap, storage objectstore.ConnInfo) bool {
+	if current == nil || current.UID == "" || current.UID != instance.Status.Resources["ConfigMap/"+current.Name] ||
+		!current.DeletionTimestamp.IsZero() || len(current.OwnerReferences) != 1 || !metav1.IsControlledBy(current, instance) {
+		return false
+	}
+	return matchesStorageLocation(current.Data[ConfigFileName], instance.Name, storage)
+}
+
 func WriteInstance(ctx context.Context, cl client.Client, instance *apiv2.BufstreamInstance, connection *corev1.Secret) []metav1.Condition {
 	ctx, _ = logx.WithSlog(ctx, logx.Kafka)
 	nsnBuilder := CreateNsNameBuilder(client.ObjectKeyFromObject(instance))
@@ -22,6 +32,32 @@ func WriteInstance(ctx context.Context, cl client.Client, instance *apiv2.Bufstr
 	if err != nil {
 		return translateError(err)
 	}
+	// Use the same ConfigMap for region recovery, destination validation and the write.
+	implicitRegion := instance.Status.Adopted && storage.NativeS3() && storage.Region == ""
+	recorded := instance.Status.Resources["ConfigMap/"+nsnBuilder.ConfigMapName()]
+	if implicitRegion && recorded == "" {
+		return translateError(errors.New("cannot infer a region without the adopted broker ConfigMap"))
+	}
+	current := &corev1.ConfigMap{}
+	found, err := common.GetResource(ctx, cl, nsnBuilder.ConfigMapNsName(), ConfigMapResourceType, current)
+	if err != nil {
+		return translateError(err)
+	}
+	if !found {
+		if recorded != "" {
+			return translateError(errors.New("cannot verify Bufstream object store without the recorded ConfigMap"))
+		}
+		current = nil
+	}
+	// Beta.9 and beta.10 defaulted an empty resolved AWS region, including
+	// empty values from Secrets. Never infer a region for a fresh broker.
+	if implicitRegion {
+		storage.Region = objectstore.DefaultRegion
+		if !MatchesRecordedStorage(instance, current, storage) {
+			return translateError(errors.New("cannot verify the adopted Bufstream AWS region against the original broker ConfigMap"))
+		}
+	}
+
 	credsSecret, err := ToCredentialsSecret(instance, nsnBuilder, storage, cl.Scheme())
 	if err != nil {
 		return translateError(err)
@@ -29,6 +65,10 @@ func WriteInstance(ctx context.Context, cl client.Client, instance *apiv2.Bufstr
 	configMap, err := ToConfigMap(instance, nsnBuilder, storage, cl.Scheme())
 	if err != nil {
 		return translateError(err)
+	}
+	if current != nil && current.Data[ConfigFileName] != configMap.Data[ConfigFileName] &&
+		!matchesStorageLocation(current.Data[ConfigFileName], nsnBuilder.BufstreamName(), storage) {
+		return translateError(errors.New("the Bufstream object store location is immutable and must match the existing broker ConfigMap"))
 	}
 	serviceAccount, err := ToServiceAccount(instance, nsnBuilder, storage, cl.Scheme())
 	if err != nil {
@@ -54,22 +94,6 @@ func WriteInstance(ctx context.Context, cl client.Client, instance *apiv2.Bufstr
 	// Broker credentials are environment variables. Updating the Secret alone
 	// would leave running processes using the old keys. Keep etcd untouched.
 	bufstreamApp.Spec.PodTemplate.Annotations = map[string]string{"apps.wandb.com/object-store-version": connection.ResourceVersion}
-
-	// Validate the destination before replacing even the credentials of running brokers.
-	current := &corev1.ConfigMap{}
-	found, err := common.GetResource(ctx, cl, nsnBuilder.ConfigMapNsName(), ConfigMapResourceType, current)
-	if err != nil {
-		return translateError(err)
-	}
-	if !found {
-		if instance.Status.Resources["ConfigMap/"+configMap.Name] != "" {
-			return translateError(errors.New("cannot verify Bufstream object store without the recorded ConfigMap"))
-		}
-		current = nil
-	} else if previous := current.Data[ConfigFileName]; previous != configMap.Data[ConfigFileName] &&
-		!matchesStorageLocation(previous, nsnBuilder.BufstreamName(), storage) {
-		return translateError(errors.New("the Bufstream object store location is immutable and must match the existing broker ConfigMap"))
-	}
 
 	results := []metav1.Condition{
 		{Type: ObjectStoreReadyType, Status: metav1.ConditionTrue, Reason: common.ResourceExistsReason},

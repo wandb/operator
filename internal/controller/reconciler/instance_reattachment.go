@@ -7,6 +7,9 @@ import (
 
 	v2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/common"
+	"github.com/wandb/operator/internal/controller/infra/external"
+	externalstore "github.com/wandb/operator/internal/controller/infra/external/objectstore"
+	"github.com/wandb/operator/internal/controller/infra/managed/kafka/bufstream"
 	"github.com/wandb/operator/internal/controller/infra/objectstore"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -136,13 +139,43 @@ func checkRetainedStoreLocation(ctx context.Context, reader client.Reader, consu
 		Provider: field("Provider"), Bucket: field("Bucket"), Path: field("Path"),
 		Endpoint: field("Host"), Port: field("Port"), Region: field("Region"), AccessKey: field("AccessKey"),
 	}
-	// A replacement CR must spell out the region used by older brokers.
-	if consumer.Kind == "BufstreamInstance" && old.Endpoint.IsZero() && old.Region.IsZero() &&
-		(old.Provider.IsZero() || old.Provider.Value == string(v2.ObjectStoreProviderS3)) {
-		old.Region = v2.LiteralValue(objectstore.DefaultRegion)
+	if broker, ok := consumer.Object.(*v2.BufstreamInstance); ok && next != nil {
+		if err := checkRetainedBroker(ctx, reader, broker, store.GetNamespace(), &old, *next); err != nil {
+			return err
+		}
 	}
 	if next == nil || !SameStoreLocation(consumer.Kind, old, *next) {
 		return fmt.Errorf("cannot change the object store location of retained %s", consumer.id())
+	}
+	return nil
+}
+
+// A Secret can change while detached without changing the selector. Verify
+// the resolved replacement before handing over any retained resource.
+func checkRetainedBroker(ctx context.Context, reader client.Reader, broker *v2.BufstreamInstance, namespace string, old *v2.ObjectStoreConnection, next v2.ObjectStoreConnection) error {
+	key := bufstream.CreateNsNameBuilder(client.ObjectKeyFromObject(broker)).ConfigMapNsName()
+	if broker.Status.Resources["ConfigMap/"+key.Name] == "" {
+		return nil // No broker configuration was persisted.
+	}
+	config := &corev1.ConfigMap{}
+	if err := reader.Get(ctx, key, config); err != nil {
+		return err
+	}
+	location, err := externalstore.ResolveLocation(ctx, reader, namespace, next)
+	if err != nil {
+		return err
+	}
+	if !bufstream.MatchesRecordedStorage(broker, config, location) {
+		return fmt.Errorf("cannot verify the object store location of retained BufstreamInstance/%s against its original ConfigMap", broker.Spec.Key)
+	}
+	if broker.Status.Adopted && location.NativeS3() && location.Region == objectstore.DefaultRegion {
+		region, err := external.ResolveValue(ctx, reader, namespace, old.Region)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(region) == "" {
+			old.Region = next.Region
+		}
 	}
 	return nil
 }

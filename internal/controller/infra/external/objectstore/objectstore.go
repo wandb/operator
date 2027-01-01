@@ -10,6 +10,7 @@ import (
 	apiv2 "github.com/wandb/operator/api/v2"
 	"github.com/wandb/operator/internal/controller/infra/external"
 	osconn "github.com/wandb/operator/internal/controller/infra/objectstore"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -40,6 +41,47 @@ func Fields(spec *apiv2.ObjectStoreConnection) map[string]apiv2.ValueOrSecret {
 		"TlsEnabled":     spec.TlsEnabled,
 		"ForcePathStyle": spec.ForcePathStyle,
 	}
+}
+
+// ResolveLocation uses the same optional-key and per-Secret snapshot rules as
+// WriteState. Admission never needs to look up the storage credentials.
+func ResolveLocation(ctx context.Context, reader client.Reader, namespace string, spec apiv2.ObjectStoreConnection) (osconn.ConnInfo, error) {
+	refs := map[string]corev1.SecretKeySelector{}
+	for key, field := range map[string]apiv2.ValueOrSecret{
+		"Provider": spec.Provider, "Host": spec.Endpoint, "Region": spec.Region,
+		"Bucket": spec.Bucket, "Path": spec.Path, "Port": spec.Port,
+	} {
+		if ref := field.SecretKeyRef(); ref != nil {
+			refs[key] = *ref
+		}
+	}
+	data, err := external.ResolveFields(ctx, reader, namespace, refs)
+	if err != nil {
+		return osconn.ConnInfo{}, err
+	}
+	value := func(key string, field apiv2.ValueOrSecret) string {
+		if field.Value != "" {
+			return strings.TrimSpace(field.Value)
+		}
+		return strings.TrimSpace(data[key])
+	}
+	provider := apiv2.ObjectStoreProvider(value("Provider", spec.Provider))
+	if provider == "" {
+		provider = apiv2.ObjectStoreProviderS3
+	}
+	location := osconn.ConnInfo{
+		Provider: provider, Endpoint: value("Host", spec.Endpoint), Region: value("Region", spec.Region),
+		Bucket: value("Bucket", spec.Bucket), Path: strings.Trim(value("Path", spec.Path), "/"), Port: value("Port", spec.Port),
+	}
+	if provider == apiv2.ObjectStoreProviderAzure {
+		// The account name is part of the Azure container URI.
+		account, err := external.ResolveValue(ctx, reader, namespace, spec.AccessKey)
+		if err != nil {
+			return osconn.ConnInfo{}, err
+		}
+		location.AccessKey = strings.TrimSpace(account)
+	}
+	return location, nil
 }
 
 func WriteState(ctx context.Context, c client.Client, store *apiv2.ObjectStoreInstance) ([]metav1.Condition, *apiv2.ObjectStoreConnection) {

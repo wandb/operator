@@ -41,6 +41,9 @@ func HandoffV1(ctx context.Context, c client.Client, reader client.Reader, w *v2
 	if !w.DeletionTimestamp.IsZero() || w.UID == "" {
 		return fmt.Errorf("cannot take over a terminating or unidentified v1 installation")
 	}
+	if _, err := pendingLegacyBucket(w); err != nil {
+		return err
+	}
 	// Match v1's discoverAndPatchResources. A live metadata list avoids
 	// starting extra informers or fetching Secret payloads for this one pass.
 	for _, kind := range []schema.GroupVersionKind{

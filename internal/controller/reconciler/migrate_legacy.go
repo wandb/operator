@@ -267,6 +267,58 @@ type legacyBucketPayload struct {
 	Region    string `json:"region,omitempty"`
 	AccessKey string `json:"accessKey,omitempty"`
 	SecretKey string `json:"secretKey,omitempty"`
+
+	endpoint, port, forcePathStyle, tlsEnabled string
+}
+
+func parseLegacyBucket(raw string) (*legacyBucketPayload, error) {
+	var b legacyBucketPayload
+	if err := json.Unmarshal([]byte(raw), &b); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", apiv1.BucketPendingAnnotation, err)
+	}
+	name, path, query := splitBucketQuery(b.Name, b.Path)
+	b.endpoint, b.port, b.Name, b.Path = objectstore.ParseLegacyBucket(b.Provider, name, path)
+	b.forcePathStyle, b.tlsEnabled = deriveBucketAddressing(b.Provider, b.endpoint, query)
+	// Query param beats the region field, matching gorilla's precedence.
+	if region := query.Get("region"); region != "" {
+		b.Region = region
+	}
+	return &b, nil
+}
+
+func (b *legacyBucketPayload) missingAWSRegion() bool {
+	return objectstore.S3Compatible(b.Provider) && b.endpoint == "" && strings.TrimSpace(b.Region) == ""
+}
+
+// MissingLegacyRegion distinguishes a missing region from one still carried
+// by the pending v1 values, including a region in the bucket URL.
+func MissingLegacyRegion(raw string) bool {
+	b, err := parseLegacyBucket(raw)
+	return err == nil && b.missingAWSRegion()
+}
+
+// Preflight before releasing v1 owners and again on a resumed migration.
+// A v1 conversion must stay readable so the administrator can set the region.
+func pendingLegacyBucket(w *apiv2.WeightsAndBiases) (*legacyBucketPayload, error) {
+	raw, ok := w.Annotations[apiv1.BucketPendingAnnotation]
+	if !ok {
+		return nil, nil
+	}
+	b, err := parseLegacyBucket(raw)
+	if err != nil {
+		return nil, err
+	}
+	broker, disk := ManagedStoreConsumers(w, apiv2.DefaultInstanceName)
+	// Bufstream is defaulted on the first write of a converted v1 object.
+	if needsV1Handoff(w) && storeKey(w, BufstreamObjectStoreKey) == apiv2.DefaultInstanceName {
+		broker = true
+	}
+	conn := w.Spec.ObjectStore[apiv2.DefaultInstanceName].ExternalObjectStore
+	if (broker || disk) && b.missingAWSRegion() &&
+		(conn == nil || conn.Endpoint.IsZero() && conn.Region.IsZero()) {
+		return nil, fmt.Errorf("v1 AWS S3 bucket has no region. Set spec.objectStore.default.externalObjectStore.region to the bucket's actual region to resume migration")
+	}
+	return b, nil
 }
 
 // migrateLegacyBucket drains the bucket-pending annotation. Webhook-set
@@ -276,30 +328,15 @@ func migrateLegacyBucket(
 	c ctrlClient.Client,
 	wandb *apiv2.WeightsAndBiases,
 ) (bool, error) {
-	raw, ok := wandb.Annotations[apiv1.BucketPendingAnnotation]
-	if !ok {
-		return false, nil
+	payload, err := pendingLegacyBucket(wandb)
+	if err != nil || payload == nil {
+		return false, err
 	}
-
-	var payload legacyBucketPayload
-	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-		return false, fmt.Errorf("decode %s: %w", apiv1.BucketPendingAnnotation, err)
-	}
-
 	secretName := fmt.Sprintf("%s-bucket-converted", wandb.Name)
 	conn := wandb.Spec.ObjectStore[apiv2.DefaultInstanceName].ExternalObjectStore
 	if conn == nil {
 		conn = &apiv2.ObjectStoreConnection{}
 	}
-
-	name, path, query := splitBucketQuery(payload.Name, payload.Path)
-	endpoint, port, bucket, path := objectstore.ParseLegacyBucket(payload.Provider, name, path)
-	// Query param beats the region field, matching gorilla's precedence.
-	region := payload.Region
-	if v := query.Get("region"); v != "" {
-		region = v
-	}
-	forcePathStyle, tlsEnabled := deriveBucketAddressing(payload.Provider, endpoint, query)
 
 	data := map[string][]byte{}
 	fill := func(target *apiv2.ValueOrSecret, dataKey, value string) {
@@ -310,15 +347,19 @@ func migrateLegacyBucket(
 		*target = apiv2.ValueFromSecret(secretName, dataKey, false)
 	}
 
-	fill(&conn.Endpoint, "endpoint", endpoint)
-	fill(&conn.Port, "port", port)
-	fill(&conn.Bucket, "bucket", bucket)
-	fill(&conn.Path, "path", path)
-	fill(&conn.Region, "region", region)
+	switch apiv2.ObjectStoreProvider(payload.Provider) {
+	case apiv2.ObjectStoreProviderGCS, apiv2.ObjectStoreProviderAzure:
+		fill(&conn.Provider, "provider", payload.Provider)
+	}
+	fill(&conn.Endpoint, "endpoint", payload.endpoint)
+	fill(&conn.Port, "port", payload.port)
+	fill(&conn.Bucket, "bucket", payload.Name)
+	fill(&conn.Path, "path", payload.Path)
+	fill(&conn.Region, "region", payload.Region)
 	fill(&conn.AccessKey, "accessKey", payload.AccessKey)
 	fill(&conn.SecretKey, "secretKey", payload.SecretKey)
-	fill(&conn.ForcePathStyle, "forcePathStyle", forcePathStyle)
-	fill(&conn.TlsEnabled, "tlsEnabled", tlsEnabled)
+	fill(&conn.ForcePathStyle, "forcePathStyle", payload.forcePathStyle)
+	fill(&conn.TlsEnabled, "tlsEnabled", payload.tlsEnabled)
 
 	if err := materializeConvertedSecret(ctx, c, wandb, secretName, data); err != nil {
 		return false, err

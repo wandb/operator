@@ -384,7 +384,7 @@ func (v *WeightsAndBiasesCustomValidator) validateSpec(ctx context.Context, newW
 	allErrors = append(allErrors, validateWandbSpec(newWandb)...)
 	allErrors = append(allErrors, validateMySQLSpec(newWandb)...)
 	allErrors = append(allErrors, validateRedisSpec(newWandb)...)
-	allErrors = append(allErrors, validateObjectStoreSpec(newWandb, oldWandb)...)
+	allErrors = append(allErrors, v.validateObjectStoreSpec(ctx, newWandb, oldWandb)...)
 	allErrors = append(allErrors, validateClickHouseSpec(newWandb)...)
 	allErrors = append(allErrors, validateOIDCSpec(newWandb)...)
 	allErrors = append(allErrors, validateNotificationSpec(newWandb)...)
@@ -914,7 +914,7 @@ func validateObjectStoreConnection(ext *appsv2.ObjectStoreConnection, path *fiel
 	return errors
 }
 
-func validateObjectStoreSpec(wandb, old *appsv2.WeightsAndBiases) field.ErrorList {
+func (v *WeightsAndBiasesCustomValidator) validateObjectStoreSpec(ctx context.Context, wandb, old *appsv2.WeightsAndBiases) field.ErrorList {
 	var errors field.ErrorList
 	objectStorePath := field.NewPath("spec").Child("objectStore")
 
@@ -965,16 +965,15 @@ func validateObjectStoreSpec(wandb, old *appsv2.WeightsAndBiases) field.ErrorLis
 		if ext := spec.ExternalObjectStore; ext != nil {
 			extPath := objectStorePath.Key(key).Child("externalObjectStore")
 			// provider is resolved and defaulted at reconcile time, not here.
-			if _, ok := wandb.GetAnnotations()[v1.BucketPendingAnnotation]; !ok && ext.Bucket.IsZero() {
+			pending := old != nil && key == appsv2.DefaultInstanceName && old.Annotations[v1.BucketPendingAnnotation] != "" &&
+				wandb.Annotations[v1.BucketPendingAnnotation] != ""
+			if !pending && ext.Bucket.IsZero() {
 				errors = append(errors, field.Required(
 					extPath.Child("bucket"),
 					"externalObjectStore requires a bucket value or secret reference",
 				))
 			}
-			// Legacy CRs must still accept finalizer and metadata updates.
-			if !ext.Bucket.IsZero() && missingAWSRegion(wandb, key) && !missingAWSRegion(old, key) {
-				errors = append(errors, field.Required(extPath.Child("region"), "managed ClickHouse and Bufstream require a region for AWS S3"))
-			}
+			errors = append(errors, v.validateStoreRegion(ctx, wandb, old, key, extPath)...)
 			errors = append(errors, validateObjectStoreConnection(ext, extPath)...)
 		}
 	}
