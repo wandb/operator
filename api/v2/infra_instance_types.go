@@ -2,6 +2,7 @@ package v2
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -21,7 +22,12 @@ type InstanceSummary struct {
 	Ready               bool                         `json:"ready"`
 	State               string                       `json:"state,omitempty"`
 	ConnectionSecretRef *corev1.LocalObjectReference `json:"connectionSecretRef,omitempty"`
-	OnDelete            OnDeletePolicy               `json:"onDelete,omitempty"`
+	// The CRD upgrades before the beta.9/10 writer stops. Pruning its connection
+	// can make it overwrite live broker settings. Registration replaces the summary.
+	// +kubebuilder:validation:Type=object
+	// +kubebuilder:pruning:PreserveUnknownFields
+	LegacyConnection *apiextensionsv1.JSON `json:"connection,omitempty"`
+	OnDelete         OnDeletePolicy        `json:"onDelete,omitempty"`
 	// Release is the requested action. The instance acknowledges it in status.released.
 	Release OnDeletePolicy `json:"release,omitempty"`
 	// Purged checkpoints the acknowledgement before the instance itself is deleted.

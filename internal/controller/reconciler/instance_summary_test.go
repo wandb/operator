@@ -16,9 +16,12 @@ func TestInstanceSummaryBetaRegistrationAndRecovery(t *testing.T) {
 	c, w := serviceFixture(t)
 	require.NoError(t, json.Unmarshal([]byte(`{
  "mysqlStatus":{"default":{"ready":true,"state":"Healthy","connection":{"url":{"name":"legacy","key":"url"}}}},
+ "objectStoreStatus":{"default":{"ready":true,"connection":{"bucket":{"valueFrom":{"secretKeyRef":{"name":"store","key":"Bucket"}}}}}},
  "kafkaStatus":{"ready":true,"state":"Healthy"}
  }`), &w.Status))
 	require.NoError(t, c.Status().Update(ctx, w))
+	require.NotNil(t, w.Status.MySQLStatus["default"].LegacyConnection)
+	require.NotNil(t, w.Status.ObjectStoreStatus["default"].LegacyConnection)
 	require.ErrorContains(t, CheckInstanceDeletion(ctx, c, w), "registration")
 	require.NoError(t, reconcileInstances(ctx, c, w, nil))
 	require.Len(t, registeredInstances(w), 4)
@@ -26,6 +29,7 @@ func TestInstanceSummaryBetaRegistrationAndRecovery(t *testing.T) {
 		require.NotEmpty(t, s.Ref.UID)
 		require.False(t, s.Ready)
 		require.Nil(t, s.ConnectionSecretRef)
+		require.Nil(t, s.LegacyConnection)
 	}
 	const id = "MySQLInstance/default"
 	obj, err := runService(t, c, w, id)

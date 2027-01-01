@@ -5460,6 +5460,9 @@ spec:
               clickhouseStatus:
                 additionalProperties:
                   properties:
+                    connection:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
                     connectionSecretRef:
                       properties:
                         name:
@@ -5619,6 +5622,9 @@ spec:
                 type: object
               kafkaStatus:
                 properties:
+                  connection:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
                   connectionSecretRef:
                     properties:
                       name:
@@ -5653,6 +5659,9 @@ spec:
               mysqlStatus:
                 additionalProperties:
                   properties:
+                    connection:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
                     connectionSecretRef:
                       properties:
                         name:
@@ -5688,6 +5697,9 @@ spec:
               objectStoreStatus:
                 additionalProperties:
                   properties:
+                    connection:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
                     connectionSecretRef:
                       properties:
                         name:
@@ -5728,6 +5740,9 @@ spec:
               redisStatus:
                 additionalProperties:
                   properties:
+                    connection:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
                     connectionSecretRef:
                       properties:
                         name:

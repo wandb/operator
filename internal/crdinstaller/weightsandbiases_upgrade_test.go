@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	v1 "github.com/wandb/operator/api/v1"
@@ -16,6 +17,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,7 +25,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/conversion"
 )
 
-func TestUpgradeStoredV1WithEndpointDisabled(t *testing.T) {
+func weightsAndBiasesUpgradeTarget(t *testing.T) *apiextensionsv1.CustomResourceDefinition {
+	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("run make test to configure envtest")
 	}
@@ -33,7 +36,82 @@ func TestUpgradeStoredV1WithEndpointDisabled(t *testing.T) {
 		return c.Name == "weightsandbiases.apps.wandb.com"
 	})
 	require.NotEqual(t, -1, index)
-	target := crds[index]
+	return crds[index]
+}
+
+func TestUpgradePreservesBetaObjectStoreConnection(t *testing.T) {
+	target := weightsAndBiasesUpgradeTarget(t)
+	old := target.DeepCopy()
+	for _, version := range old.Spec.Versions {
+		if version.Name == "v2" {
+			// Seed the beta wire format independently of the current status types.
+			version.Schema.OpenAPIV3Schema.Properties["status"] = apiextensionsv1.JSONSchemaProps{
+				Type: "object", XPreserveUnknownFields: ptr.To(true),
+			}
+		}
+	}
+	env := &envtest.Environment{UseExistingCluster: ptr.To(false), CRDs: []*apiextensionsv1.CustomResourceDefinition{old}}
+	cfg, err := env.Start()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, env.Stop()) })
+	c, err := client.New(cfg, client.Options{})
+	require.NoError(t, err)
+	ctx := t.Context()
+	w := &unstructured.Unstructured{}
+	w.SetGroupVersionKind(v2.GroupVersion.WithKind("WeightsAndBiases"))
+	w.SetName("wandb")
+	w.SetNamespace("default")
+	require.NoError(t, c.Create(ctx, w))
+	key := client.ObjectKeyFromObject(w)
+
+	ref := func(key string) map[string]any {
+		selector := map[string]any{"name": "wandb-objectstore-connection", "key": key}
+		return map[string]any{"valueFrom": map[string]any{"secretKeyRef": selector}}
+	}
+	connection := map[string]any{
+		"bucket":         ref("Bucket"),
+		"endpoint":       ref("Host"),
+		"forcePathStyle": ref("ForcePathStyle"),
+	}
+	w.Object["status"] = map[string]any{
+		"ready": true, "observedGeneration": w.GetGeneration(),
+		"objectStoreStatus": map[string]any{"default": map[string]any{
+			"ready": true, "connection": connection, "unknownField": true,
+		}},
+	}
+	require.NoError(t, c.Status().Update(ctx, w))
+	store := func() map[string]any {
+		t.Helper()
+		got, found, err := unstructured.NestedMap(w.Object, "status", "objectStoreStatus", "default")
+		require.NoError(t, err)
+		require.True(t, found)
+		return got
+	}
+	require.Contains(t, store(), "unknownField")
+	require.Equal(t, connection, store()["connection"])
+
+	_, err = envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{CRDs: []*apiextensionsv1.CustomResourceDefinition{target}})
+	require.NoError(t, err)
+	// Pruning a sibling field proves the apiserver is serving the new schema.
+	require.Eventually(t, func() bool {
+		if err := c.Get(ctx, key, w); err != nil {
+			return false
+		}
+		_, found, err := unstructured.NestedFieldNoCopy(w.Object, "status", "objectStoreStatus", "default", "unknownField")
+		return err == nil && !found
+	}, 5*time.Second, 100*time.Millisecond)
+
+	// Both beta controllers consume the connection whenever the store reports ready.
+	want := map[string]any{"ready": true, "connection": connection}
+	require.Equal(t, want, store())
+	require.NoError(t, unstructured.SetNestedField(w.Object, false, "status", "ready"))
+	require.NoError(t, c.Status().Update(ctx, w))
+	require.NoError(t, c.Get(ctx, key, w))
+	require.Equal(t, want, store())
+}
+
+func TestUpgradeStoredV1WithEndpointDisabled(t *testing.T) {
+	target := weightsAndBiasesUpgradeTarget(t)
 	require.NotNil(t, target.Spec.Conversion)
 	require.NotNil(t, target.Spec.Conversion.Webhook)
 

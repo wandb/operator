@@ -300,6 +300,13 @@ and migrates each independently. No customer reapply, intermediate release
 or manual creation of instance CRs is required. The [implementation notes](infra_reconciliation.md#deletion-and-rollout-boundaries)
 identify remaining rollout and manifest Secret work.
 
+The CRD installer runs while the beta controller can still reconcile. During
+this window the API server must keep each service's legacy `connection`
+object. Otherwise a ready store can appear to have no bucket or endpoint,
+and the beta controller can overwrite the live Bufstream configuration.
+Registration replaces the beta status with a new summary. The instance
+controller then publishes `connectionSecretRef` when the service is ready.
+
 The two tags have identical W&B CRD schemas, installer hooks and webhook
 templates. Neither chart renders a W&B CR or its namespace. Use one migration
 algorithm driven by live objects. The [release differences](https://github.com/wandb/operator/compare/v2.0.0-beta.9...v2.0.0-beta.10)
