@@ -48,6 +48,10 @@ The operator and its component dependencies are distributed as a Helm chart
 ([`deploy/operator`](deploy/operator)), published as an OCI artifact.
 
 The bundled MOCO chart is enabled by default and requires Kubernetes 1.30 or newer.
+For upgrades from MOCO 0.26 to 0.29 with Helm 4, leave `helmHooks.enabled` on.
+The pre-upgrade hook removes the obsolete MySQLCluster conversion webhook and
+its injected CA together when the release owns the CRD and only `v1beta2` is
+in use. This prevents an invalid partial webhook during server-side apply.
 
 ```bash
 helm install wandb-operator \
