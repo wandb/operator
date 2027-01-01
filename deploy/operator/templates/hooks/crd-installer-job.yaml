@@ -73,6 +73,9 @@ spec:
             - --webhook-service-name={{ include "wandb-operator.webhookServiceName" . }}
             - --webhook-service-namespace={{ .Release.Namespace }}
             - --groups={{ include "wandb-operator.crdGroups" . }}
+            {{- if and .Release.IsUpgrade .Values.moco.enabled .Values.moco.crds.enabled }}
+            - --moco-release-name={{ .Release.Name }}
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

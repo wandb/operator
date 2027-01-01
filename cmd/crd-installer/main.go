@@ -78,6 +78,7 @@ flags (each also accepts the matching UPPER_SNAKE_CASE env var, e.g. CERT_INJECT
   --cert-inject-reference     value for cert-manager.io/inject-ca-from on operator CRDs (required)
   --webhook-service-name      conversion webhook service name on operator CRDs (required)
   --webhook-service-namespace conversion webhook service namespace on operator CRDs (required)
+  --moco-release-name         Helm release upgrading the bundled MOCO CRDs (apply only)
   --groups                    comma-separated optional CRD groups to include (e.g. "redis,kafka")
 `)
 }
@@ -93,6 +94,7 @@ func registerFlags(fs *flag.FlagSet, c *cliOpts) {
 	fs.StringVar(&c.opts.CertInjectReference, "cert-inject-reference", "", "value for cert-manager.io/inject-ca-from on operator CRDs")
 	fs.StringVar(&c.opts.WebhookServiceName, "webhook-service-name", "", "conversion webhook service name on operator CRDs")
 	fs.StringVar(&c.opts.WebhookServiceNamespace, "webhook-service-namespace", "", "conversion webhook service namespace on operator CRDs")
+	fs.StringVar(&c.opts.MOCOReleaseName, "moco-release-name", "", "Helm release upgrading the bundled MOCO CRDs")
 	fs.StringVar(&c.groupsRaw, "groups", "", `comma-separated optional CRD groups to include (e.g. "redis,kafka")`)
 	fs.StringVar(&c.logLevel, "log-level", "info", "log level: debug, info, warn, error")
 	fs.StringVar(&c.logFormat, "log-format", "text", "log format: text or json")

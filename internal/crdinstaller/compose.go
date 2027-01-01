@@ -45,6 +45,10 @@ type Options struct {
 	// spec.conversion.webhook.clientConfig.service.namespace on operator-owned CRDs.
 	WebhookServiceNamespace string
 
+	// MOCOReleaseName opts the pre-upgrade hook into migrating this release's
+	// MySQLCluster conversion webhook in WebhookServiceNamespace.
+	MOCOReleaseName string
+
 	// Groups is the set of optional CRD groups to install in addition to
 	// the operator's own CRDs (e.g. {"redis", "clickhouse"}). Unknown values are
 	// rejected up-front by ParseGroups.
